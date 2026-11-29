@@ -1,0 +1,43 @@
+{
+  "name": "crewdeck",
+  "productName": "Crewdeck",
+  "version": "0.8.7",
+  "private": true,
+  "description": "Crewdeck：AI 员工办公室。在官方命令行外面加模块，不反代任何产品。",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yunshu0909/crewdeck.git"
+  },
+  "main": "out/main/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "electron-vite build && electron out/main/index.js",
+    "build": "electron-vite build",
+    "start": "electron out/main/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:unit": "vitest run",
+    "test:e2e": "electron-vite build && playwright test",
+    "test": "npm run typecheck && vitest run && electron-vite build && playwright test",
+    "smoke:codex": "electron-vite build && node scripts/smoke-codex.mjs",
+    "smoke:claude": "electron-vite build && node scripts/smoke-claude.mjs",
+    "smoke:dsh": "electron-vite build && node scripts/smoke-dsh.mjs",
+    "pack": "node scripts/pack-app.mjs",
+    "pack:install": "node scripts/pack-app.mjs --install"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.3.2",
+    "electron-vite": "6.0.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.0"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

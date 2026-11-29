@@ -1,0 +1,96 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+
+export const REPO = fileURLToPath(new URL('../..', import.meta.url))
+export const MAIN = path.join(REPO, 'out', 'main', 'index.js')
+export const PRELOAD = path.join(REPO, 'out', 'preload', 'index.cjs')
+export const FAKE_CODEX = path.join(REPO, 'tests', 'fakes', 'fake-codex.mjs')
+export const FAKE_DSH = path.join(REPO, 'tests', 'fakes', 'fake-dsh.mjs')
+export const FAKE_CLAUDE = path.join(REPO, 'tests', 'fakes', 'fake-claude.mjs')
+
+export const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), `crewdeck-e2e-${tag}-`))
+
+export interface Launched {
+  app: ElectronApplication
+  page: Page
+  root: string
+  state: string
+  logs: string[]
+  fake: { log: string; mark: string; read: () => Array<Record<string, unknown>> }
+}
+
+/** 起构建好的 Crewdeck：窗口不显示，数据根和状态目录都是临时的。 */
+export async function launch(
+  opts: { root?: string; state?: string; theme?: 'light' | 'dark'; fakeDir?: string; env?: Record<string, string>; executablePath?: string } = {}
+): Promise<Launched> {
+  const root = opts.root ?? tmp('root')
+  const state = opts.state ?? tmp('state')
+  const fakeDir = opts.fakeDir ?? tmp('fake')
+  const fakeLog = path.join(fakeDir, 'log.jsonl')
+  const mark = path.join(fakeDir, '标记')
+  fs.mkdirSync(mark, { recursive: true })
+  const codexHome = path.join(fakeDir, 'codex-home')
+  fs.mkdirSync(codexHome, { recursive: true })
+  fs.mkdirSync(path.join(fakeDir, 'home'), { recursive: true })
+  // 假的「你的 DeepSeek Harness 目录」：只有一个凭据文件占位（Crewdeck 只看它在不在）
+  const dshHome = path.join(fakeDir, 'dsh-yours')
+  fs.mkdirSync(dshHome, { recursive: true })
+  fs.writeFileSync(path.join(dshHome, '.credentials.yaml'), 'placeholder: true\n')
+  const app = await electron.launch({
+    // 打包好的 Crewdeck.app：直接起它自己的程序，不带入口文件（它用包里的）
+    ...(opts.executablePath ? { executablePath: opts.executablePath, args: [] } : { args: [MAIN] }),
+    env: {
+      ...process.env,
+      CREWDECK_TEST: '1',
+      CREWDECK_HOME: root,
+      CREWDECK_STATE: state,
+      CREWDECK_THEME: opts.theme ?? 'light',
+      CREWDECK_BRAIN_CODEX: FAKE_CODEX,
+      CREWDECK_BRAIN_DSH: FAKE_DSH,
+      CREWDECK_BRAIN_CLAUDE: FAKE_CLAUDE,
+      FAKE_CLAUDE_SESSIONS: path.join(fakeDir, 'claude-sessions'),
+      CREWDECK_DSH_HOME: dshHome,
+      FAKE_LOG: fakeLog,
+      FAKE_MARK_DIR: mark,
+      CODEX_HOME: codexHome,
+      // 家目录也换成临时的：测试不碰你电脑上的真实文件（全局技能之类只在临时家目录里找）
+      HOME: path.join(fakeDir, 'home'),
+      ...(opts.env ?? {})
+    }
+  })
+  const logs: string[] = []
+  app.process().stderr?.on('data', (d) => logs.push(String(d)))
+  const page = await app.firstWindow()
+  await page.waitForSelector('.app')
+  const read = () => (fs.existsSync(fakeLog) ? fs.readFileSync(fakeLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [])
+  return { app, page, root, state, logs, fake: { log: fakeLog, mark, read } }
+}
+
+export function seedEmployee(root: string, folder: string, config: Record<string, unknown>, whoami: string, lines: unknown[] = []): string {
+  const dir = path.join(root, '员工', folder)
+  fs.mkdirSync(path.join(dir, '对话'), { recursive: true })
+  fs.mkdirSync(path.join(dir, '记忆'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify(config, null, 2))
+  fs.writeFileSync(path.join(dir, '我是谁.md'), whoami)
+  if (lines.length) fs.writeFileSync(path.join(dir, '对话', '0001.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+  return dir
+}
+
+export const config = (over: Record<string, unknown> = {}) => ({
+  格式: 1,
+  名字: '演练员工',
+  头衔: '试做一件小事',
+  主脑: 'codex',
+  能换成: ['dsh'],
+  权限档: '原样',
+  工作目录: '{根}/演练项目',
+  ...over
+})
+
+export const logLines = (dir: string) => {
+  const f = path.join(dir, '对话', '0001.jsonl')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []
+}

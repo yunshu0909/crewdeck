@@ -1,0 +1,418 @@
+#!/usr/bin/env node
+// 假 Codex：照 `codex app-server` 的格式（一行一条 JSON-RPC）说话，给测试用。
+// 按你说的话里的关键词决定做什么；把收到的启动参数、环境变量名、确认回答记到 FAKE_LOG 指的文件里。
+//
+// 关键词：越界（要确认跑一条建标记文件的命令）、改文件（要确认改文件）、看不清（要额外权限）、
+// 选择（问一道选择题）、慢（慢慢说，等你停下）、退出（说到一半自己退出）、记住（回一段带「记住：」「进度：」的话）、
+// 等很久（要确认，2 秒后自己说不等了）。别的话回「收到：……」。
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+
+if (process.argv[2] === '--version') {
+  console.log('codex-cli 0.0.0-fake')
+  process.exit(0)
+}
+
+const LOG = process.env.FAKE_LOG
+const MARK = process.env.FAKE_MARK_DIR
+const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+
+log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2) })
+
+let threadId = null
+let threadModel
+let threadEffort
+
+function defaults(cwd) {
+  if (process.env.FAKE_CODEX_PROJECT_CWD && cwd === process.env.FAKE_CODEX_PROJECT_CWD) {
+    return { model: 'gpt-fake-big', effort: 'high' }
+  }
+  return { model: 'gpt-fake-default', effort: 'medium' }
+}
+let serverReqId = 100
+let failedChoice = false
+const waiting = new Map() // 服务端请求号 → 收到回答后做什么
+let current = null // { turnId, timer, cancelled }
+let lastTurnId = null
+const cancelled = new Set()
+
+const note = (method, params) => out({ method, params })
+const reply = (id, result) => out({ id, result })
+
+function ask(method, params, then) {
+  const id = serverReqId++
+  waiting.set(id, then)
+  out({ id, method, params })
+  return id
+}
+
+function say(turnId, text, phase = 'final_answer') {
+  const itemId = `msg-${Math.random().toString(36).slice(2)}`
+  note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase } })
+  note('item/agentMessage/delta', { threadId, turnId, itemId, delta: text })
+  note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text, phase } })
+}
+
+function endTurn(turnId, status = 'completed') {
+  if (current?.turnId === turnId) current = null
+  note('turn/completed', { threadId, turn: { id: turnId, status, items: [], error: null } })
+}
+
+function runTurn(turnId, text) {
+  current = { turnId, cancelled: false }
+  note('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
+  if (cancelled.has(turnId)) return endTurn(turnId, 'interrupted')
+  const cmdItem = `exec-${turnId}`
+  if (text.includes('退出')) {
+    say(turnId, '我先说半句……', 'commentary')
+    setTimeout(() => process.exit(3), 100)
+    return
+  }
+  if (text.includes('不理停下')) {
+    current.ignoreStop = true
+    const itemId = `msg-stubborn-${turnId}`
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/agentMessage/delta', { threadId, turnId, itemId, delta: '我就是不停' })
+    return
+  }
+  if (text.includes('慢')) {
+    let n = 0
+    const itemId = `msg-slow-${turnId}`
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    current.timer = setInterval(() => {
+      n++
+      note('item/agentMessage/delta', { threadId, turnId, itemId, delta: `第${n}句。` })
+      if (n >= 100) {
+        clearInterval(current.timer)
+        note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '慢慢说完了', phase: 'final_answer' } })
+        endTurn(turnId)
+      }
+    }, 150)
+    return
+  }
+  if (text.includes('长命令')) {
+    // 一条跑 12 秒的命令（像送审）：每秒出一行
+    const command = '/bin/zsh -lc "python3 review.py first x"'
+    note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, cwd: '/演练项目', status: 'inProgress' } })
+    let n = 0
+    const t = setInterval(() => {
+      n++
+      note('item/commandExecution/outputDelta', { threadId, turnId, itemId: cmdItem, delta: `codex 还在审，已经 ${n} 秒\n` })
+      if (n >= 12) {
+        clearInterval(t)
+        note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, cwd: '/演练项目', status: 'completed', exitCode: 0, aggregatedOutput: '审完了' } })
+        say(turnId, '审完了。')
+        endTurn(turnId)
+      }
+    }, 1000)
+    return
+  }
+  if (text.includes('越界') || text.includes('等很久')) {
+    const target = path.join(MARK ?? '/nonexistent', `标记-${turnId}.txt`)
+    const command = `/bin/zsh -lc "touch ${target}"`
+    note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, cwd: '/演练项目', status: 'inProgress' } })
+    const reqId = ask(
+      'item/commandExecution/requestApproval',
+      { kind: 'command', threadId, turnId, itemId: cmdItem, startedAtMs: Date.now(), environmentId: 'local', reason: '要在工作目录以外建一个文件', command, cwd: '/演练项目', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] },
+      (result) => {
+        const ok = result?.decision === 'accept'
+        if (ok && MARK) fs.writeFileSync(target, 'x')
+        note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, cwd: '/演练项目', status: ok ? 'completed' : 'declined', exitCode: ok ? 0 : null, aggregatedOutput: '' } })
+        say(turnId, ok ? '建好了。' : '你拒绝了，没建。')
+        endTurn(turnId)
+      }
+    )
+    if (text.includes('等很久')) {
+      setTimeout(() => {
+        if (!waiting.has(reqId)) return
+        waiting.delete(reqId)
+        log({ 类: '超时', 请求: reqId })
+        note('serverRequest/resolved', { threadId, requestId: reqId })
+        note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, status: 'declined' } })
+        say(turnId, '等不到你，先不做了。')
+        endTurn(turnId)
+      }, 2000)
+    }
+    return
+  }
+  if (text.includes('联网')) {
+    ask('item/commandExecution/requestApproval', { kind: 'command', threadId, turnId, itemId: 'net', startedAtMs: Date.now(), command: 'curl https://example.invalid', cwd: '/演练项目', reason: '要联网', networkApprovalContext: { host: 'example.invalid', protocol: 'https' }, additionalPermissions: { network: true }, availableDecisions: ['acceptForSession', 'decline'] }, (r) => {
+      say(turnId, `你回的是 ${JSON.stringify(r)}`)
+      endTurn(turnId)
+    })
+    return
+  }
+  if (text.includes('保密')) {
+    ask('item/tool/requestUserInput', { threadId, turnId, itemId: 'q2', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'pin', header: '口令', question: '输入口令', isOther: true, isSecret: true, options: [{ label: '用旧的', description: '沿用上次那个' }] }] }, (r) => {
+      say(turnId, `收到 ${Object.keys(r?.answers ?? {}).join(',')}`)
+      endTurn(turnId)
+    })
+    return
+  }
+  if (text.includes('改名')) {
+    const fileItem = `mv-${turnId}`
+    const changes = [{ path: '/演练项目/old.txt', kind: { type: 'update', move_path: '/演练项目/new.txt' }, diff: 'x'.repeat(9000) }]
+    note('item/started', { threadId, turnId, item: { type: 'fileChange', id: fileItem, changes, status: 'inProgress' } })
+    ask('item/fileChange/requestApproval', { threadId, turnId, itemId: fileItem, startedAtMs: Date.now() }, () => endTurn(turnId))
+    return
+  }
+  if (text.includes('旧格式')) {
+    ask('applyPatchApproval', { conversationId: threadId, callId: 'c1', fileChanges: { '/演练项目/a.txt': { type: 'add', content: 'hello' }, '/演练项目/b.txt': { type: 'delete', content: 'bye' } }, reason: null, grantRoot: null }, () => endTurn(turnId))
+    return
+  }
+  if (text.includes('改文件')) {
+    const fileItem = `patch-${turnId}`
+    const changes = [{ path: '/演练项目/todo.txt', kind: { type: 'update', move_path: null }, diff: '@@\n- 买船帆\n+ 买船帆\n+ 补船帆\n' }]
+    note('item/started', { threadId, turnId, item: { type: 'fileChange', id: fileItem, changes, status: 'inProgress' } })
+    ask('item/fileChange/requestApproval', { threadId, turnId, itemId: fileItem, startedAtMs: Date.now(), reason: '要改待办清单' }, (result) => {
+      note('item/completed', { threadId, turnId, item: { type: 'fileChange', id: fileItem, changes, status: result?.decision === 'accept' ? 'completed' : 'declined' } })
+      say(turnId, result?.decision === 'accept' ? '改好了。' : '没改。')
+      endTurn(turnId)
+    })
+    return
+  }
+  if (text.includes('看不清')) {
+    ask('item/permissions/requestApproval', { threadId, turnId, itemId: 'perm', environmentId: 'local', startedAtMs: Date.now(), cwd: '/演练项目', reason: '想要联网', permissions: { network: { enabled: true } } }, () => {
+      say(turnId, '好，不联网。')
+      endTurn(turnId)
+    })
+    return
+  }
+  if (text.includes('异步问再补')) {
+    // 和真 Codex 一样：先提问，再补一句「已通过指定工具发出问题」
+    const itemId = `msg-ask-${turnId}`
+    const body = '船帆选猫还是狗？\n- 猫\n- 狗'
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+    say(turnId, '已通过指定工具发出问题。')
+    endTurn(turnId)
+    return
+  }
+  if (text.includes('异步两问')) {
+    // 一轮里先后问两个各自独立的问题：点一条不能把另一条也收掉
+    for (const [id, title, options] of [['a', '第一题：猫还是狗？', ['猫', '狗']], ['b', '第二题：红色还是蓝色？', ['红色', '蓝色']]]) {
+      note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: `msg-${id}-${turnId}`, text: '', phase: 'final_answer' } })
+      note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: `msg-${id}-${turnId}`, text: title, phase: 'final_answer', delivery: 'async', questions: [{ title, options }] } })
+    }
+    endTurn(turnId)
+    return
+  }
+  if (text.includes('先做再问')) {
+    // 先跑完一步，再边干边问；答题用 turn/steer 插进同一轮，停 2 秒让界面能看出刚才那步还在
+    const body = '船帆选猫还是狗？\n- 猫\n- 狗'
+    note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: 'npm test', cwd: '/演练项目', status: 'inProgress' } })
+    note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: 'npm test', cwd: '/演练项目', status: 'completed', exitCode: 0, aggregatedOutput: '3 passed' } })
+    const askId = `msg-ask-${turnId}`
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: '', phase: 'final_answer' } })
+    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+    current.waitingSteer = true
+    current.afterSteerDelay = 2000
+    return
+  }
+  if (text.includes('异步等答')) {
+    // 边干边问，而且这一轮不结束：等老板点选项，用 turn/steer 插进来
+    const itemId = `msg-ask-${turnId}`
+    const body = '船帆选猫还是狗？\n- 猫\n- 狗'
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+    current.waitingSteer = true
+    return
+  }
+  if (text.includes('异步空')) {
+    // 正文是空的，题只在 questions 里
+    const itemId = `msg-ask-${turnId}`
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆用哪种颜色？', options: ['白色', '红色'] }] } })
+    endTurn(turnId)
+    return
+  }
+  if (text.includes('异步多选')) {
+    // 边干边问（request_user_input_async）：问题挂在回话上，不是要等回答的正式请求
+    const itemId = `msg-ask-${turnId}`
+    const body = '颜色和大小各选一个。\n- 白色\n- 红色\n- 大\n- 小'
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/agentMessage/delta', { threadId, turnId, itemId, delta: body })
+    note('item/completed', {
+      threadId,
+      turnId,
+      item: {
+        type: 'agentMessage',
+        id: itemId,
+        text: body,
+        phase: 'final_answer',
+        delivery: 'async',
+        questions: [{ title: '颜色', options: ['白色', '红色'] }, { title: '大小', options: ['大', '小'] }]
+      }
+    })
+    endTurn(turnId)
+    return
+  }
+  if (text.includes('异步选择')) {
+    // 边干边问（request_user_input_async）：问题挂在回话上，不是要等回答的正式请求
+    const itemId = `msg-ask-${turnId}`
+    const body = '船帆用哪种颜色？\n- 白色\n- 红色'
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/agentMessage/delta', { threadId, turnId, itemId, delta: body })
+    note('item/completed', {
+      threadId,
+      turnId,
+      item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆用哪种颜色？', options: ['白色', '红色'] }] }
+    })
+    endTurn(turnId)
+    return
+  }
+  if (text.includes('选择')) {
+    ask(
+      'item/tool/requestUserInput',
+      { threadId, turnId, itemId: 'q', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'color', header: '颜色', question: '船帆用什么颜色？', isOther: true, isSecret: false, options: [{ label: '白色', description: '' }, { label: '红色', description: '' }] }] },
+      (result) => {
+        say(turnId, `你选了：${JSON.stringify(result?.answers ?? {})}`)
+        endTurn(turnId)
+      }
+    )
+    return
+  }
+  if (text.includes('出错')) {
+    // 一轮没做成：大脑报失败、带原因（0.8 侧栏「出错了」、出错块用）
+    if (current?.turnId === turnId) current = null
+    note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: '找不到「笔记」文件夹' } } })
+    return
+  }
+  if (text.includes('记住')) {
+    say(turnId, '好的。\n记住：老板喜欢短句\n进度：记下了老板的偏好')
+    endTurn(turnId)
+    return
+  }
+  say(turnId, `收到：${text}`)
+  endTurn(turnId)
+}
+
+let turnN = 0
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  if (!line.trim()) return
+  const m = JSON.parse(line)
+  if (m.method === undefined && m.id !== undefined) {
+    // 对我们请求的回答
+    log({ 类: '回答', 请求: m.id, 内容: m.result ?? m.error })
+    const then = waiting.get(m.id)
+    if (then) {
+      waiting.delete(m.id)
+      then(m.result)
+    }
+    return
+  }
+  switch (m.method) {
+    case 'initialize':
+      return reply(m.id, { userAgent: 'fake', codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos' })
+    case 'initialized':
+      return
+    case 'model/list':
+      return reply(m.id, {
+        data: [
+          { id: 'gpt-fake-big', model: 'gpt-fake-big', displayName: 'Fake Big', description: '', ...(process.env.FAKE_CODEX_TEXT_ONLY ? { inputModalities: ['text'] } : {}), hidden: false, isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
+          { id: 'gpt-fake-mini', model: 'gpt-fake-mini', displayName: 'Fake Mini', description: '', hidden: false, isDefault: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+          { id: 'gpt-fake-noeffort', model: 'gpt-fake-noeffort', displayName: 'No Effort', description: '', hidden: false, isDefault: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [] },
+          { id: 'gpt-fake-hidden', model: 'gpt-fake-hidden', displayName: 'Hidden', description: '', hidden: true, isDefault: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [] }
+        ],
+        nextCursor: null
+      })
+    case 'config/read': {
+      if (process.env.FAKE_CODEX_CONFIG_READ_FAIL === '1') return out({ id: m.id, error: { code: -32000, message: 'config read unavailable' } })
+      const config = defaults(m.params.cwd)
+      return reply(m.id, { config: { model: config.model, model_reasoning_effort: config.effort }, layers: null })
+    }
+    case 'thread/read':
+      if (process.env.FAKE_CODEX_FAIL_THREAD_READ === '1') {
+        return out({ id: m.id, error: { code: -32000, message: 'thread read unavailable' } })
+      }
+      return reply(m.id, { thread: { id: threadId, model: threadModel, reasoningEffort: threadEffort } })
+    case 'account/read':
+      // 测「大脑没登录」：FAKE_CODEX_LOGGED_OUT=1 时说没登录
+      if (process.env.FAKE_CODEX_LOGGED_OUT === '1' || (process.env.FAKE_CODEX_LOGGED_OUT_FILE && fs.existsSync(process.env.FAKE_CODEX_LOGGED_OUT_FILE))) return reply(m.id, { account: null, requiresOpenaiAuth: true })
+      return reply(m.id, { account: { type: 'chatgpt', email: null, planType: 'pro' }, requiresOpenaiAuth: true })
+    case 'thread/start':
+    case 'thread/resume': {
+      log({ 类: m.method === 'thread/start' ? '开会话' : '接会话', 参数: m.params })
+      if (m.method === 'thread/resume' && process.env.FAKE_CODEX_LOSE_THREAD === '1') {
+        return out({ id: m.id, error: { code: -32000, message: 'no such thread' } })
+      }
+      if (m.method === 'thread/resume' && m.params.threadId === 'bad') {
+        return out({ id: m.id, error: { code: -32000, message: 'no such thread' } })
+      }
+      if (m.method === 'thread/resume' && m.params.threadId === 'different-provider') {
+        return out({ id: m.id, error: { code: -32600, message: 'Model provider differs for thread' } })
+      }
+      if (m.method === 'thread/start' && m.params.ephemeral && threadId) {
+        const config = defaults(m.params.cwd)
+        return reply(m.id, { thread: { id: 'temporary-defaults' }, model: config.model, reasoningEffort: config.effort })
+      }
+      threadId = m.method === 'thread/resume' ? m.params.threadId : `thread-${Date.now()}`
+      // 回实际生效的权限：开会话时指定了就按指定的，没指定就按 FAKE_EFFECTIVE_* 模拟「你自己的 Codex 设置」
+      const approval = m.params.approvalPolicy ?? process.env.FAKE_EFFECTIVE_APPROVAL ?? 'on-request'
+      const sandbox = m.params.sandbox === 'read-only'
+        ? { type: 'readOnly', networkAccess: false }
+        : process.env.FAKE_EFFECTIVE_SANDBOX
+          ? JSON.parse(process.env.FAKE_EFFECTIVE_SANDBOX)
+          : { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+      const config = defaults(m.params.cwd)
+      threadModel = m.params.model ?? (m.method === 'thread/resume' && m.params.threadId === 'custom-old' ? 'gpt-fake-mini' : config.model)
+      threadEffort = m.method === 'thread/resume' && m.params.threadId === 'custom-old' ? 'low' : config.effort
+      return reply(m.id, { thread: { id: threadId }, approvalPolicy: approval, sandbox, model: threadModel, reasoningEffort: threadEffort })
+    }
+    case 'turn/start': {
+      const turnId = `turn-${++turnN}`
+      lastTurnId = turnId
+      const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
+      // 测「点完还没被接受就强退」：不回答这一句，让请求一直挂着
+      if (process.env.FAKE_CODEX_HOLD_CHOICE === '1' && text.includes('红色')) {
+        log({ 类: '挂住', 内容: text })
+        return
+      }
+      // 测「点选项那一句没发出去」：第一次遇到「红色」就报错，之后照常
+      if (process.env.FAKE_CODEX_FAIL_CHOICE === '1' && !failedChoice && text.includes('红色')) {
+        failedChoice = true
+        return out({ id: m.id, error: { code: -32000, message: '假 Codex：这一句没接上' } })
+      }
+      threadModel = m.params.model ?? threadModel
+      threadEffort = m.params.effort ?? threadEffort
+      log({ 类: '一轮', 内容: text, 输入: m.params.input, 线程: m.params.threadId, 参数: { model: m.params.model, effort: m.params.effort }, 实际模型: threadModel, 实际思考: threadEffort })
+      reply(m.id, { turn: { id: turnId, status: 'inProgress', items: [] } })
+      setTimeout(() => runTurn(turnId, text), 20)
+      return
+    }
+    case 'turn/steer': {
+      const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
+      log({ 类: '插入', 内容: text, 线程: m.params.threadId, 轮: m.params.expectedTurnId })
+      reply(m.id, { turnId: m.params.expectedTurnId })
+      if (current?.waitingSteer) {
+        const turnId = current.turnId
+        const delay = current.afterSteerDelay
+        current.waitingSteer = false
+        const done = () => {
+          if (!current || current.turnId !== turnId) return
+          say(turnId, `你选了：${text}`)
+          endTurn(turnId)
+        }
+        if (delay) setTimeout(done, delay)
+        else done()
+      }
+      return
+    }
+    case 'turn/interrupt': {
+      log({ 类: '停下' })
+      reply(m.id, {})
+      if (current?.ignoreStop) return
+      if (current) {
+        if (current.timer) clearInterval(current.timer)
+        endTurn(current.turnId, 'interrupted')
+      } else if (lastTurnId) cancelled.add(lastTurnId) // 还没真开始就被叫停
+      return
+    }
+    default:
+      if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'fake: unknown method' } })
+  }
+})
+rl.on('close', () => process.exit(0))

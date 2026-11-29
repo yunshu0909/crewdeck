@@ -1,0 +1,737 @@
+import crypto from 'node:crypto'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type IpcMainInvokeEvent } from 'electron'
+import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
+import * as service from './service'
+import { envFor } from './employees/extras'
+import { BRAIN_NAMES, type BrainId, type LogEntry, type TextResult } from '../shared/types'
+import { attachmentPath } from './attachments'
+import { sniffImage } from './brains/attach'
+import { linkKind } from '../shared/markdown'
+import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
+import { CodexBrain } from './brains/codex'
+import { DshBrain, dshPatch } from './brains/dsh'
+import { FIXED_CHOICES, readBrainSettings, writeBrainSetting } from './employees/brain-settings'
+import { isBrain } from './employees/format'
+import { ClaudeBrain } from './brains/claude'
+import fs from 'node:fs'
+import os from 'node:os'
+import { locateProgram } from './brains/locate'
+import type { Brain } from './brains/types'
+import { Relay } from './relay'
+import { readLog, readTail } from './conversation/log'
+import { readEmployee } from './employees/store'
+import { plainLine } from '../shared/outcome'
+import { choiceState } from '../shared/choice'
+import { readNotify, writeNotify } from './settings'
+import { Notifier, type Shown } from './notify'
+import { hiredList } from './employees/hired'
+import { Routines } from './routines/scheduler'
+import { listEmployees } from './employees/store'
+import { turnOutcome } from '../shared/outcome'
+
+// Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
+
+const TEST = process.env.CREWDECK_TEST === '1'
+const here = path.dirname(fileURLToPath(import.meta.url))
+const RENDERER_DIR = path.join(here, '..', 'renderer')
+const PRELOAD = path.join(here, '..', 'preload', 'index.cjs')
+const TEMPLATES = path.join(here, '..', '..', 'templates')
+const ORIGIN = 'crewdeck://app'
+
+if (TEST && (!process.env.CREWDECK_HOME?.trim() || !process.env.CREWDECK_STATE?.trim())) {
+  console.error('测试模式必须同时设 CREWDECK_HOME 和 CREWDECK_STATE，免得碰到真数据')
+  process.exit(2)
+}
+
+app.setName('Crewdeck')
+const place: Place = { root: crewdeckRoot(), state: stateRoot() }
+// Electron 自己的用户数据也放进状态目录，测试时就是临时目录。
+app.setPath('userData', path.join(place.state, 'electron'))
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  start()
+}
+
+/** 窗口底色（设计规范的 --win）：浅色 #f5f3ee，深色 #17181a。 */
+function windowColor(): string {
+  return nativeTheme.shouldUseDarkColors ? '#17181a' : '#f5f3ee'
+}
+
+function start(): void {
+  protocol.registerSchemesAsPrivileged([{ scheme: 'crewdeck', privileges: { standard: true, secure: true } }])
+  let mainWindow: BrowserWindow | undefined
+  let bootError: string | undefined
+
+  // 每家大脑一个接头；这一版只接了 Codex。只起你电脑上已经装好的那一份。
+  /** 这一版接上了的大脑：makeBrain 认的那几家。 */
+const SUPPORTED: BrainId[] = ['codex', 'dsh', 'claude']
+
+const makeBrain = (employee: string, b: BrainId): Brain => {
+    // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
+    let env: NodeJS.ProcessEnv = process.env
+    try {
+      const cfg = service.assertUsable(place, employee).config
+      if (cfg) env = envFor(cfg, b, process.env)
+    } catch {
+      env = process.env
+    }
+    // 测试模式没指定假大脑，绝不回落到你真的程序（免得跑测试花你的额度）
+    const envName = b === 'codex' ? 'CREWDECK_BRAIN_CODEX' : b === 'dsh' ? 'CREWDECK_BRAIN_DSH' : 'CREWDECK_BRAIN_CLAUDE'
+    if (TEST && !process.env[envName]) throw new Error(`测试模式没指定假大脑，不起真的 ${BRAIN_NAMES[b]}`)
+    if (b === 'codex') {
+      const program = locateProgram('codex')
+      if (!program) throw new Error('找不到 Codex：先装好，在终端里跑一次 codex login')
+      return new CodexBrain(program, env)
+    }
+    if (b === 'dsh') {
+      const program = locateProgram('dsh')
+      if (!program) throw new Error('找不到 DeepSeek Harness（dsh）：先装好，在它里面填好 DeepSeek 钥匙')
+      // 它的会话放 Crewdeck 自己的目录；钥匙文件是它自己的，Crewdeck 只告诉它在哪
+      const dir = path.join(place.state, 'dsh')
+      const yourHome = (TEST && process.env.CREWDECK_DSH_HOME) || path.join(os.homedir(), '.dsh')
+      const credentials = path.join(yourHome, '.credentials.yaml')
+      const patch = path.join(dir, '覆盖层.yml')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(patch, dshPatch(credentials))
+      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials })
+    }
+    if (b === 'claude') {
+      const program = locateProgram('claude')
+      if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
+      return new ClaudeBrain(program, env)
+    }
+    throw new Error(`${BRAIN_NAMES[b]} 这一版还没接上`)
+  }
+  const send = (msg: object) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
+  }
+  // 测试模式不弹真的系统通知、不改程序坞、不弹退出确认框：写进 CREWDECK_NOTIFY_LOG 给测试核对
+  const noteLog = (o: object) => {
+    if (TEST && process.env.CREWDECK_NOTIFY_LOG) fs.appendFileSync(process.env.CREWDECK_NOTIFY_LOG, JSON.stringify(o) + '\n')
+  }
+  let lastNotice: (() => void) | undefined
+  const notices = new Set<Notification>()
+  // 点最近一条通知（测试和演练用：真点系统通知走的是同一个回调）
+  ;(globalThis as unknown as { __crewdeckClickNotice: () => void }).__crewdeckClickNotice = () => lastNotice?.()
+  const showWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    windowHidden = false
+    tellViewing()
+    if (!TEST) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  }
+  const notifier = new Notifier({
+    place,
+    // 只看文件夹在不在（不读整份名册）；读不出不算它没了
+    exists: (id) => {
+      try {
+        return fs.existsSync(employeeDirOf(place, id))
+      } catch (err) {
+        return !/没有叫|不是一个员工文件夹|员工编号不对/.test((err as Error).message)
+      }
+    },
+    settings: () => readNotify(place.state),
+    nameOf: (id) => {
+      try {
+        return readEmployee(id, employeeDirOf(place, id)).config?.名字 ?? id
+      } catch {
+        return id
+      }
+    },
+    show: (n: Shown, onClick) => {
+      lastNotice = onClick
+      noteLog({ 通知: n })
+      if (TEST || !Notification.isSupported()) return
+      const note = new Notification({ title: n.标题, body: n.正文, silent: false })
+      // 留着引用：过一会儿从通知中心点它，也收得到（不然会被回收、点了没反应）
+      notices.add(note)
+      if (notices.size > 50) notices.delete(notices.values().next().value!)
+      note.on('click', () => {
+        notices.delete(note)
+        onClick()
+      })
+      note.on('close', () => notices.delete(note))
+      note.show()
+    },
+    badge: (n) => {
+      noteLog({ 程序坞: n })
+      if (!TEST) app.setBadgeCount(n)
+    },
+    changed: (ids) => send({ 员工: '', t: 'unseen', 名单: ids }),
+    open: (id) => {
+      if (!fs.existsSync(path.join(rootDirs(place.root).employees, id))) return showWindow() // 它已经不在名册里：只把窗口叫回来
+      viewingId = id // 先认成在看它：窗口回到前面那一下不会把别的员工的点清掉
+      showWindow()
+      send({ 员工: id, t: 'go' })
+    }
+  })
+  /** 它最后说的那句（通知正文用）。 */
+  const lastSaid = (id: string, ask = false): string | undefined => {
+    try {
+      // 只看这一轮（最后一个「开始」之后）它说的、真说了话的那条；「进度：」「记住：」那几行不进正文
+      const tail = readTail(employeeDirOf(place, id))
+      const start = tail.map((x) => x.类 === '标记' && x.内容 === '开始').lastIndexOf(true)
+      const note = /^\s*(记住|进度)[:：]/
+      const body = tail.slice(Math.max(0, start + 1))
+      // 问了你：先找这一轮里还没答的异步题面；它后面常还补一句「已通过…」，别拿那句当问题
+      if (ask) {
+        const state = choiceState(body)
+        const question = [...body].reverse().find((x) => x.类 === '员工' && Array.isArray(x.选择) && x.选择.length > 0 && !state.answered.has(x.序号) && !state.stale.has(x.序号))
+        if (question) return plainLine(question.选择![0]!.标题)
+      }
+      const said = tail
+        .slice(start + 1)
+        .filter((x) => x.类 === '员工' && typeof x.内容 === 'string')
+        .reverse()
+        .find((x) => (x.内容 as string).split('\n').some((l) => l.trim() && !note.test(l)))
+      if (!said) return undefined
+      const lines = (said.内容 as string).split('\n').filter((l) => l.trim() && !note.test(l))
+      // 问了你：正文先给问的那句（前面的背景交代再长也不挤掉它）
+      const q = ask ? lines.filter((l) => /[？?]\s*[*_`」』）)\]]*\s*$/.test(l)).at(-1) : undefined
+      return plainLine(q ?? lines.join('\n'))
+    } catch {
+      return undefined
+    }
+  }
+
+  // 删除员工：真运行放进系统废纸篓；测试模式放进 CREWDECK_TRASH_DIR 指的临时文件夹（绝不碰真的废纸篓）
+  const trash = async (dir: string): Promise<void> => {
+    if (TEST) {
+      const t = process.env.CREWDECK_TRASH_DIR?.trim()
+      if (!t) throw new Error('测试模式没指定废纸篓文件夹')
+      fs.mkdirSync(t, { recursive: true })
+      fs.renameSync(dir, path.join(t, path.basename(dir)))
+      return
+    }
+    await shell.trashItem(dir)
+  }
+  const relay = new Relay(place, makeBrain, (employee, e) => {
+    send({ 员工: employee, ...e })
+    // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
+    try {
+      if (e.t === 'turn' && !e.不通知) notifier.turnEnded(employee, e.结果, e.结果.结果 === '问了你' || e.结果.结果 === '做完了' ? lastSaid(employee, e.结果.结果 === '问了你') : undefined)
+      // 每挂出一张要你确认的卡弹一次（答掉、作废不弹）
+      else if (e.t === 'entry' && e.entry.类 === '确认' && (e.entry.内容 as { 状态?: string })?.状态 === '等你') notifier.asked(employee, '有一件事要你确认')
+      else if (e.t === 'entry' && e.entry.类 === '员工') notifier.touched(employee)
+    } catch (err) {
+      console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
+    }
+  }, { trash })
+
+  // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟（CREWDECK_NOW 或 __crewdeckSetNow）、手动看一遍（__crewdeckTickRoutines）
+  let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
+  const clock = () => new Date(nowOverride ?? Date.now())
+  ;(globalThis as unknown as { __crewdeckSetNow: (iso: string | null) => void }).__crewdeckSetNow = (iso) => {
+    nowOverride = iso ? new Date(iso).getTime() : undefined
+  }
+  const lastRoutineEntry = (id: string) => {
+    const tail = readTail(employeeDirOf(place, id))
+    let at = -1
+    tail.forEach((e, i) => {
+      if (e.类 === '你' && e.例行任务) at = i
+    })
+    return { tail, at }
+  }
+  const routines = new Routines({
+    place,
+    now: clock,
+    employees: () => {
+      try {
+        return listEmployees(place)
+          .filter((r) => !r.problems.length)
+          .map((r) => ({ id: r.id, dir: r.dir }))
+      } catch {
+        return []
+      }
+    },
+    status: (id) => (relay.isRemoving(id) ? '删除中' : relay.status(id)),
+    // 上一次例行任务那一轮问了你、你还没回答：不接着发下一条
+    waiting: (id) => {
+      try {
+        const { tail, at } = lastRoutineEntry(id)
+        const lastMine = tail.map((e) => e.类 === '你').lastIndexOf(true)
+        return at >= 0 && at === lastMine && turnOutcome(tail)?.结果 === '问了你'
+      } catch {
+        return false
+      }
+    },
+    send: async (id, text, meta) => {
+      await relay.send(id, text, undefined, meta)
+    },
+    mark: (id, text) => relay.mark(id, text),
+    finished: (id, 时刻, 事) => {
+      try {
+        const dir = employeeDirOf(place, id)
+        const hit = (e: LogEntry) => e.类 === '你' && e.例行任务?.时刻 === 时刻 && e.例行任务.事 === 事
+        let tail = readTail(dir)
+        let at = tail.findLastIndex(hit)
+        if (at < 0) {
+          // 这一轮输出很多，开头那句落在读的那一截之前：整份对话再找一遍
+          tail = readLog(dir).entries
+          at = tail.findLastIndex(hit)
+        }
+        if (at < 0) return 'none'
+        return tail.slice(at).some((e) => e.类 === '标记' && e.内容 === '结束') ? 'done' : 'cut'
+      } catch {
+        return 'done'
+      }
+    }
+  })
+  ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => routines.tick()
+  // 关窗口不退出（员工接着干、干完照样通知），⌘Q 才退出；有员工在干活时退出先问一句
+  let quitting = false
+  let windowHidden = false
+  let viewingId: string | undefined
+  // 测试模式窗口一直不显示、拿不到焦点：默认算在前面，测试用 __crewdeckSetFront 摆出「不在前面」
+  let testFront = true
+  ;(globalThis as unknown as { __crewdeckSetFront: (v: boolean) => void }).__crewdeckSetFront = (v) => {
+    testFront = v
+    tellViewing()
+  }
+  const inFront = () => !!mainWindow && !mainWindow.isDestroyed() && !windowHidden && (TEST ? testFront : mainWindow.isVisible() && mainWindow.isFocused())
+  const tellViewing = () => notifier.setViewing(viewingId, inFront())
+  app.on('before-quit', (ev) => {
+    if (quitting) return
+    // 照带话那边真在干的算（文件夹刚被挪走的也算）
+    const busy = relay.busy()
+    if (busy.length) {
+      const names = busy.map((id) => {
+        try {
+          return readEmployee(id, employeeDirOf(place, id)).config?.名字 ?? id
+        } catch {
+          return id
+        }
+      })
+      const msg = `还有 ${busy.length} 个员工在干活（${names.join('、')}），退出会打断它们。`
+      noteLog({ 退出前问: msg })
+      const stay = TEST
+        ? process.env.CREWDECK_QUIT_ANSWER === '先不退'
+        : dialog.showMessageBoxSync({ type: 'warning', message: '要退出 Crewdeck 吗？', detail: msg, buttons: ['退出', '先不退'], defaultId: 1, cancelId: 1 }) === 1
+      if (stay) {
+        ev.preventDefault()
+        return
+      }
+    }
+    quitting = true
+    relay.shutdown()
+  })
+  app.on('activate', () => showWindow())
+
+  app.on('second-instance', () => {
+    if (mainWindow && !TEST) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    }
+  })
+
+  // 不许页面里嵌别的网页、不许开新窗口、不许跳走。
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (ev) => ev.preventDefault())
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (ev, url) => {
+      if (!url.startsWith(`${ORIGIN}/`)) ev.preventDefault()
+    })
+  })
+
+  const trusted = (event: IpcMainInvokeEvent): boolean => {
+    const frame = event.senderFrame
+    const ok = !!frame && !!mainWindow && event.sender === mainWindow.webContents && frame.url.startsWith(`${ORIGIN}/`)
+    if (!ok) console.error(`[crewdeck] 丢弃一条不是 Crewdeck 窗口发来的消息：${frame?.url ?? '（没有来源）'}`)
+    return ok
+  }
+
+  const handle = (channel: string, fn: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!trusted(event)) throw new Error('不认这个来源')
+      return fn(...args)
+    })
+  }
+
+  handle('crewdeck:boot', () => ({ 根: place.root, ...(bootError ? { 错误: bootError } : {}) }))
+  handle('crewdeck:list', () => service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
+  handle('crewdeck:detail', (id) => service.detail(place, String(id)))
+  handle('crewdeck:send', (id, text, files) => relay.send(String(id), text, files))
+  // 对话里「你」那条的第几个附件的小图：主进程照记录里的附件读文件、缩小后给页面（页面本身不读你电脑上的文件）
+  handle('crewdeck:thumb', (id, seq, i): { 图?: string; 没了?: boolean } => {
+    if (typeof seq !== 'number' || typeof i !== 'number') return {}
+    let file: string
+    try {
+      const dir = employeeDirOf(place, String(id))
+      const a = readLog(dir).entries.find((e) => e.序号 === seq && e.类 === '你')?.附件?.[i]
+      if (!a || a.种类 !== '图片') return {}
+      if (a.路径.includes('［已打码］')) return {} // 路径里有被打码的片段：找不到原文件，只显示文件名（不说原文件丢了）
+      file = attachmentPath(dir, a)
+      fs.statSync(file)
+    } catch {
+      return { 没了: true } // 原文件已经不在了
+    }
+    try {
+      const size = fs.statSync(file).size
+      if (size > 60 * 1024 * 1024) return {} // 太大不预览（文件还在）
+      const img = nativeImage.createFromPath(file)
+      if (img.isEmpty()) {
+        // 系统读不出缩略图的格式（GIF、WebP 这类）：不大的原样给页面显示
+        if (size > 20 * 1024 * 1024) return {}
+        const bytes = fs.readFileSync(file)
+        const mime = sniffImage(bytes)?.mime
+        return mime ? { 图: `data:${mime};base64,${bytes.toString('base64')}` } : {}
+      }
+      const { width } = img.getSize()
+      return { 图: (width > 320 ? img.resize({ width: 320 }) : img).toDataURL() }
+    } catch {
+      return {}
+    }
+  })
+  handle('crewdeck:runtime', async (id) => {
+    const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
+    let eff: ReturnType<Relay['effective']> | undefined
+    try {
+      eff = relay.effective(service.assertUsable(place, String(id)))
+    } catch {
+      eff = undefined
+    }
+    return {
+      状态: relay.status(String(id)),
+      待答: relay.pendingCards(String(id)),
+      已答: relay.unloggedAnswers(String(id)),
+      ...(info ? { 大脑: info } : {}),
+      ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: SUPPORTED } : {}),
+      ...(eff ? { 选的: readBrainSettings(service.assertUsable(place, String(id)).dir)[eff.脑] ?? {} } : {}),
+      ...(eff?.脑 === 'claude' ? { 能选: FIXED_CHOICES.claude } : {})
+    }
+  })
+  handle('crewdeck:switch', (id, to) => relay.switchBrain(String(id), to))
+  handle('crewdeck:brain-setting', (id, brain, s) => {
+    if (!isBrain(brain)) throw new Error('不认识这个大脑')
+    const o = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
+    const pick = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+    writeBrainSetting(service.assertUsable(place, String(id)).dir, brain, { 模型: pick(o.模型), 思考: pick(o.思考) })
+  })
+  handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
+  handle('crewdeck:settings', () => readNotify(place.state))
+  // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
+  // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）
+  handle('crewdeck:viewing', (id) => {
+    viewingId = typeof id === 'string' ? id : undefined
+    tellViewing()
+  })
+  handle('crewdeck:unseen', () => notifier.list())
+  handle('crewdeck:older', (id, before) => service.older(place, String(id), before))
+  handle('crewdeck:hired', () => hiredList(place))
+  handle('crewdeck:set-settings', (s) => {
+    const saved = writeNotify(place.state, s)
+    notifier.settingsChanged() // 程序坞开关变了：数字跟着
+    return saved
+  })
+  handle('crewdeck:answer', (id, card, a) => relay.answer(String(id), card, a))
+  handle('crewdeck:pick-choice', (id, 序号, answers) => relay.pickChoice(String(id), Number(序号), answers))
+  handle('crewdeck:stop', (id) => relay.stop(String(id)))
+  handle('crewdeck:create-demo', () => {
+    notifier.forget('演练员工') // 以前删掉过的演练员工留下的点不接给新的
+    return service.createDemo(place, TEMPLATES)
+  })
+  handle('crewdeck:set-routine', (id, 任务, 开着) => service.setRoutine(place, routines, String(id), 任务, 开着))
+  handle('crewdeck:remove', async (id) => {
+    service.assertRemovable(place, String(id))
+    await relay.remove(String(id))
+    notifier.forget(String(id)) // 它的没看的点不留
+    return service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+  })
+  handle('crewdeck:rename', (id, name) => service.rename(place, String(id), name))
+  handle('crewdeck:drafts', () => service.listDrafts(place, path.join(TEMPLATES, '空白员工')))
+  handle('crewdeck:hire', (id, 凭据) => {
+    relay.forget(String(id)) // 同名的旧员工（移走了）在这一回还起着：先放掉
+    const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
+    routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
+    notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
+    return list
+  })
+  handle('crewdeck:accept-guard', (id, token) => service.accept(place, String(id), token))
+  handle('crewdeck:open-folder', async (id) => {
+    const dir = employeeDirOf(place, String(id))
+    if (!TEST) await shell.openPath(dir)
+  })
+  // 员工话里的链接：网页用系统浏览器打开；本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
+  // 测试模式下不真开，记进 CREWDECK_OPEN_LOG 指的文件，测试读它核对。
+  handle('crewdeck:open-link', async (href, who) => {
+    if (typeof href !== 'string' || href.length > 4000) return
+    const k = linkKind(href)
+    let target: { 种类: string; 目标: string } | undefined
+    if (k.种类 === '网页') target = { 种类: '网页', 目标: k.url }
+    else if (k.种类 === '本机') {
+      const p = path.resolve(k.路径.startsWith('~/') ? path.join(os.homedir(), k.路径.slice(2)) : k.路径)
+      // 带行号的（文件:12、文件:12:3、文件#L12）：文件本身不叫这个名字时，去掉行号再找
+      const bare = p.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
+      const found = fs.existsSync(p) ? p : bare !== p && fs.existsSync(bare) ? bare : undefined
+      if (found) target = { 种类: '本机', 目标: found }
+    }
+    if (!target) return
+    // 本机网页（验收页）：在 Crewdeck 的查看窗口里看，对话里记一笔看的是哪一版
+    if (target.种类 === '本机' && isViewable(target.目标)) {
+      openViewer(target.目标, typeof who === 'string' ? who : undefined)
+      return
+    }
+    if (TEST) {
+      if (process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(target) + '\n')
+      return
+    }
+    if (target.种类 === '网页') await shell.openExternal(target.目标)
+    else shell.showItemInFolder(target.目标)
+  })
+
+  // 文件卡：员工话里的 md/txt/json/log 在窗口右边看。只读：路径和 open-link 一样解析（相对路径按 from 这份所在的文件夹算），
+  // 读到了就给文字和这一版的指纹；不是可读文本的（网页、别的文件）回一句固定的原因，窗口据此回落到原来的打开方式；
+  // 文本类的文件找不到，回「文件已不在」（不回落，免得点了没反应）。测试模式也真读。读文件本身不记账：
+  // 窗口真把这一版摆上卡了，再调 note-opened 在员工对话里记一笔（指纹 + 文件改于），同一份同一版不重复（重启后也认）。
+  handle('crewdeck:read-text', (href, _who, from, exact): TextResult => {
+    if (typeof href !== 'string' || href.length > 4000) return { ok: false, 原因: '不是可读文本' }
+    const base = typeof from === 'string' && from ? from : undefined
+    const file = resolveTextHref(href, base, os.homedir(), true, exact === true)
+    if (!file) {
+      const gone = resolveTextHref(href, base, os.homedir(), false, exact === true)
+      return gone && /\.(md|markdown|txt|json|log)$/i.test(gone) ? { ok: false, 原因: NOT_THERE, 路径: gone } : { ok: false, 原因: '不是可读文本' }
+    }
+    return readTextFile(file)
+  })
+  handle('crewdeck:note-opened', (who, file, 指纹, 改于) => {
+    if (typeof who !== 'string' || typeof file !== 'string' || typeof 指纹 !== 'string' || !/^[0-9a-f]{8}$/.test(指纹)) return
+    const when = typeof 改于 === 'string' ? new Date(改于) : undefined
+    const stamp = when && !Number.isNaN(when.getTime()) ? `，文件改于 ${when.toLocaleString('zh-CN', { hour12: false })}` : ''
+    const text = `你打开了 ${file.replace(os.homedir(), '~')}（这一版指纹 ${指纹}${stamp}）`
+    try {
+      employeeDirOf(place, who)
+      const key = `${who}\0${file}`
+      if (seenText().get(key) === 指纹) return // 同一份同一版（内容一样、只是改了时间也算）不重复，重启后也认
+      relay.note(who, text)
+      seenText().set(key, 指纹)
+      saveSeen()
+      logOpen({ 种类: '卡', 目标: file, 指纹 })
+    } catch {
+      // 员工这会儿用不了（设置要过目）：只是不记，下次再看到再补
+    }
+  })
+  // 记过哪一版：存在 Crewdeck 自己的状态目录里（不碰员工文件夹），不用每次翻对话
+  const seenFile = path.join(place.state, '文件卡看过.json')
+  let seenMap: Map<string, string> | undefined
+  const seenText = (): Map<string, string> => {
+    if (!seenMap) {
+      try {
+        seenMap = new Map(Object.entries(JSON.parse(fs.readFileSync(seenFile, 'utf8')) as Record<string, string>))
+      } catch {
+        seenMap = new Map()
+      }
+    }
+    return seenMap
+  }
+  const saveSeen = () => {
+    try {
+      fs.mkdirSync(path.dirname(seenFile), { recursive: true })
+      fs.writeFileSync(seenFile, JSON.stringify(Object.fromEntries(seenText())))
+    } catch {
+      // 存不下就只在这次运行里认
+    }
+  }
+
+  // 查看窗口（验收页这类本机网页）：关掉脚本；每个窗口单独一个会话，只许读这一页所在文件夹里的东西、发不出网络请求；
+  // 不许跳走、不许开新窗口。你刚在窗口里点过，页面里的网页链接才交给浏览器（页面自己跳的不算），本机网页在查看窗口里开，
+  // 别的本机文件在访达里定位。每次真加载（你点开、你按重新载入）都现读一次文件、按读到的这一份算指纹，显示的就是这一份；
+  // 加载完记一笔。
+  let viewerSeq = 0
+  type Viewer = { w: BrowserWindow; who?: string; mark?: string; lastClick: number }
+  const viewers = new Map<string, Viewer>()
+  const logOpen = (o: object) => {
+    if (TEST && process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(o) + '\n')
+  }
+  const openFromPage = (url: string, who: string | undefined, clicked: boolean) => {
+    if (/^https?:\/\//.test(url)) {
+      if (!clicked) return // 页面自己跳的（比如自动刷新）不交给浏览器
+      logOpen({ 种类: '网页', 目标: url })
+      if (!TEST) void shell.openExternal(url)
+      return
+    }
+    if (!url.startsWith('file://')) return
+    let p = ''
+    try {
+      p = decodeURIComponent(new URL(url).pathname)
+    } catch {
+      return
+    }
+    const bare = p.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
+    const found = fs.existsSync(p) ? p : fs.existsSync(bare) ? bare : undefined
+    if (!found || !clicked) return
+    if (isViewable(found)) openViewer(found, who)
+    else {
+      logOpen({ 种类: '本机', 目标: found })
+      if (!TEST) shell.showItemInFolder(found)
+    }
+  }
+  const openViewer = (given: string, who?: string): void => {
+    let file = given
+    try {
+      file = fs.realpathSync(given) // 同一个文件不管从哪条路径打开，都用同一个窗口
+    } catch {
+      return
+    }
+    const dir = path.dirname(file)
+    let v = viewers.get(file)
+    if (!v || v.w.isDestroyed()) {
+      const entry: Viewer = { w: undefined as unknown as BrowserWindow, lastClick: 0 }
+      const ses = session.fromPartition(`crewdeck-viewer-${++viewerSeq}`)
+      ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
+      ses.setPermissionCheckHandler(() => false)
+      // 网络一律不许；本机文件只给这一页所在文件夹里的。这一页本身每次现读、现算指纹，给出去的就是算指纹的那一份
+      ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !(d.url.startsWith('file://') || d.url.startsWith('data:')) }))
+      ses.protocol.handle('file', async (req) => {
+        let p = ''
+        try {
+          p = fs.realpathSync(decodeURIComponent(new URL(req.url).pathname))
+        } catch {
+          return new Response('', { status: 404 })
+        }
+        if (p === file) {
+          try {
+            const bytes = fs.readFileSync(file)
+            entry.mark = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 8)
+            return new Response(bytes, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+          } catch {
+            entry.mark = undefined
+            return new Response('', { status: 404 })
+          }
+        }
+        if (!p.startsWith(dir + path.sep)) return new Response('', { status: 403 })
+        return ses.fetch(pathToFileURL(p).toString(), { bypassCustomProtocolHandlers: true })
+      })
+      const w = new BrowserWindow({
+        width: 1100,
+        height: 820,
+        show: false,
+        title: path.basename(file),
+        backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, webSecurity: true, session: ses, backgroundThrottling: !TEST }
+      })
+      entry.w = w
+      v = entry
+      const clicked = () => Date.now() - entry.lastClick < 3000
+      w.webContents.on('input-event', (_ev, input) => {
+        if (input.type === 'mouseDown' || input.type === 'keyDown') entry.lastClick = Date.now()
+      })
+      w.webContents.on('will-navigate', (ev, url) => {
+        ev.preventDefault()
+        openFromPage(url, entry.who, clicked())
+      })
+      w.webContents.setWindowOpenHandler(({ url }) => {
+        openFromPage(url, entry.who, clicked())
+        return { action: 'deny' }
+      })
+      w.on('page-title-updated', (ev) => ev.preventDefault())
+      w.webContents.on('did-finish-load', () => {
+        if (!entry.mark) return w.setTitle(`${path.basename(file)} · 打不开`)
+        w.setTitle(`${path.basename(file)} · 这一版 ${entry.mark}`)
+        logOpen({ 种类: '查看', 目标: file, 指纹: entry.mark })
+        if (!entry.who) return
+        try {
+          relay.note(entry.who, `你打开了 ${file.replace(os.homedir(), '~')}（这一版指纹 ${entry.mark}）`)
+        } catch {
+          // 员工这会儿用不了（设置要过目）：只是不记
+        }
+      })
+      w.webContents.on('did-fail-load', (_e, _code, _desc, _url, isMain) => {
+        if (isMain) w.setTitle(`${path.basename(file)} · 打不开`)
+      })
+      viewers.set(file, entry)
+      if (!TEST) w.once('ready-to-show', () => w.show())
+    }
+    if (who) v.who = who
+    void v.w.loadFile(file)
+    if (!TEST && v.w.isVisible()) v.w.focus()
+  }
+
+  if (TEST) app.setActivationPolicy('accessory')
+
+  app.whenReady().then(() => {
+    protocol.handle('crewdeck', (req) => {
+      const url = new URL(req.url)
+      const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html'
+      const file = path.resolve(RENDERER_DIR, rel)
+      if (url.host !== 'app' || !file.startsWith(RENDERER_DIR + path.sep)) return new Response('不存在', { status: 404 })
+      return net.fetch(pathToFileURL(file).toString())
+    })
+
+    try {
+      service.ensureRoot(place)
+      // 默认的总管（只建一次）。测试模式默认不建，免得每个测试都多一个员工；要测它的设 CREWDECK_CHIEF=1
+      if (!TEST || process.env.CREWDECK_CHIEF === '1') {
+        try {
+          service.ensureChief(place, TEMPLATES)
+        } catch (err) {
+          console.error(`[crewdeck] 建总管没成：${(err as Error).message}`)
+        }
+      }
+      relay.startup()
+      routines.start()
+      void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次
+      // 之后每 30 秒看一遍；睡眠醒来马上看一遍。测试模式不自己转（用 __crewdeckTickRoutines 手动看）
+      if (!TEST || process.env.CREWDECK_ROUTINE_TICK_MS) setInterval(() => void routines.tick(), Number(process.env.CREWDECK_ROUTINE_TICK_MS) || 30000)
+      powerMonitor.on('resume', () => void routines.tick(true))
+    } catch (err) {
+      bootError = `数据文件夹建不出来（${place.root}）：${(err as Error).message}`
+    }
+
+    if (TEST && process.env.CREWDECK_THEME === 'dark') nativeTheme.themeSource = 'dark'
+
+    mainWindow = new BrowserWindow({
+      width: 1100,
+      height: 720,
+      minWidth: 860,
+      minHeight: 560,
+      show: false,
+      title: 'Crewdeck',
+      titleBarStyle: 'hiddenInset',
+      // 红绿灯嵌在侧栏左上；整个窗口一个暖灰底色（设计规范 2 节），跟系统的浅色、深色
+      trafficLightPosition: { x: 18, y: 19 },
+      backgroundColor: windowColor(),
+      webPreferences: {
+        preload: PRELOAD,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        spellcheck: false,
+        backgroundThrottling: false
+      }
+    })
+    nativeTheme.on('updated', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowColor())
+    })
+    // 测试时窗口一直不显示，也不进程序坞。
+    if (!TEST) mainWindow.once('ready-to-show', () => mainWindow?.show())
+    // 关掉主窗口时查看窗口一起关（不留下回不到对话的查看窗口）
+    // 关窗口只是藏起来（员工接着干）；真退出（⌘Q、关机）时才关
+    // 窗口到前面、到后面：主进程自己知道你在不在看
+    for (const ev of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as 'focus', () => tellViewing())
+    mainWindow.on('close', (ev) => {
+      if (quitting) return
+      ev.preventDefault()
+      mainWindow?.hide()
+      windowHidden = true
+      tellViewing()
+    })
+    mainWindow.on('closed', () => {
+      for (const v of viewers.values()) if (!v.w.isDestroyed()) v.w.close()
+    })
+    mainWindow.webContents.once('did-finish-load', () => {
+      if (TEST) console.log('CREWDECK_READY')
+    })
+    void mainWindow.loadURL(`${ORIGIN}/index.html`)
+  })
+
+  // 窗口都关了也不退出（照 macOS 的习惯，⌘Q 才退出）
+  app.on('window-all-closed', () => undefined)
+}

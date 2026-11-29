@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// 假的 Claude Code：照真机摸到的 stream-json 格式说话（见 docs/research/claude-code-接法.md）。测试用，不联网。
+// 关键词（只看你说的那句）：越界（Bash 卡）、改文件（Edit 卡）、写文件（Write 卡）、选择（AskUserQuestion）、联网（WebFetch 卡）、
+// 怪工具（认不出的工具）、慢（一直说，等叫停）、记住（回带「记住：」的话）、退出（说到一半退出）。别的回「收到：……」。
+// 环境：FAKE_LOG（记下收到什么）、FAKE_MARK_DIR（允许了才在这里建标记文件）、FAKE_CLAUDE_SESSIONS（记会话号，接不上的报错）、
+// FAKE_CLAUDE_EFFECTIVE（报给对方的实际权限模式，不写就照参数）、FAKE_CLAUDE_LOGIN（auth status 报的登录方式：claude.ai / apikey / none）。
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+import crypto from 'node:crypto'
+
+const argv = process.argv.slice(2)
+const LOG = process.env.FAKE_LOG
+const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
+const arg = (name) => {
+  const i = argv.indexOf(name)
+  return i >= 0 ? argv[i + 1] : undefined
+}
+
+if (argv[0] === '--version') {
+  console.log('2.1.999 (Claude Code)')
+  process.exit(0)
+}
+if (argv[0] === 'auth' && argv[1] === 'status') {
+  const how = process.env.FAKE_CLAUDE_LOGIN ?? 'claude.ai'
+  console.log(
+    JSON.stringify(
+      how === 'none'
+        ? { loggedIn: false }
+        : { loggedIn: true, authMethod: how === 'apikey' ? 'apiKey' : how === 'other' ? 'bedrock' : 'claude.ai', email: 'fake-person@example.test', orgName: 'Fake Org', subscriptionType: how === 'apikey' ? null : 'max' }
+    )
+  )
+  process.exit(0)
+}
+
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+const sessionsDir = process.env.FAKE_CLAUDE_SESSIONS
+const resume = arg('--resume')
+const probe = argv.includes('--no-session-persistence')
+const session = arg('--session-id') ?? resume
+log({ 类: probe ? '默认等级查询' : '起', 参数: argv, 环境: Object.keys(process.env).sort() })
+
+if (resume) {
+  const known = sessionsDir && fs.existsSync(path.join(sessionsDir, resume))
+  if (!known && process.env.FAKE_CLAUDE_SLOW_MISSING) {
+    // 起得慢：过 2.5 秒、收到第一句后才报找不到
+    log({ 类: '接会话（慢、其实没有）', 会话: resume })
+    globalThis.slowMissing = true
+  } else if (!known) {
+    process.stderr.write(`No conversation found with session ID: ${resume}\n`)
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: resume })
+    process.exit(1)
+  }
+  log({ 类: '接会话', 会话: resume })
+} else if (!probe) {
+  if (sessionsDir) {
+    fs.mkdirSync(sessionsDir, { recursive: true })
+    fs.writeFileSync(path.join(sessionsDir, session), '')
+  }
+  log({ 类: '开会话', 会话: session })
+}
+
+const projectDefaults = process.env.FAKE_CLAUDE_PROJECT_DEFAULTS === '1'
+const userDefaults = process.env.FAKE_CLAUDE_USER_DEFAULTS === '1'
+const nativeModel = projectDefaults || userDefaults ? 'sonnet' : 'claude-fake'
+const settings = projectDefaults ? { model: nativeModel, effortLevel: 'high', modelSettings: { opus: { effortLevel: 'xhigh' } } }
+  : userDefaults ? { model: nativeModel, effortLevel: 'xhigh', modelSettings: { opus: { effortLevel: 'xhigh' } } } : {}
+let model = arg('--model') ?? nativeModel
+let flagEffort = arg('--effort')
+const effort = () => {
+  if (flagEffort === null) return projectDefaults || userDefaults ? 'medium' : 'default'
+  if (flagEffort) return flagEffort
+  if (settings.modelSettings?.[model]) return settings.modelSettings[model].effortLevel
+  if (userDefaults) return model === 'fable' ? 'high' : 'medium'
+  return settings.effortLevel ?? 'default'
+}
+let inited = false
+let current = null // 这一轮：{ id, stopped, timer, waiting: Map<request_id, fn> }
+let marks = 0
+
+const init = () => {
+  if (inited) return
+  inited = true
+  out({
+    type: 'system',
+    subtype: 'init',
+    session_id: session,
+    model,
+    permissionMode: process.env.FAKE_CLAUDE_EFFECTIVE ?? arg('--permission-mode') ?? 'bypassPermissions',
+    claude_code_version: '2.1.999',
+    cwd: process.cwd()
+  })
+}
+
+const msgId = () => `msg_${crypto.randomUUID().slice(0, 8)}`
+function speak(text, then) {
+  const id = msgId()
+  const chunks = text.match(/.{1,4}/gsu) ?? []
+  for (const c of chunks) out({ type: 'stream_event', session_id: session, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: c } }, parent_tool_use_id: null, message_id: id })
+  out({ type: 'assistant', session_id: session, message: { id, role: 'assistant', model, content: [{ type: 'text', text }] } })
+  then?.()
+}
+function finish(subtype = 'success') {
+  if (!current) return
+  if (current.timer) clearInterval(current.timer)
+  out({ type: 'result', subtype, is_error: subtype !== 'success', session_id: session, result: '' })
+  current = null
+}
+function ask(tool, input, onAnswer) {
+  const tid = `toolu_${crypto.randomUUID().slice(0, 8)}`
+  const rid = crypto.randomUUID()
+  out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', content: [{ type: 'tool_use', id: tid, name: tool, input }] } })
+  current.waiting.set(rid, (resp) => {
+    log({ 类: '回卡', 工具: tool, 回答: resp })
+    onAnswer(resp, tid)
+  })
+  out({
+    type: 'control_request',
+    request_id: rid,
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: tool,
+      display_name: tool,
+      input,
+      tool_use_id: tid,
+      description: input.description ?? '',
+      permission_suggestions: [{ type: 'addRules', rules: [{ toolName: tool }], behavior: 'allow', destination: 'localSettings' }]
+    }
+  })
+}
+const toolResult = (tid, text, isError = false) => out({ type: 'user', session_id: session, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tid, content: text, is_error: isError }] } })
+
+function runTurn(text) {
+  current = { stopped: false, timer: null, waiting: new Map() }
+  init()
+  if (text.includes('退出')) {
+    speak('我先说半句……')
+    setTimeout(() => process.exit(3), 50)
+    return
+  }
+  if (text.includes('慢')) {
+    let n = 0
+    const id = msgId()
+    current.timer = setInterval(() => {
+      out({ type: 'stream_event', session_id: session, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: `第${++n}句。` } }, message_id: id })
+    }, 30)
+    return
+  }
+  if (text.includes('越界')) {
+    const mark = path.join(process.env.FAKE_MARK_DIR ?? '/nonexistent', `标记-${++marks}.txt`)
+    ask('Bash', { command: `touch ${JSON.stringify(mark)}`, description: '在工作目录以外建一个文件' }, (r, tid) => {
+      if (r.behavior === 'allow') {
+        fs.writeFileSync(mark, '')
+        toolResult(tid, '')
+        speak('建好了。', () => finish())
+      } else {
+        toolResult(tid, r.message ?? 'denied', true)
+        speak('没建。', () => finish())
+      }
+    })
+    return
+  }
+  if (text.includes('额度用完')) {
+    // 它真遇到额度用完、登录失效时：合成一段报错当回话，结果写 success 但带 is_error
+    out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: usage limit reached' }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: 'usage limit reached' })
+    current = null
+    return
+  }
+  if (text.includes('撤回')) {
+    // 发一张卡，过一会儿自己撤回
+    const rid = crypto.randomUUID()
+    out({ type: 'control_request', request_id: rid, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls', description: '看看' } } })
+    setTimeout(() => {
+      out({ type: 'control_cancel_request', request_id: rid })
+      speak('不用了。', () => finish())
+    }, 300)
+    return
+  }
+  if (text.includes('后台')) {
+    ask('Bash', { command: 'sleep 100', description: '后台等着', run_in_background: true, dangerouslyDisableSandbox: true }, (r, tid) => {
+      toolResult(tid, 'x', r.behavior !== 'allow')
+      speak('好。', () => finish())
+    })
+    return
+  }
+  if (text.includes('读')) {
+    ask('Read', { file_path: '/elsewhere/方法/做事方法.md' }, (r, tid) => {
+      toolResult(tid, r.behavior === 'allow' ? '# 做事方法' : 'denied', r.behavior !== 'allow')
+      speak(r.behavior === 'allow' ? '读完了。' : '没读。', () => finish())
+    })
+    return
+  }
+  if (text.includes('改文件')) {
+    ask('Edit', { file_path: path.join(process.cwd(), 'todo.txt'), old_string: '旧的一行', new_string: '新的一行', replace_all: false }, (r, tid) => {
+      toolResult(tid, r.behavior === 'allow' ? '改好了' : 'denied', r.behavior !== 'allow')
+      speak(r.behavior === 'allow' ? '改好了。' : '没改。', () => finish())
+    })
+    return
+  }
+  if (text.includes('写文件')) {
+    ask('Write', { file_path: path.join(process.cwd(), 'new.txt'), content: '整个新内容' }, (r, tid) => {
+      toolResult(tid, r.behavior === 'allow' ? '写好了' : 'denied', r.behavior !== 'allow')
+      speak(r.behavior === 'allow' ? '写好了。' : '没写。', () => finish())
+    })
+    return
+  }
+  if (text.includes('联网')) {
+    ask('WebFetch', { url: 'https://example.test/page', prompt: '看看写了什么' }, (r, tid) => {
+      toolResult(tid, r.behavior === 'allow' ? '页面内容' : 'denied', r.behavior !== 'allow')
+      speak('看完了。', () => finish())
+    })
+    return
+  }
+  if (text.includes('怪工具')) {
+    ask('MysteryTool', { foo: 'bar' }, (r, tid) => {
+      toolResult(tid, 'x', r.behavior !== 'allow')
+      speak('好。', () => finish())
+    })
+    return
+  }
+  if (text.includes('选择')) {
+    const q = { question: '要哪种颜色？', header: '颜色', options: [{ label: '红色', description: '热烈' }, { label: '蓝色', description: '安静' }], multiSelect: false }
+    ask('AskUserQuestion', { questions: [q] }, (r, tid) => {
+      const picked = r.behavior === 'allow' ? r.updatedInput?.answers?.[q.question] : undefined
+      toolResult(tid, picked ? `用户选了 ${picked}` : 'denied', !picked)
+      speak(picked ? `你选了${picked}` : '你没选。', () => finish())
+    })
+    return
+  }
+  if (text.includes('记住')) {
+    speak('好的。\n记住：老板喜欢短句', () => finish())
+    return
+  }
+  // 普通的：跑一条命令（不用问）再回话
+  const tid = `toolu_${crypto.randomUUID().slice(0, 8)}`
+  out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'Bash', input: { command: 'ls', description: '看一眼' } }] } })
+  toolResult(tid, 'README.md\ntodo.txt')
+  speak(`收到：${text}`, () => finish())
+}
+
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  if (!line.trim()) return
+  let m
+  try {
+    m = JSON.parse(line)
+  } catch {
+    return
+  }
+  if (m.type === 'user') {
+    const c = m.message?.content
+    const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x.text ?? '').join('') : ''
+    log({ 类: '一轮', 内容: text, 会话: session, 模型: model, 思考: effort(), 说明: arg('--append-system-prompt') ?? '', ...(Array.isArray(c) ? { 块: c.map((x) => ({ type: x.type, media_type: x.source?.media_type, 编码: x.source?.type, 数据长度: x.source?.data?.length })) } : {}) })
+    if (globalThis.slowMissing) {
+      process.stderr.write(`No conversation found with session ID: ${resume}\n`)
+      out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: resume })
+      setTimeout(() => process.exit(1), 20)
+      return
+    }
+    if (current) return // 上一轮还没完：真的会排队，这里简单起见不收
+    runTurn(text)
+    return
+  }
+  if (m.type === 'control_response') {
+    const rid = m.response?.request_id
+    const fn = current?.waiting.get(rid)
+    if (fn) {
+      current.waiting.delete(rid)
+      fn(m.response?.response ?? {})
+    }
+    return
+  }
+  if (m.type === 'control_request' && m.request?.subtype === 'get_settings') {
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { effective: settings, applied: { model, effort: effort() } } } })
+    return
+  }
+  if (m.type === 'control_request' && ['set_model', 'apply_flag_settings'].includes(m.request?.subtype)) {
+    log({ 类: '选项控制', 请求: m.request })
+    const apply = () => {
+      if (m.request.settings?.effortLevel && m.request.settings.effortLevel === process.env.FAKE_CLAUDE_REJECT_EFFORT) {
+        out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'effort rejected' } })
+        return
+      }
+      if (m.request.subtype === 'set_model') model = m.request.model === 'default' ? 'claude-fake' : m.request.model
+      else flagEffort = m.request.settings.effortLevel
+      out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } })
+    }
+    const delay = Number(process.env.FAKE_CLAUDE_SETTING_DELAY) || 0
+    if (delay) setTimeout(apply, delay)
+    else apply()
+    return
+  }
+  if (m.type === 'control_request' && m.request?.subtype === 'interrupt') {
+    log({ 类: '停下' })
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { still_queued: [] } } })
+    if (current) finish('error_during_execution')
+  }
+})

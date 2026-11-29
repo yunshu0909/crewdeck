@@ -1,0 +1,105 @@
+import type { BrainId, MessageChoice } from '../../shared/types'
+import type { AttachFile } from './attach'
+import type { BrainSetting } from '../employees/brain-settings'
+
+// 三家接头共用的约定：接头把各家自己的格式翻成这几种，带话的只认这几种。
+
+export interface BrainInfo {
+  脑: BrainId
+  /** 起的是哪份程序（找到的位置）。 */
+  程序: string
+  版本: string
+  /** 「ChatGPT 订阅（pro）」「钥匙」「没登录」「不知道」 */
+  登录: string
+  计费: '订阅' | '按量扣钱' | '不知道'
+  /** 实际在用的模型（开会话后才知道；不知道就不写）。 */
+  模型?: string
+  /** 不给员工单独指定时，用哪个模型。 */
+  默认模型?: string
+  /** 能选的模型和各自的思考等级（Codex 从它自己那里列；别的家用固定名单，不写）。 */
+  可选模型?: Array<{ id: string; 名字: string; 思考: string[]; 默认?: boolean }>
+}
+
+export interface AskQuestion {
+  id: string
+  标题: string
+  问题: string
+  选项: string[]
+  /** 每个选项的说明（和选项一一对应，没有就是空字）。 */
+  说明?: string[]
+  可自填: boolean
+  /** 它标了「保密」：输入框不显示字，记录里只写「答了（保密）」。 */
+  保密?: boolean
+}
+
+export interface AskDetail {
+  种类: '命令' | '改文件' | '选择题' | '看不清'
+  命令?: string
+  目录?: string
+  理由?: string
+  /** 要访问的网络地址（它申请联网时）。 */
+  网络?: string
+  /** 它顺带要的额外权限（原样列出）。 */
+  额外权限?: string
+  文件?: Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }>
+  问题?: AskQuestion[]
+  /** 大脑给的回答里有没有「只这一次允许」；没有就只能拒绝。 */
+  可允许?: boolean
+}
+
+export type AskAnswer = { 允许: boolean } | { 回答: Record<string, string> }
+
+export type StepKind = '命令' | '改文件' | '其他'
+
+export type BrainEvent =
+  /** 开会话、起进程之后才知道的信息（实际在用的模型）。 */
+  | { t: 'info'; info: BrainInfo }
+  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'say'; itemId: string; text: string; 选择?: MessageChoice[] }
+  | { t: 'step-start'; itemId: string; 种类: StepKind; 标题: string }
+  | { t: 'step-output'; itemId: string; text: string }
+  | { t: 'step-end'; itemId: string; 种类: StepKind; 标题: string; 结果: string; 输出?: string; 文件?: string[] }
+  | { t: 'ask'; key: string; turnId?: string; ask: AskDetail }
+  | { t: 'ask-gone'; key: string; 原因: string }
+  | { t: 'turn-start'; turnId: string }
+  | { t: 'turn-end'; turnId: string; 状态: '完成' | '被打断' | '失败'; 错误?: string }
+  | { t: 'error'; message: string }
+  | { t: 'exit'; code: number | null }
+  /** 接上的会话其实已经没了（起来后才报找不到）：丢掉旧会话号，下一句新开一段、带交接要点。 */
+  | { t: 'session-lost' }
+
+export interface StartOptions {
+  cwd: string
+  instructions: string
+  /** 上次的会话号，接得上就接。 */
+  resume?: string
+  /** 你给这个员工选的模型、思考等级（不写就照它自己的设置）。 */
+  模型?: string
+  思考?: string
+  /** 新开会话（不是接上旧的）时要一起交给它的交接要点。 */
+  handoffIfNew?: string
+  /** 点选项答回原会话：只许接上这个会话，接不上就报错，不许悄悄新开一段。 */
+  requireResume?: string
+  /** 换大脑时写的、还没交到新大脑手里的交接：新开、接上旧会话都带。 */
+  handoffPending?: string
+}
+
+export interface Brain {
+  readonly id: BrainId
+  /** 起着的进程号（强行关掉 Crewdeck 后，下次启动据此清掉留下的旧进程）。 */
+  readonly pid?: number
+  /** 起进程、握手、查登录方式（不花额度）。 */
+  open(): Promise<BrainInfo>
+  /** 开一个会话或接上次的。 */
+  start(opts: StartOptions): Promise<{ sessionId: string; resumed: boolean }>
+  /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */
+  setTurnSettings?(settings: BrainSetting, stopped: () => boolean): Promise<void> | void
+  /** 说一句；files 是你附的图片和文件（大脑能直接看图的交图，其余把位置写进话里）。 */
+  send(text: string, files?: AttachFile[]): Promise<{ turnId: string }>
+  interrupt(): Promise<void>
+  /** 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。 */
+  steer?(text: string): Promise<void>
+  answer(key: string, a: AskAnswer): void
+  close(): void
+  onEvent(cb: (e: BrainEvent) => void): void
+}

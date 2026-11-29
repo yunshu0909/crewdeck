@@ -1,0 +1,308 @@
+// 主进程和页面共用的约定。只放数据的样子，不放逻辑。
+
+import type { TurnOutcome } from './outcome'
+export type { TurnOutcome } from './outcome'
+
+export type BrainId = 'codex' | 'dsh' | 'claude'
+
+export const BRAIN_IDS: BrainId[] = ['codex', 'claude', 'dsh']
+
+export const BRAIN_NAMES: Record<BrainId, string> = {
+  codex: 'Codex',
+  dsh: 'DeepSeek Harness',
+  claude: 'Claude Code'
+}
+
+/** 员工.json 的第一版格式。 */
+export interface EmployeeConfig {
+  格式: 1
+  名字: string
+  头衔: string
+  颜色?: string
+  /** 按大脑带给它的环境变量（只收路径，比如大脑是 Codex 时用另一套 Shipwright 设置）。 */
+  环境变量?: Partial<Record<BrainId, Record<string, string>>>
+  /** 它要用、但不归 Crewdeck 管的软件（比如 Shipwright）：档案里列出装没装。 */
+  要装的软件?: Array<{ 名字: string; 在哪: string }>
+  主脑: BrainId
+  能换成: BrainId[]
+  /** 在哪个目录干活：绝对路径、`~/…`、`{根}/…`（Crewdeck 数据根），或相对员工文件夹。 */
+  工作目录: string
+}
+
+/** 「只有你能改」的文件和你上次确认过的版本比，现在怎么样。 */
+export type GuardState =
+  | { 状态: '一致' }
+  | { 状态: '新来的'; 文件: string[] }
+  | { 状态: '改过'; 变化: GuardChange[] }
+
+export interface GuardChange {
+  文件: string
+  怎么变: '改了' | '新加' | '删了'
+  /** 太大或不是文字时只说变了，不给内容。 */
+  之前?: string
+  之后?: string
+}
+
+export interface EmployeeSummary {
+  id: string
+  名字: string
+  头衔: string
+  颜色: string
+  主脑?: BrainId
+  /** 格式有问题时，逐条说哪一项错。 */
+  问题: string[]
+  /** 记着的当前大脑（不用等它的大脑起来或过目就能显示）。 */
+  当前大脑?: BrainId
+  核对: GuardState
+  /** 「要你过目」时，你看到的那一版的凭据；点「用这些」时原样带回去。 */
+  核对凭据?: string
+  /** 员工这会儿在干什么。 */
+  状态?: WorkStatus
+  /** Crewdeck 默认建的总管（排在最前）。 */
+  总管?: boolean
+  /** 头像外形：颜色 1～7、形状 1～4（记在 Crewdeck 自己的状态里；总管固定，没有这一项）。 */
+  外形?: Look
+  /** 侧栏那一句：最后一条员工说的或你说的（你说的前面带「你：」），去掉了 Markdown 记号。 */
+  最后?: { 谁: '你' | '员工'; 一句: string }
+  /** 上一轮干完是什么结果（还在干、没说过话的没有）。 */
+  结果?: TurnOutcome
+}
+
+export interface Look {
+  色: number
+  形: number
+}
+
+export type WorkStatus = '空闲' | '在干活' | '等你确认'
+
+/** 起的是哪份大脑程序、什么版本、怎么登录的。 */
+export interface BrainBadge {
+  脑: BrainId
+  程序: string
+  版本: string
+  登录: string
+  计费: '订阅' | '按量扣钱' | '不知道'
+  /** 实际在用的模型（知道才写）。 */
+  模型?: string
+  /** 该员工工作目录下 Codex 自己的默认模型。 */
+  默认模型?: string
+  /** 能选的模型和各自的思考等级（Codex 列得出；别的家用固定名单）。 */
+  可选模型?: Array<{ id: string; 名字: string; 思考: string[]; 默认?: boolean }>
+}
+
+export interface Runtime {
+  状态: WorkStatus
+  /** 还在等你的卡编号：只有这些卡显示按钮。 */
+  待答: string[]
+  /** 回答已送给大脑、但记录没写进去的卡：卡编号 → 你的回答。 */
+  已答?: Record<string, string>
+  大脑?: BrainBadge
+  /** 现在用的大脑（换过的就是换的）、能换成哪些。 */
+  现在?: BrainId
+  能换?: BrainId[]
+  /** 这一版 Crewdeck 接上了的大脑（没接上的换大脑按钮灰掉）。 */
+  接上了?: BrainId[]
+  /** 你给现在这个大脑选的模型、思考等级（没选就照它自己的设置）。 */
+  选的?: { 模型?: string; 思考?: string }
+  /** 现在这个大脑能选什么（Claude Code、DeepSeek Harness 是固定名单；Codex 看「大脑.可选模型」）。 */
+  能选?: { 模型: string[]; 思考: string[] }
+}
+
+export type CardAnswer = { 允许: boolean } | { 回答: Record<string, string> }
+
+/** 文件卡读到的一份文本。 */
+export type TextResult =
+  | { ok: true; path: string; name: string; kind: 'md' | 'txt' | 'json'; text: string; 指纹: string; 改于: string }
+  | { ok: false; 原因: string; 路径?: string }
+
+/** 主进程推给页面的实时消息。 */
+export type Live = { 员工: string } & (
+  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
+  | { t: 'step-output'; itemId: string; text: string }
+  | { t: 'entry'; entry: LogEntry }
+  | { t: 'status'; 状态: WorkStatus }
+  | { t: 'info'; info: BrainBadge }
+  | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
+  | { t: 'unseen'; 名单: string[] }
+  | { t: 'go' }
+)
+
+export type EntryKind = '你' | '员工' | '过程' | '确认' | '记住' | '标记'
+
+/** 你发给员工的一个附件（图片或文件）。 */
+export interface Attachment {
+  名字: string
+  /** 你电脑上的原位置；粘贴来的截图存在员工文件夹里，这里写相对员工文件夹的路径（在文件夹里为 true）。 */
+  路径: string
+  种类: '图片' | '文件'
+  大小?: number
+  在文件夹里?: boolean
+}
+
+/** 资料里「例行任务」一块的一条（员工自己记在「例行任务.md」里）。 */
+export interface RoutineItem {
+  id: string
+  /** 什么时候，如「每天 11:05」；读不懂的为空。 */
+  时间: string
+  /** 要干什么；读不懂的是原文。 */
+  事: string
+  /** 开关（只记在 Crewdeck 自己的状态里）。 */
+  开着: boolean
+  /** 读不懂的原因。 */
+  问题?: string
+}
+
+/** 页面交给主进程的附件：拖进来、选进来的给原位置；粘贴的截图没有原文件，给内容（base64）。 */
+export type SendFile = { 路径: string } | { 名字: string; 数据: string }
+
+/** 大脑在回话里带的选择题（Codex 的异步提问）：题面和可点的选项。 */
+export interface MessageChoice {
+  标题: string
+  选项: string[]
+}
+
+export interface LogEntry {
+  序号: number
+  时间: string
+  类: EntryKind
+  内容: unknown
+  /** 「你」那条带的附件（你打的字还是放在内容里）。 */
+  附件?: Attachment[]
+  /** 到点由 Crewdeck 替你发的那一句（例行任务）；补跑的带「补跑」。 */
+  例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }
+  /** 「员工」那条回话里带的选择题（Codex 边干边问的）：题面和可点的选项。 */
+  选择?: MessageChoice[]
+  /** 问这道题时在用的会话号：答的时候据此认还是不是同一段会话。 */
+  会话?: string
+  /** 问这道题时那一轮的轮号：这一轮还在跑时，答案可以直接插进这一轮。 */
+  轮?: string
+  /** 「你」这条是点哪条提问答的（那条员工回话的序号）：只算答那一条，不把别的提问一起收掉。 */
+  答题?: number
+  /** 只在 send 的返回里有：你在它还没收到时点了停下，这句没发出去（字和附件还该留在框里）。不写进记录。 */
+  未发出?: boolean
+}
+
+export interface MemoryItem {
+  文件: string
+  一句话: string
+  时间: string
+}
+
+export interface OutsideItem {
+  是什么: string
+  在哪: string
+  /** 这里面有哪些（比如全局技能的名字）。 */
+  有?: string[]
+}
+
+export interface EmployeeDetail {
+  概要: EmployeeSummary
+  我是谁: string
+  配置?: EmployeeConfig
+  工作目录?: string
+  文件夹: string
+  记忆: MemoryItem[]
+  交接: string[]
+  文件夹外: OutsideItem[]
+  /** 各家大脑在你电脑上全局共用、Crewdeck 隔不开的东西（全局说明、设置、技能、凭据）。 */
+  全局共用: OutsideItem[]
+  /** 员工.json 里写的要装的软件，和装没装。 */
+  要装的软件?: Array<{ 名字: string; 在哪: string; 装了: boolean }>
+  对话: LogEntry[]
+  /** 它自己记的例行任务（读不出来的也列，带原因）。 */
+  例行任务: RoutineItem[]
+  读不出的行: number
+  /** 某一段对话整段读不出时（不是某一行坏了），说清是哪段。 */
+  对话出错: string[]
+  /** 「只有你能改」的每个文件和它的内容（打码后），过目时给你看。 */
+  要过目的文件: Array<{ 文件: string; 内容: string }>
+  /** 和上面这些正文出自同一次读取的凭据；点「用这些 / 用新的」时带回去。 */
+  过目凭据?: string
+  /** 对话前面还有更早的（往上翻再取）。 */
+  还有更早?: boolean
+  /** 和正文、凭据出自同一次读取的过目状态（新来的 / 改过），过目面板只照它显示。 */
+  过目状态?: Exclude<GuardState, { 状态: '一致' }>
+}
+
+/** 什么时候叫你（设置里的四个开关，默认全开；存在 Crewdeck 自己的设置里）。 */
+export interface NotifySettings {
+  问了你: boolean
+  做完了: boolean
+  出错: boolean
+  程序坞: boolean
+}
+
+/** 预载脚本给页面开的口，页面只能用这些。 */
+export interface CrewdeckApi {
+  list(): Promise<EmployeeSummary[]>
+  detail(id: string): Promise<EmployeeDetail>
+  send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
+  /** 拖进来、选进来的文件在你电脑上的位置（粘贴的截图没有，给空）。 */
+  pathOf(file: File): string
+  /** 对话里「你」那条第几个附件的小图（图片才有；原文件找不到给空）。 */
+  thumb(id: string, 序号: number, 第几个: number): Promise<{ 图?: string; 没了?: boolean }>
+  createDemo(): Promise<EmployeeSummary[]>
+  /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
+  setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>
+  /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
+  removeEmployee(id: string): Promise<EmployeeSummary[]>
+  /** 你在档案里给员工改名（不用再过目）。 */
+  rename(id: string, 名字: string): Promise<EmployeeSummary[]>
+  /** 总管桌面上的草稿。 */
+  listDrafts(): Promise<DraftSummary[]>
+  /** 入职：把你看过的这一版草稿挪进员工名册。 */
+  hire(id: string, 凭据: string): Promise<EmployeeSummary[]>
+  acceptGuard(id: string, 凭据: string): Promise<EmployeeSummary[]>
+  boot(): Promise<{ 根: string; 错误?: string }>
+  openFolder(id: string): Promise<void>
+  /** 点了员工话里的链接：网页用浏览器打开，本机文件在访达里定位，别的不理。 */
+  openLink(href: string, id?: string): Promise<void>
+  /** 文件卡：读员工话里的 md/txt/json/log（相对路径按 from 这份所在的文件夹算）；不是可读文本的回固定原因，窗口回落到 openLink。 */
+  readText(href: string, id?: string, from?: string, exact?: boolean): Promise<TextResult>
+  /** 文件卡真把这一版摆上了：在员工对话里记一笔（指纹 + 文件改于；同一份同一版不重复）。 */
+  noteOpened(id: string, file: string, 指纹: string, 改于: string): Promise<void>
+  runtime(id: string): Promise<Runtime>
+  answer(id: string, 卡: string, a: CardAnswer): Promise<void>
+  /** 点回话里的选择题：answers 是每道题选的那个选项；答案发回提问的那个 Codex 会话。 */
+  pickChoice(id: string, 序号: number, answers: string[]): Promise<LogEntry>
+  stop(id: string): Promise<void>
+  switchBrain(id: string, to: BrainId): Promise<void>
+  /** 给这个员工的某个大脑选模型、思考等级（不写那项就是照它自己的设置）；下一句起生效。 */
+  setBrainSetting(id: string, brain: BrainId, s: { 模型?: string; 思考?: string }): Promise<void>
+  /** 读员工文件夹里的一份交接要点。 */
+  handoff(id: string, file: string): Promise<string>
+  /** 往上翻：取「在第几条之前」的更早一段对话。 */
+  older(id: string, before: number): Promise<{ 对话: LogEntry[]; 还有更早: boolean }>
+  /** 总管对话里那些入职了的卡。 */
+  hired(): Promise<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>
+  /** 窗口告诉主进程在看谁、窗口在不在前面（看着的那位清掉没看的点）。 */
+  viewing(id: string | undefined, focused: boolean): Promise<void>
+  /** 没看的员工。 */
+  unseen(): Promise<string[]>
+  /** 设置里的通知开关。 */
+  settings(): Promise<NotifySettings>
+  setSettings(s: NotifySettings): Promise<NotifySettings>
+  /** 订阅实时消息，返回取消订阅的函数。 */
+  onLive(cb: (l: Live) => void): () => void
+}
+
+export const AVATAR_COLORS = ['#4f7a74', '#6b6f9a', '#8a6b55', '#7a6b8f', '#5d7f96', '#8f6b7a'] as const
+
+/** 总管起草、还没入职的员工。 */
+export interface DraftSummary {
+  id: string
+  名字: string
+  头衔: string
+  主脑?: BrainId
+  能换成?: BrainId[]
+  工作目录?: string
+  我是谁: string
+  方法: string[]
+  /** 入职时一起认下的设置原文（员工.json、大脑设置.json）。 */
+  设置原文: string
+  /** 入职前查出的问题；空的才能入职。 */
+  问题: string[]
+  /** 你看到的这一版：点「入职」时原样带回去。 */
+  凭据: string
+}

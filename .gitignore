@@ -1,0 +1,27 @@
+# 依赖 / 构建产物
+node_modules/
+dist/
+build/
+out/
+.cache/
+coverage/
+test-results/
+playwright-report/
+
+# 环境与密钥（绝不入库）
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

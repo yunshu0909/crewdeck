@@ -1,0 +1,102 @@
+import fs from 'node:fs'
+import { expect, test } from '@playwright/test'
+import { launch, type Launched } from './helpers'
+
+// 0.4 第一件：窗口上接 Claude Code（假程序，照它的格式说话）
+
+let L: Launched | undefined
+test.afterEach(async () => {
+  await L?.app.close().catch(() => undefined)
+  L = undefined
+})
+
+test('W11 演练员工换成 Claude Code：标签写订阅；说话；越界弹卡写清命令，拒绝不执行；选择题原样问', async () => {
+  L = await launch()
+  const { page } = L
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  await page.getByRole('button', { name: '大脑' }).click()
+  await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
+  const say = async (t: string) => {
+    await page.getByLabel('输入框').fill(t)
+    await page.getByLabel('输入框').press('Enter')
+  }
+  await say('你好')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await say('越界')
+  const card = page.locator('.card-ask').last()
+  await expect(card).toContainText('touch')
+  await expect(card).toContainText('在工作目录以外建一个文件')
+  await expect(card).not.toContainText('以后')
+  await card.getByRole('button', { name: '拒绝', exact: true }).click()
+  await expect(page.locator('.say').last()).toHaveText('没建。')
+  expect(fs.readdirSync(L.fake.mark)).toEqual([])
+  await say('选择')
+  const q = page.locator('.card-ask').last()
+  await expect(page.locator('.log')).toContainText('要哪种颜色？')
+  await q.getByRole('button', { name: /蓝色/ }).click()
+  await expect(page.locator('.say').last()).toHaveText('你选了蓝色')
+})
+
+test('W14 选择题自己打字：打到和某个选项同名也不会被清空（多选题要打「红色, 蓝色」这种）', async () => {
+  L = await launch()
+  const { page } = L
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  await page.getByRole('button', { name: '大脑' }).click()
+  await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
+  await page.getByLabel('输入框').fill('选择')
+  await page.getByLabel('输入框').press('Enter')
+  // 0.8：可以自己写的，直接在输入框里打字回车就答回这张卡
+  await expect(page.locator('.card-ask').last()).toBeVisible()
+  const box = page.getByLabel('输入框')
+  await box.pressSequentially('红色, 蓝色')
+  await expect(box).toHaveValue('红色, 蓝色')
+  await box.press('Enter')
+  await expect(page.locator('.say').last()).toHaveText('你选了红色, 蓝色')
+})
+
+test('W15 员工.json 只给 Codex 写了 SHIPWRIGHT_HOME：从设了它的环境打开 Crewdeck，起 Claude Code 时不带它', async () => {
+  const path = await import('node:path')
+  const { REPO, tmp } = await import('./helpers')
+  const root = tmp('root')
+  const dir = path.join(root, '员工', '研发')
+  fs.cpSync(path.join(REPO, 'templates', '空白员工'), dir, { recursive: true })
+  fs.mkdirSync(path.join(root, '项目'), { recursive: true })
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
+  fs.writeFileSync(
+    path.join(dir, '员工.json'),
+    JSON.stringify({ ...cfg, 名字: '研发员工', 主脑: 'claude', 能换成: ['codex'], 工作目录: '{根}/项目', 环境变量: { codex: { SHIPWRIGHT_HOME: '~/.shipwright-codex' } } })
+  )
+  L = await launch({ root, env: { SHIPWRIGHT_HOME: '/from/terminal' } })
+  const { page } = L
+  await page.getByRole('button', { name: '看一眼', exact: true }).click()
+  await page.getByRole('button', { name: '用这些' }).click()
+  await page.getByLabel('输入框').fill('你好')
+  await page.getByLabel('输入框').press('Enter')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  const start = L.fake.read().find((l) => l.类 === '起')!
+  expect(start.环境 as string[]).not.toContain('SHIPWRIGHT_HOME')
+})
+
+test('W17 照模板填的新员工、预先放了你的记忆、主脑 Claude Code：过目后第一句就能发（不当成搬来的）', async () => {
+  const path = await import('node:path')
+  const { REPO, tmp } = await import('./helpers')
+  const root = tmp('root')
+  const dir = path.join(root, '员工', '研发')
+  fs.cpSync(path.join(REPO, 'templates', '空白员工'), dir, { recursive: true })
+  fs.mkdirSync(path.join(root, '项目'), { recursive: true })
+  for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(dir, '记忆', `2026112${i}-000000-记忆${i}.md`), `第 ${i} 条`)
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
+  fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify({ ...cfg, 名字: '研发员工', 主脑: 'claude', 能换成: ['codex'], 工作目录: '{根}/项目' }))
+  L = await launch({ root })
+  const { page } = L
+  await page.getByRole('button', { name: '看一眼', exact: true }).click()
+  await page.getByRole('button', { name: '用这些' }).click()
+  await page.getByLabel('输入框').fill('你好')
+  await page.getByLabel('输入框').press('Enter')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await expect(page.getByText('这个员工是搬来的')).toHaveCount(0)
+})

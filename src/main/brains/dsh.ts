@@ -1,0 +1,495 @@
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+import { version as crewdeckVersion } from '../../../package.json'
+import { redactOutput } from '../conversation/redact'
+import { brainEnv } from './locate'
+import { DSH_DEFAULT_MODEL, DSH_EFFORTS, DSH_MODELS, type BrainSetting } from '../employees/brain-settings'
+import { composeText, inlineImages, type AttachFile } from './attach'
+import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+
+// DeepSeek Harness 接头：起你电脑上的 `dsh --profile acp`（它官方的自动化入口，通用 ACP 协议）。
+// 它的会话数据放 Crewdeck 自己的目录（不和你平时用的混）；钥匙它自己从它的凭据文件读，Crewdeck 只告诉它文件在哪、不打开。
+
+type Json = Record<string, unknown>
+type ConfigValue = { value?: string; options?: ConfigValue[] }
+type ConfigOption = { id?: string; currentValue?: string; options?: ConfigValue[] }
+type ConfigState = { configOptions?: ConfigOption[] }
+const DSH_PROVIDER = 'deepseek-official'
+const CONFIG_TIMEOUT_MS = 6000
+
+function vendorModel(value?: string): string | undefined {
+  if (!value) return undefined
+  try {
+    const route: unknown = JSON.parse(value)
+    if (Array.isArray(route) && route.length === 2 && route[0] === DSH_PROVIDER && DSH_MODELS.some((m) => m.id === route[1])) return route[1] as string
+  } catch {
+    // 非标准的 ACP 路线不是这里的 DeepSeek 官方选项。
+  }
+}
+
+export interface DshPaths {
+  /** 给它的数据目录（DSH_HOME），在 Crewdeck 状态里。 */
+  home: string
+  /** 配置覆盖层文件。 */
+  patch: string
+  /** 它自己的凭据文件位置（只看在不在，不读）。 */
+  credentials: string
+}
+
+/** 覆盖层：凭据文件在哪、模型用 flash、权限全开。不写钥匙。 */
+export function dshPatch(credentials: string): string {
+  return [
+    '# Crewdeck 生成：告诉 DeepSeek Harness 它自己的凭据文件在哪（Crewdeck 不读这个文件），模型用 flash',
+    '- id: credentials',
+    '  config:',
+    `    path: ${JSON.stringify(credentials)}`,
+    '    watch: false',
+    '- id: acp',
+    '  config:',
+    `    provider: ${DSH_PROVIDER}`,
+    `    model: ${DSH_DEFAULT_MODEL}`,
+    '# 权限全开（和你在终端里全开一样）；什么事要停下问你，由员工自己的说明和插件定',
+    '- id: permission',
+    '  config:',
+    '    defaultPreset: danger-full-access',
+    ''
+  ].join('\n')
+}
+
+let instanceSeq = 0
+
+export class DshBrain implements Brain {
+  /** 这一句它回过东西没有。 */
+  private heard = false
+  /** 握手时它声明了支持图片：附的图才直接发给它。 */
+  private canImage = false
+  readonly id = 'dsh' as const
+  private proc?: ChildProcessWithoutNullStreams
+  private seq = 0
+  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
+  private listeners: Array<(e: BrainEvent) => void> = []
+  private asks = new Map<string, { id: number | string; options: Json[] }>()
+  private tools = new Map<string, Json>() // 先报的工具调用：toolCallId → 它的样子（命令、文件、理由）
+  private msgs = new Map<string, string>() // 这一轮还没说完的话：messageId → 字
+  private sessionId?: string
+  private prefix?: string // 新会话第一句前面要带的员工说明
+  private turnId?: string
+  private turnSeq = 0
+  private inst = ++instanceSeq
+  private closed = false
+  private exited = false
+  private infoCache?: BrainInfo
+  private cwd = ''
+  private resuming = false
+  private modelChoices?: Map<string, string>
+  private actualModel?: string
+  private actualEffort?: string
+  private efforts: string[] = []
+  private lastPick?: BrainSetting
+
+  constructor(
+    private program: string,
+    private env: NodeJS.ProcessEnv,
+    private paths: DshPaths
+  ) {}
+
+  get pid(): number | undefined {
+    return this.proc?.pid
+  }
+
+  onEvent(cb: (e: BrainEvent) => void): void {
+    this.listeners.push(cb)
+  }
+
+  private emit(e: BrainEvent): void {
+    for (const l of this.listeners) l(e)
+  }
+
+  private write(o: Json): void {
+    if (!this.proc || this.closed) throw new Error('DeepSeek Harness 没在运行')
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n')
+  }
+
+  private call<T = Json>(method: string, params: unknown, timeout = 0): Promise<T> {
+    const id = ++this.seq
+    return new Promise<T>((ok, fail) => {
+      const timer = timeout ? setTimeout(() => {
+        this.calls.delete(id)
+        fail(new Error('DeepSeek Harness 设置等待超时，请重试'))
+      }, timeout) : undefined
+      this.calls.set(id, {
+        ok: (v) => { clearTimeout(timer); ok(v as T) },
+        fail: (e) => { clearTimeout(timer); fail(e) }
+      })
+      try {
+        this.write({ id, method, params })
+      } catch (err) {
+        this.calls.delete(id)
+        clearTimeout(timer)
+        fail(err as Error)
+      }
+    })
+  }
+
+  private version(): Promise<string> {
+    return new Promise((resolve) => {
+      execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+    })
+  }
+
+  async open(): Promise<BrainInfo> {
+    if (this.infoCache && this.proc) return this.infoCache
+    fs.mkdirSync(this.paths.home, { recursive: true })
+    const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
+    this.proc = spawn(this.program, ['--profile', 'acp', '--patch', this.paths.patch], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc.stderr.on('data', () => undefined)
+    this.proc.stdin.on('error', (err) => {
+      this.onExit(null, err)
+      try {
+        this.proc?.kill()
+      } catch {
+        // 已经不在了
+      }
+    })
+    this.proc.on('exit', (code) => this.onExit(code))
+    this.proc.on('error', (err) => this.onExit(null, err))
+    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => this.onLine(line))
+    const init = await this.call<{ agentCapabilities?: { promptCapabilities?: { image?: unknown } } }>('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }
+    })
+    this.canImage = init?.agentCapabilities?.promptCapabilities?.image === true
+    // 钥匙：只看它自己的凭据文件在不在，不打开
+    const 登录 = fs.existsSync(this.paths.credentials) ? 'DeepSeek 钥匙（它自己存的）' : '没登录'
+    this.infoCache = { 脑: 'dsh', 程序: this.program, 版本: await this.version(), 登录, 计费: '按量扣钱', ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 思考: DSH_EFFORTS })) }) }
+    return this.infoCache
+  }
+
+  async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
+    if (!this.proc) await this.open()
+    this.cwd = o.cwd
+    if (o.resume) {
+      this.resuming = true // 接会话期间它要是重放旧话、旧步骤，一律不翻译、不记
+      try {
+        const state = await this.call<ConfigState>('session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers: [] })
+        this.sessionId = o.resume
+        // 接上的也带一遍最新的说明：你过目改过的身份、新记的记忆才到得了它；还没交到的交接也带上
+        this.prefix = o.handoffPending ? `${o.instructions}\n\n${o.handoffPending}` : o.instructions
+        this.lastPick = undefined
+        this.applyConfigState(state)
+        return { sessionId: o.resume, resumed: true }
+      } catch {
+        // 接不上就新开
+      } finally {
+        this.resuming = false
+      }
+    }
+    const r = await this.call<ConfigState & { sessionId: string }>('session/new', { cwd: o.cwd, mcpServers: [] })
+    this.sessionId = r.sessionId
+    const handoff = o.handoffPending ?? o.handoffIfNew
+    this.prefix = handoff ? `${o.instructions}\n\n${handoff}` : o.instructions // 它没有会话级说明参数：放在第一句前面
+    this.lastPick = {}
+    this.applyConfigState(r)
+    return { sessionId: r.sessionId, resumed: false }
+  }
+
+  private applyConfigState(state: ConfigState): void {
+    if (!Array.isArray(state.configOptions)) return
+    const model = state.configOptions.find((o) => o.id === 'model')
+    if (!model) return
+    const reasoning = state.configOptions.find((o) => o.id === 'reasoning_effort')
+    const options = (model.options ?? []).flatMap((entry) => entry.options ?? [entry])
+    const choices = new Map<string, string>()
+    for (const { value } of options) {
+      const id = vendorModel(value)
+      if (id && value) choices.set(id, value)
+    }
+    this.modelChoices = choices
+    this.actualModel = vendorModel(model.currentValue)
+    this.actualEffort = reasoning?.currentValue
+    this.efforts = (reasoning?.options ?? []).flatMap((x) => x.value && DSH_EFFORTS.includes(x.value) ? [x.value] : [])
+    if (!this.infoCache) return
+    this.infoCache = {
+      ...this.infoCache,
+      模型: this.actualModel,
+      可选模型: DSH_MODELS.filter((m) => choices.has(m.id)).map((m) => ({
+        ...m, 思考: m.id === this.actualModel ? this.efforts : DSH_EFFORTS
+      }))
+    }
+    this.emit({ t: 'info', info: this.infoCache })
+  }
+
+  async setTurnSettings(pick: BrainSetting, stopped: () => boolean): Promise<void> {
+    if (!this.modelChoices?.size) {
+      if (pick.模型 || pick.思考) throw new Error('DeepSeek 没有返回可用的官方模型，请在大脑面板清空选择后重试')
+      return
+    }
+    const model = pick.模型 ?? DSH_DEFAULT_MODEL
+    const value = this.modelChoices.get(model)
+    if (!value) throw new Error(`这段 DeepSeek 对话用不了 ${model}，请在大脑面板改选`)
+    const update = async (configId: string, value: string) => {
+      const state = await this.call<ConfigState>('session/set_config_option', { sessionId: this.sessionId, configId, value }, CONFIG_TIMEOUT_MS)
+      this.applyConfigState(state)
+    }
+    try {
+      // 原生操作即使选回同一个型号，也会清掉之前的等级覆盖。
+      if (this.actualModel !== model || (!pick.思考 && (!this.lastPick || this.lastPick.思考))) await update('model', value)
+      if (stopped()) return
+      if (this.actualModel !== model) throw new Error('DeepSeek 未确认已切换模型，请重试')
+      if (pick.思考 && !this.efforts.includes(pick.思考)) throw new Error(`这个 DeepSeek 模型用不了「${pick.思考}」，请在大脑面板改选`)
+      if (pick.思考 && this.actualEffort !== pick.思考) {
+        await update('reasoning_effort', pick.思考)
+        if (!stopped() && this.actualEffort !== pick.思考) throw new Error('DeepSeek 未确认已切换思考等级，请重试')
+      }
+      this.lastPick = pick
+    } catch (e) {
+      this.lastPick = undefined
+      if (!stopped()) throw e
+    }
+  }
+
+  async send(text: string, files?: AttachFile[]): Promise<{ turnId: string }> {
+    if (!this.sessionId) throw new Error('还没开会话')
+    const turnId = `dsh-${this.inst}-${++this.turnSeq}`
+    this.turnId = turnId
+    const prefix = this.prefix
+    const said = composeText(text, files)
+    const body = prefix ? `${prefix}\n\n---\n\n${said}` : said
+    // 它握手时声明支持图片才直接发图；不支持的、不是图的都已经写在那句话里
+    const pics = this.canImage && this.actualModel !== 'deepseek-v4-pro' ? inlineImages(files) : []
+    this.prefix = undefined
+    this.heard = false
+    this.emit({ t: 'turn-start', turnId })
+    // ACP 的这一句要等整轮做完才回：不等它，回来时收这一轮
+    this.call<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: body }, ...pics.map((p) => ({ type: 'image', data: p.data, mimeType: p.mime }))] }).then(
+      (r) => {
+        // 不管怎么结束（停下、到上限、拒绝……），它一个字正文、一个步骤都没回：说明（含交接）没到它手里，下一句重新带上
+        if (!this.heard && prefix && this.prefix === undefined) this.prefix = prefix
+        this.endTurn(turnId, r.stopReason === 'cancelled' ? '被打断' : r.stopReason === 'end_turn' || !r.stopReason ? '完成' : '失败', r.stopReason)
+      },
+      (err: Error) => {
+        // 一个字都没回就报错（比如钥匙失效）：说明（含交接）没到它手里，下一句重新带上
+        if (!this.heard && prefix && this.prefix === undefined) this.prefix = prefix
+        this.endTurn(turnId, '失败', err.message)
+      }
+    )
+    return { turnId }
+  }
+
+  private flushSay(): void {
+    for (const [itemId, text] of this.msgs) this.emit({ t: 'say', itemId, text })
+    this.msgs.clear()
+  }
+
+  private endTurn(turnId: string, 状态: '完成' | '被打断' | '失败', why?: string): void {
+    if (this.turnId !== turnId) return
+    // 正常结束：缓冲里的话算说完了；取消或失败：不当说完（不提取记住、进度），由带话按「没说完」照实记下
+    if (状态 === '完成') this.flushSay()
+    else this.msgs.clear()
+    for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: '这一轮已经结束' })
+    this.asks.clear()
+    this.turnId = undefined
+    this.emit({ t: 'turn-end', turnId, 状态, ...(状态 === '失败' && why ? { 错误: why } : {}) })
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.sessionId || !this.turnId) return
+    for (const [key, req] of this.asks) {
+      try {
+        this.write({ id: req.id, result: { outcome: { outcome: 'cancelled' } } })
+      } catch {
+        // 已经断了
+      }
+      this.emit({ t: 'ask-gone', key, 原因: '你停下了' })
+    }
+    this.asks.clear()
+    try {
+      this.write({ method: 'session/cancel', params: { sessionId: this.sessionId } })
+    } catch {
+      // 已经断了
+    }
+  }
+
+  /** 回答只用它给的「这一次允许 / 这一次拒绝」；看不清的、它没给「这一次允许」的，点了允许也按拒绝回。 */
+  answer(key: string, a: AskAnswer): void {
+    const req = this.asks.get(key)
+    if (!req) throw new Error('这张卡已经作废了')
+    this.asks.delete(key)
+    const allowWanted = '允许' in a && a.允许
+    const pick = (kind: string) => req.options.find((o) => o.kind === kind)
+    const allow = allowWanted && req.options.length > 0 && (req as { see?: boolean }).see !== false ? pick('allow_once') : undefined
+    const chosen = allow ?? pick('reject_once')
+    this.write({ id: req.id, result: chosen ? { outcome: { outcome: 'selected', optionId: chosen.optionId } } : { outcome: { outcome: 'cancelled' } } })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try {
+      this.proc?.stdin.end()
+      this.proc?.kill()
+    } catch {
+      // 已经退出了
+    }
+  }
+
+  private onExit(code: number | null, err?: Error): void {
+    if (this.exited) return
+    this.exited = true
+    const wasClosed = this.closed
+    this.closed = true
+    for (const c of this.calls.values()) c.fail(err ?? new Error('DeepSeek Harness 退出了'))
+    this.calls.clear()
+    for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'DeepSeek Harness 退出了' })
+    this.asks.clear()
+    if (!wasClosed) this.emit({ t: 'exit', code })
+  }
+
+  private onLine(line: string): void {
+    if (!line.trim()) return
+    let m: Json
+    try {
+      m = JSON.parse(line) as Json
+    } catch {
+      return
+    }
+    const id = m.id as number | string | undefined
+    const method = m.method as string | undefined
+    if (id !== undefined && method === undefined) {
+      const c = this.calls.get(id as number)
+      if (!c) return
+      this.calls.delete(id as number)
+      if (m.error) c.fail(new Error(String((m.error as Json).message ?? 'DeepSeek Harness 报错')))
+      else c.ok(m.result ?? {})
+      return
+    }
+    if (id !== undefined && method) return this.onRequest(id, method, (m.params ?? {}) as Json)
+    // 它回过正文或步骤才算这一句到了它手里（只想了一下不算）
+    if (method === 'session/update' && !this.resuming) {
+      const kind = (((m.params ?? {}) as Json).update as Json | undefined)?.sessionUpdate
+      const u = ((m.params ?? {}) as Json).update as Json | undefined
+      if (kind === 'config_option_update' && (m.params as Json)?.sessionId === this.sessionId) this.applyConfigState(u as ConfigState)
+      const text = ((u?.content as Json | undefined)?.text as string | undefined) ?? ''
+      if ((kind === 'agent_message_chunk' && text.trim()) || kind === 'tool_call' || kind === 'tool_call_update') this.heard = true
+    }
+    if (method === 'session/update' && !this.resuming) this.onUpdate(((m.params ?? {}) as Json).update as Json | undefined)
+  }
+
+  private onRequest(id: number | string, method: string, p: Json): void {
+    if (method !== 'session/request_permission') {
+      this.write({ id, error: { code: -32601, message: 'Crewdeck 不支持这个请求' } })
+      return
+    }
+    const key = `${this.inst}:${id}`
+    const call = (p.toolCall ?? {}) as Json
+    const known = this.tools.get(String(call.toolCallId ?? ''))
+    const input = { ...((known?.rawInput as Json | undefined) ?? {}), ...((call.rawInput as Json | undefined) ?? {}) }
+    const options = Array.isArray(p.options) ? (p.options as Json[]) : []
+    const canAllow = options.some((o) => o.kind === 'allow_once')
+    const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+    const reason = str(input.justification) ?? str(input.description)
+    let ask: AskDetail
+    let see = true
+    const perm = str(input.sandbox_permissions)
+    const extra = perm ? { 额外权限: perm } : {}
+    const tool = String(known?.title ?? '')
+    if (known && str(input.command)) {
+      // 命令在哪跑：它的 bash 用 workdir 指定这一次的目录，相对路径以会话目录为准
+      const wd = str(input.workdir)
+      // shell 照实际文件夹走（经过软链接再 .. 会到链接指向那边的上一级），能找到就按真实位置显示
+      let where = wd ? path.resolve(this.cwd, wd) : this.cwd
+      try {
+        // 不用 path.join（它会先按字面把 .. 消掉）：交给系统按实际文件夹一级级走
+        where = fs.realpathSync.native(wd ? (path.isAbsolute(wd) ? wd : `${fs.realpathSync(this.cwd)}/${wd}`) : this.cwd)
+      } catch {
+        // 还不存在：按算出来的写
+      }
+      ask = { 种类: '命令', 命令: str(input.command)!, 目录: where, ...(reason ? { 理由: reason } : {}), ...extra, 可允许: canAllow }
+    } else if (known && typeof input.file_path === 'string' && (typeof input.old_string === 'string' || typeof input.new_string === 'string')) {
+      // 编辑：把旧的一段换成新的
+      const all = input.replace_all === true
+      const diff = `- ${String(input.old_string ?? '')}\n+ ${String(input.new_string ?? '')}`
+      ask = { 种类: '改文件', 文件: [{ 路径: input.file_path, 改法: all ? '替换（所有出现的地方）' : '替换（一处）', 差异: diff.slice(0, 8000), ...(diff.length > 8000 ? { 差异截断: true } : {}) }], ...(reason ? { 理由: reason } : {}), ...extra, 可允许: canAllow }
+    } else if (known && typeof input.file_path === 'string' && typeof input.content === 'string') {
+      // 写文件：整个文件写成这些（原来的内容会被覆盖）
+      const c = input.content
+      ask = { 种类: '改文件', 文件: [{ 路径: input.file_path, 改法: '整个写成下面的内容（原来的会被覆盖）', 差异: c ? c.slice(0, 8000) : '（写成空文件）', ...(c.length > 8000 ? { 差异截断: true } : {}) }], ...(reason ? { 理由: reason } : {}), ...extra, 可允许: canAllow }
+    } else if (known && /patch/i.test(tool) && typeof (input.patch ?? input.input) === 'string') {
+      const patch = String(input.patch ?? input.input)
+      ask = { 种类: '改文件', 文件: [{ 路径: '（一份补丁，涉及的文件见下面）', 改法: '按补丁改', 差异: patch.slice(0, 8000), ...(patch.length > 8000 ? { 差异截断: true } : {}) }], ...(reason ? { 理由: reason } : {}), ...extra, 可允许: canAllow }
+    } else {
+      see = false
+      ask = { 种类: '看不清', ...(reason ? { 理由: reason } : {}), ...extra }
+    }
+    if (ask.文件?.some((f) => f.差异截断)) {
+      // 改动太长、卡上看不全：为安全起见只能拒绝
+      ask.可允许 = false
+      ask.理由 = `${ask.理由 ? `${ask.理由}；` : ''}改动太长，卡上没法看全，为安全起见这张卡只能拒绝`
+      see = false
+    }
+    this.asks.set(key, Object.assign({ id, options }, { see, toolCallId: String(call.toolCallId ?? '') }))
+    this.emit({ t: 'ask', key, ...(this.turnId ? { turnId: this.turnId } : {}), ask })
+  }
+
+  private onUpdate(u: Json | undefined): void {
+    if (!u) return
+    switch (u.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const itemId = String(u.messageId ?? 'msg')
+        const text = String(((u.content ?? {}) as Json).text ?? '')
+        // 换了一段话：前一段算说完了
+        for (const k of [...this.msgs.keys()]) if (k !== itemId) {
+          this.emit({ t: 'say', itemId: k, text: this.msgs.get(k)! })
+          this.msgs.delete(k)
+        }
+        this.msgs.set(itemId, (this.msgs.get(itemId) ?? '') + text)
+        this.emit({ t: 'delta', itemId, text })
+        return
+      }
+      case 'tool_call': {
+        this.flushSay()
+        const id = String(u.toolCallId ?? '')
+        this.tools.set(id, u)
+        const input = (u.rawInput ?? {}) as Json
+        const 种类: StepKind = typeof input.command === 'string' ? '命令' : typeof input.file_path === 'string' ? '改文件' : '其他'
+        const 标题 = String(input.command ?? input.file_path ?? u.title ?? '')
+        this.emit({ t: 'step-start', itemId: id, 种类, 标题 })
+        return
+      }
+      case 'tool_call_update': {
+        const id = String(u.toolCallId ?? '')
+        const status = u.status
+        if (u.rawInput && status !== 'completed' && status !== 'failed') {
+          // 卡挂着时它把这条调用改了：卡上的已经不是它要做的了，作废
+          for (const [key, req] of this.asks) {
+            if ((req as { toolCallId?: string }).toolCallId === id) {
+              try {
+                this.write({ id: req.id, result: { outcome: { outcome: 'cancelled' } } })
+              } catch {
+                // 已经断了
+              }
+              this.asks.delete(key)
+              this.emit({ t: 'ask-gone', key, 原因: '它改了要做的事，请看新的那张' })
+            }
+          }
+          const known = this.tools.get(id)
+          if (known) this.tools.set(id, { ...known, rawInput: u.rawInput })
+        }
+        if (status !== 'completed' && status !== 'failed') return
+        const known = this.tools.get(id)
+        const input = ((known?.rawInput ?? {}) as Json) ?? {}
+        const 种类: StepKind = typeof input.command === 'string' ? '命令' : typeof input.file_path === 'string' ? '改文件' : '其他'
+        const 标题 = String(input.command ?? input.file_path ?? known?.title ?? '')
+        const parts = Array.isArray(u.content) ? (u.content as Json[]) : []
+        const out = parts.map((c) => String(((c.content ?? {}) as Json).text ?? '')).join('\n')
+        this.emit({ t: 'step-end', itemId: id, 种类, 标题, 结果: status === 'completed' ? '做完了' : '没做成', 输出: redactOutput(out) })
+        return
+      }
+      default:
+        return
+    }
+  }
+}

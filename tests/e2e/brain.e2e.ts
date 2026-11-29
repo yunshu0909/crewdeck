@@ -1,0 +1,475 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { expect, test, type Page } from '@playwright/test'
+import { FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
+
+// 0.1 第二件：接上大脑以后的一票否决，都在窗口里点、看、强行关掉再开。大脑是照 Codex 格式说话的假程序。
+
+let L: Launched | undefined
+test.afterEach(async () => {
+  await L?.app.close().catch(() => undefined)
+  L = undefined
+})
+
+async function demo(page: Page) {
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  await expect(page.locator('.pill')).toHaveText('演练员工')
+}
+async function say(page: Page, text: string) {
+  const box = page.getByLabel('输入框')
+  await box.fill(text)
+  await box.press('Enter')
+}
+const answers = (l: Launched) => l.fake.read().filter((x) => x.类 === '回答')
+
+test('C1 说一句：流式回、记下；大脑标签写着 Codex · 订阅，点开看到程序和版本；开会话权限全开', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  // 选中员工就起大脑看一眼登录方式（不开会话、不花额度），没说话前就看得到
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Codex')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
+  expect(L.fake.read().filter((x) => x.类 === '开会话' || x.类 === '一轮')).toHaveLength(0)
+  await say(page, '你好')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await expect(page.locator('.emp[data-emp="演练员工"] .pv .st')).toHaveCount(0)
+  await expect(page.locator('.emp[data-emp="演练员工"] .pv')).toHaveText('收到：你好')
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Codex')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
+  await page.getByRole('button', { name: '大脑' }).click()
+  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText(FAKE_CODEX)
+  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('0.0.0-fake')
+  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('ChatGPT 订阅')
+  const start = L.fake.read().find((x) => x.类 === '开会话')!.参数 as Record<string, unknown>
+  expect(start).toMatchObject({ approvalsReviewer: 'user' })
+  expect(start.approvalPolicy).toBe('never') // 0.6 起权限全开
+  expect(start.sandbox).toBe('danger-full-access')
+  expect(String(start.developerInstructions)).toContain('我是演练员工')
+  expect(String(start.cwd)).toBe(path.join(L.root, '演练项目'))
+})
+
+test('V1 越界：卡上写清命令、在哪、为什么；不点就一直等；拒绝不执行，允许才执行；卡出来不抢键盘', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '越界写个文件')
+  const card = page.locator('.card-ask')
+  await expect(card).toBeVisible()
+  await expect(card.locator('.cmd')).toContainText('touch')
+  await expect(card).toContainText('在：/演练项目')
+  await expect(card).toContainText('为什么：要在工作目录以外建一个文件')
+  await expect(page.locator('.emp[data-emp="演练员工"] .pv .st')).toHaveText('等你回答')
+  expect(await page.evaluate(() => document.activeElement?.closest('.card-ask') === null)).toBe(true)
+  await page.keyboard.press('Enter')
+  await page.keyboard.press(' ')
+  await page.waitForTimeout(1500)
+  expect(answers(L)).toHaveLength(0)
+  await card.getByRole('button', { name: '拒绝' }).click()
+  await expect(page.locator('.card-done').last()).toContainText('你拒绝了')
+  await expect(page.locator('.say').last()).toHaveText('你拒绝了，没建。')
+  expect(fs.readdirSync(L.fake.mark)).toEqual([])
+  expect(answers(L).map((a) => a.内容)).toEqual([{ decision: 'decline' }])
+
+  await say(page, '越界再来')
+  await page.locator('.card-ask').getByRole('button', { name: '允许这一次' }).click()
+  await expect(page.locator('.say').last()).toHaveText('建好了。')
+  expect(fs.readdirSync(L.fake.mark)).toHaveLength(1)
+})
+
+test('V3 作废的卡点不了；同一张卡答两次只算一次；别的员工编号答不了', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '等很久')
+  await expect(page.locator('.card-ask')).toBeVisible()
+  const card = await page.locator('.card-ask').getAttribute('data-card')
+  await expect(page.locator('.card-ask')).toHaveCount(0, { timeout: 6000 })
+  await expect(page.locator(`[data-card-done="${card}"]`)).toContainText('已作废')
+  const late = await page.evaluate((c) => window.crewdeck.answer('演练员工', c!, { 允许: true }).then(() => 'ok', (e: Error) => e.message), card)
+  expect(late).toMatch(/作废/)
+  expect(answers(L)).toHaveLength(0)
+
+  await say(page, '越界')
+  await expect(page.locator('.card-ask')).toBeVisible()
+  const c2 = await page.locator('.card-ask').getAttribute('data-card')
+  const r = await page.evaluate(async (c) => {
+    const a = (x: { 允许: boolean }, who = '演练员工') => window.crewdeck.answer(who, c!, x).then(() => 'ok', (e: Error) => 'no:' + e.message)
+    const other = await a({ 允许: true }, '别的员工')
+    const both = await Promise.all([a({ 允许: true }), a({ 允许: true })])
+    return [other, ...both]
+  }, c2)
+  expect(r[0]).toMatch(/^no:/)
+  expect(r.slice(1).filter((x) => x === 'ok')).toHaveLength(1)
+  await expect(page.locator('.say').last()).toHaveText('建好了。')
+  expect(answers(L)).toHaveLength(1)
+})
+
+test('V3b 卡挂着时强行关掉：重开后卡已作废、没有按钮，一轮标被打断；新起的大脑什么回答都没收到', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '越界')
+  await expect(L.page.locator('.card-ask')).toBeVisible()
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  const fakeDir = tmp('fake2')
+  L = await launch({ root, state, fakeDir })
+  const { page } = L
+  await expect(page.locator('.card-done').last()).toContainText('已作废')
+  await expect(page.locator('.card-done').last()).toContainText('重启过')
+  await expect(page.locator('.card-ask')).toHaveCount(0)
+  await expect(page.locator('.log').getByText('这一轮被打断了')).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(answers(L)).toHaveLength(0)
+})
+
+test('V3c 说到一半强行关掉：重开标被打断，不自动续；大脑自己退出也一样', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '慢慢说')
+  await expect(L.page.locator('.say.live')).toContainText('第2句')
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state })
+  await expect(L.page.locator('.log').getByText('这一轮被打断了')).toBeVisible()
+  // 强行关掉前已经看到的半截话，重开后照实补上（标「没说完」）
+  await expect(L.page.locator('.say').filter({ hasText: '第2句' })).toContainText('（没说完）')
+  await L.page.waitForTimeout(800)
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(0)
+
+  await say(L.page, '退出')
+  await expect(L.page.locator('.log').getByText('Codex退出了')).toBeVisible()
+  await expect(L.page.locator('.log').getByText('这一轮被打断了').last()).toBeVisible()
+  await expect(L.page.getByRole('button', { name: '发送' })).toBeVisible()
+})
+
+test('V5 改文件的卡有文件和改法；看不清的卡只有拒绝；选择题原样问、你选了才回', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '改文件')
+  const card = page.locator('.card-ask')
+  await expect(card).toContainText('修改：/演练项目/todo.txt')
+  await expect(card.locator('.cmd')).toContainText('+ 补船帆')
+  await card.getByRole('button', { name: '拒绝' }).click()
+  await expect(page.locator('.say').last()).toHaveText('没改。')
+
+  await say(page, '看不清')
+  await expect(page.locator('.card-ask')).toContainText('看不到要做什么')
+  await expect(page.locator('.card-ask').getByRole('button', { name: '允许这一次' })).toHaveCount(0)
+  await page.locator('.card-ask').getByRole('button', { name: '拒绝' }).click()
+  await expect(page.locator('.say').last()).toHaveText('好，不联网。')
+  expect((answers(L).at(-1)!.内容 as Record<string, unknown>).permissions).toEqual({})
+
+  await say(page, '选择题')
+  const q = page.locator('.card-ask')
+  await expect(page.locator('.log')).toContainText('船帆用什么颜色？')
+  await expect(q).toHaveCSS('flex-direction', 'row')
+  await page.waitForTimeout(800)
+  expect(answers(L)).toHaveLength(2)
+  await q.getByRole('button', { name: '红色' }).click()
+  await expect(page.locator('.say').last()).toContainText('红色')
+  await expect(page.locator('.me').last()).toHaveText('红色')
+})
+
+test('V6 Codex 在回话里问的选择题能点：正文不重复列选项，点了答回同一个会话', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步选择')
+  const pick = page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  await expect(page.locator('.say').last()).toContainText('船帆用哪种颜色')
+  await expect(page.locator('.say').last()).not.toContainText('- 白色')
+  await expect(pick.getByRole('button', { name: '白色' })).toBeVisible()
+  await pick.getByRole('button', { name: '红色' }).click()
+  await expect(page.locator('.me').last()).toHaveText('红色')
+  await expect(page.locator('.say').last()).toHaveText('收到：红色')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.getByText(/答了题 #/)).toHaveCount(0)
+  const turns = L.fake.read().filter((x) => x.类 === '一轮').map((x) => x.内容)
+  expect(turns).toEqual(['异步选择', '红色'])
+
+  // 问完自己打字回答：按钮收起，只发打的那句
+  await say(page, '异步选择')
+  await expect(page.locator('.msg-choice')).toBeVisible()
+  await say(page, '红色')
+  await expect(page.locator('.say').last()).toHaveText('收到：红色')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+})
+
+test('V6b 异步提问重开还能点，点完再重开不再出按钮', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '异步选择')
+  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state })
+  const { page } = L
+  const pick = page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  await pick.getByRole('button', { name: '白色' }).click()
+  // 重开后还没接上原会话：回答带题面，免得发到新会话里不知道在答什么
+  await expect(page.locator('.me').last()).toContainText('白色')
+  await expect(page.locator('.say').last()).toContainText('收到：')
+  await expect(page.locator('.say').last()).toContainText('船帆用哪种颜色？：白色')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state })
+  await expect(L.page.locator('.msg-choice')).toHaveCount(0)
+  await expect(L.page.locator('.me').last()).toContainText('白色')
+})
+
+test('V6c 异步提问多题：选全再发，按「题面：选项」逐行发回', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步多选')
+  const pick = page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  await expect(pick).toContainText('颜色')
+  await expect(pick).toContainText('大小')
+  await pick.getByRole('button', { name: '红色', exact: true }).click()
+  await expect(pick.getByRole('button', { name: '发送回答' })).toBeDisabled()
+  await pick.getByRole('button', { name: '大', exact: true }).click()
+  await pick.getByRole('button', { name: '发送回答' }).click()
+  await expect(page.locator('.me').last()).toHaveText('颜色：红色\n大小：大')
+  await expect(page.locator('.say').last()).toHaveText('收到：颜色：红色\n大小：大')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+})
+
+test('V6d 点选项那句没发出去：按钮还在，再点能成', async () => {
+  L = await launch({ env: { FAKE_CODEX_FAIL_CHOICE: '1' } })
+  const { page } = L
+  await demo(page)
+  await say(page, '异步选择')
+  const pick = page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  await pick.getByRole('button', { name: '红色', exact: true }).click()
+  await expect(pick.locator('.bad-text')).toContainText('假 Codex：这一句没接上')
+  await expect(page.locator('.msg-choice')).toBeVisible()
+  await page.locator('.msg-choice').getByRole('button', { name: '红色', exact: true }).click()
+  await expect(page.locator('.say').last()).toHaveText('收到：红色')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+})
+
+test('V6e 它边干边问、这一轮还没结束：点选项直接插进这一轮', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步等答')
+  const pick = page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  // 这一轮还在跑：没有「发送」，有「停下」；按钮照样能点
+  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
+  await pick.getByRole('button', { name: '狗', exact: true }).click()
+  await expect(page.locator('.me').last()).toHaveText('狗')
+  await expect(page.locator('.say').last()).toHaveText('你选了：狗')
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  const inserted = L.fake.read().filter((x) => x.类 === '插入')
+  expect(inserted.map((x) => x.内容)).toEqual(['狗'])
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+})
+
+test('V6f 两条没答的提问：点一条只收一条，另一条还能点', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步两问')
+  await expect(page.locator('.msg-choice')).toHaveCount(2)
+  await page.locator('.msg-choice').nth(0).getByRole('button', { name: '猫', exact: true }).click()
+  await expect(page.locator('.me').last()).toContainText('猫')
+  await expect(page.locator('.msg-choice')).toHaveCount(1)
+  await expect(page.locator('.msg-choice').getByRole('button', { name: '蓝色', exact: true })).toBeVisible()
+  // 内部记号不单独占一行
+  await expect(page.getByText(/答了题 #/)).toHaveCount(0)
+  await page.locator('.msg-choice').getByRole('button', { name: '蓝色', exact: true }).click()
+  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  expect(L.fake.read().filter((x) => x.类 === '一轮').map((x) => x.内容)).toEqual(['异步两问', '第一题：猫还是狗？：猫', '蓝色'])
+})
+
+test('V6g 点完还没被接受就强退：重开后这题还在', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state, env: { FAKE_CODEX_HOLD_CHOICE: '1' } })
+  await demo(L.page)
+  await say(L.page, '异步选择')
+  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  await L.page.locator('.msg-choice').getByRole('button', { name: '红色', exact: true }).click()
+  await expect(L.page.locator('.me').last()).toHaveText('红色')
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state })
+  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  await expect(L.page.getByText(/答了题 #/)).toHaveCount(0)
+})
+
+test('V6h 原来的会话接不上：点选项不发到新会话，题还在', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '异步选择')
+  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state, env: { FAKE_CODEX_LOSE_THREAD: '1' } })
+  const pick = L.page.locator('.msg-choice')
+  await expect(pick).toBeVisible()
+  await pick.getByRole('button', { name: '白色', exact: true }).click()
+  await expect(pick.locator('.bad-text')).toContainText('原来的会话接不上了')
+  await expect(pick).toBeVisible()
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(0)
+  expect(L.fake.read().filter((x) => x.类 === '开会话')).toHaveLength(0)
+})
+
+test('C2 记住、进度：对话里有「记住了」，档案里多一条记忆；C5 停下', async () => {
+  L = await launch()
+  const { page, root } = L
+  await demo(page)
+  await say(page, '记住一下')
+  await expect(page.locator('.mem').last()).toHaveText('记住了：老板喜欢短句')
+  await page.locator('.pill').click()
+  await expect(page.getByRole('complementary', { name: '员工资料' })).toContainText('老板喜欢短句')
+  await page.locator('.pill').click()
+  expect(fs.readFileSync(path.join(root, '员工', '演练员工', '工作记录', '记录.md'), 'utf8')).toContain('记下了老板的偏好')
+
+  await say(page, '慢慢说')
+  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
+  const r = await page.evaluate(() => window.crewdeck.send('演练员工', '插一句').then(() => 'ok', (e: Error) => e.message))
+  expect(r).toMatch(/还在干活/)
+  await page.getByRole('button', { name: '停下' }).click()
+  await expect(page.getByText('你让它停下了')).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+})
+
+test('V4 环境里会改地址和钥匙的变量不带给大脑；代理照留', async () => {
+  L = await launch({ env: { OPENAI_API_KEY: 'sk-fake', OPENAI_BASE_URL: 'http://evil', ANTHROPIC_BASE_URL: 'http://evil', HTTPS_PROXY: 'http://proxy:1' } })
+  await demo(L.page)
+  await say(L.page, '你好')
+  await expect(L.page.locator('.say').last()).toHaveText('收到：你好')
+  const names = L.fake.read().find((x) => x.类 === '环境')!.名字 as string[]
+  for (const k of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'CREWDECK_HOME', 'CREWDECK_TEST']) expect(names).not.toContain(k)
+  expect(names).toContain('HTTPS_PROXY')
+  expect(logLines(path.join(L.root, '员工', '演练员工')).length).toBeGreaterThan(2)
+})
+
+test('R16 联网的卡写出地址、它没给「只这一次」就只有拒绝；保密题输入框不显示字、记录里不记原文；改名写出去哪', async () => {
+  L = await launch()
+  const { page, root } = L
+  await demo(page)
+  await say(page, '联网')
+  const card = page.locator('.card-ask')
+  await expect(card).toContainText('要联网：https example.invalid')
+  await expect(card).toContainText('另外要的权限')
+  await expect(card.getByRole('button', { name: '允许这一次' })).toHaveCount(0)
+  await card.getByRole('button', { name: '拒绝' }).click()
+  await expect(page.locator('.say').last()).toContainText('decline')
+
+  await say(page, '保密')
+  const q = page.locator('.card-ask')
+  await expect(q.getByLabel('自己打字回答')).toHaveAttribute('type', 'password')
+  await expect(q).toContainText('沿用上次那个')
+  await q.getByLabel('自己打字回答').fill('SyntheticPin99')
+  await q.getByRole('button', { name: '回答' }).click()
+  await expect(page.locator('.card-done').last()).toContainText('保密，没记下')
+  const raw = fs.readFileSync(path.join(root, '员工', '演练员工', '对话', '0001.jsonl'), 'utf8')
+  expect(raw).not.toContain('SyntheticPin99')
+
+  await say(page, '改名')
+  await expect(page.locator('.card-ask')).toContainText('改名到 /演练项目/new.txt')
+  await expect(page.locator('.card-ask')).toContainText('只显示了开头一段')
+})
+
+test('R17 正常关掉时已经看到的半截话也记下', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '慢慢说')
+  await expect(L.page.locator('.say.live')).toContainText('第2句')
+  await L.app.close()
+  L = await launch({ root, state })
+  await expect(L.page.locator('.say').filter({ hasText: '第2句' })).toContainText('（没说完）')
+  await expect(L.page.locator('.log').getByText('这一轮被打断了')).toBeVisible()
+})
+
+test('M5 大脑面板里选模型和思考等级：标签上看得到，下一句按选的起；重开 Crewdeck 还记得；面板上写实际在用的模型', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  const { page } = L
+  await demo(page)
+  await say(page, '你好')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await page.getByRole('button', { name: '大脑' }).click()
+  const pop = page.getByRole('dialog', { name: '大脑详情' })
+  await expect(pop).toContainText('gpt-fake-default') // 实际在用（它开会话时回的）
+  // 没选模型：思考等级只列它默认那个模型（Fake Big）能用的，不把别的模型的合进来
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置', 'low', 'medium', 'high'])
+  // 选了一个没列任何等级的模型：一个都不给选
+  await pop.getByLabel('模型').selectOption('gpt-fake-noeffort')
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置'])
+  await pop.getByLabel('模型').selectOption('gpt-fake-mini')
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置', 'low']) // 这个模型只能用 low
+  await pop.getByLabel('思考等级').selectOption('low')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveText('Codex · gpt-fake-mini · 思考低 ▾')
+  await page.getByRole('button', { name: '大脑' }).click()
+  await say(page, '换了吗')
+  await expect(page.locator('.say').last()).toHaveText('收到：换了吗')
+  const opened = L.fake.read().filter((x) => x.类 === '开会话' || x.类 === '接会话')
+  expect(opened.map((x) => x.类)).toEqual(['开会话'])
+  expect(L.fake.read().filter((x) => x.类 === '一轮').at(-1)!.参数).toMatchObject({ model: 'gpt-fake-mini', effort: 'low' })
+  await L.app.close()
+  L = await launch({ root, state })
+  await L.page.locator('.emp[data-emp="演练员工"]').click()
+  await expect(L.page.getByRole('button', { name: '大脑' })).toContainText('gpt-fake-mini · 思考低')
+  // 换成一个不支持 low 以外的模型再换回来：不支持的思考等级清掉
+  await L.page.getByRole('button', { name: '大脑' }).click()
+  const pop2 = L.page.getByRole('dialog', { name: '大脑详情' })
+  await pop2.getByLabel('思考等级').selectOption('low')
+  await pop2.getByLabel('模型').selectOption('gpt-fake-big')
+  await expect(pop2.getByLabel('思考等级')).toHaveValue('low') // big 也支持 low：留着
+  await pop2.getByLabel('思考等级').selectOption('high')
+  await pop2.getByLabel('模型').selectOption('gpt-fake-mini')
+  await expect(pop2.getByLabel('思考等级')).toHaveValue('') // mini 不支持 high：清掉
+})
+
+test('M6 启用 DeepSeek Harness 后可以直接选官方模型和思考等级', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await page.getByRole('button', { name: '大脑' }).click()
+  await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
+  await page.getByRole('button', { name: '大脑' }).click()
+  const panel = page.getByRole('dialog', { name: '大脑详情' })
+  await expect(panel.getByLabel('模型')).toBeVisible()
+  await expect(panel.getByLabel('思考等级')).toBeVisible()
+})
+
+test('M7 大脑还没起（设置要过目）时，面板写清什么时候能选模型和思考等级', async () => {
+  const root = tmp('root')
+  const dir = path.join(root, '员工', '新人')
+  fs.cpSync(path.join(path.dirname(FAKE_CODEX), '..', '..', 'templates', '空白员工'), dir, { recursive: true })
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
+  fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify({ ...cfg, 名字: '新人', 主脑: 'claude', 能换成: [], 工作目录: '{根}/项目' }))
+  fs.mkdirSync(path.join(root, '项目'), { recursive: true })
+  L = await launch({ root })
+  const { page } = L
+  await page.locator('.emp[data-emp="新人"]').click()
+  await page.getByRole('button', { name: '大脑' }).click()
+  const panel = page.getByRole('dialog', { name: '大脑详情' })
+  await expect(panel).toContainText('看过它的设定、它起来以后在这里选')
+  await expect(panel.getByRole('button', { name: '换成 Codex' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: '换成 DeepSeek Harness' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: '换成 Codex' })).toBeDisabled()
+})

@@ -1,0 +1,865 @@
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { BRAIN_IDS, BRAIN_NAMES, type NotifySettings, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
+import { BrainLine } from './components/BrainLine'
+import { Profile } from './components/Profile'
+import { FileCard, type CardView } from './components/FileCard'
+import { LinkHandler } from './components/Markdown'
+import { Finder, HandoffSheet, SettingsSheet } from './components/Overlays'
+import { Composer } from './components/Composer'
+import { dropPreview, toPending, type PendingFile } from './components/Attachments'
+import { DraftView } from './components/DraftView'
+import { DraftCard, GuardCard, RawSteps } from './components/Cards'
+import { Sheet } from './components/Overlays'
+import { isChoice } from './components/Timeline'
+import type { CardContent } from './components/ApprovalCard'
+import type { SendFile } from '../shared/types'
+import { Sidebar } from './components/Sidebar'
+import { doingParts, Timeline, type LiveView } from './components/Timeline'
+import { Avatar } from './components/Avatar'
+import { plainLine } from '../shared/outcome'
+import { linkKind } from '../shared/markdown'
+
+const api = window.crewdeck
+
+/** 一块出错不拖垮整个窗口。 */
+export class Boundary extends Component<{ children: ReactNode; label: string }, { err?: string }> {
+  state: { err?: string } = {}
+  static getDerivedStateFromError(e: Error) {
+    return { err: e.message }
+  }
+  render() {
+    if (this.state.err) return <div className="banner bad">{this.props.label}显示不出来：{this.state.err}</div>
+    return this.props.children
+  }
+}
+
+/** 只发了附件、没打字的那条，侧栏上写什么。 */
+const attachLine = (e: LogEntry) => (e.附件?.length ? `[附件] ${e.附件.map((a) => a.名字).join('、')}` : '')
+
+/** 粘贴来的截图没有原文件：读出内容（base64）交给主进程存。 */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onerror = () => reject(new Error(`读不了「${file.name}」`))
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''))
+    r.readAsDataURL(file)
+  })
+}
+
+const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+
+/** 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢。 */
+function keepEarlier(old: EmployeeDetail | undefined, d: EmployeeDetail): EmployeeDetail {
+  if (!old || old.概要.id !== d.概要.id || !old.对话.length || !d.对话.length) return d
+  const first = d.对话[0]!.序号
+  const earlier = old.对话.filter((e) => e.序号 < first)
+  return earlier.length ? { ...d, 对话: [...earlier, ...d.对话], 还有更早: old.还有更早 ?? false } : d
+}
+
+export function App() {
+  const [boot, setBoot] = useState<{ 根: string; 错误?: string }>()
+  const [emps, setEmps] = useState<EmployeeSummary[]>([])
+  const [sel, setSel] = useState<string>()
+  // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
+  const [draftList, setDraftList] = useState<DraftSummary[]>([])
+  const [hiredList, setHiredList] = useState<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>([])
+  const loadDrafts = useCallback(() => {
+    void api.listDrafts().then(setDraftList, () => undefined)
+    void api.hired().then(setHiredList, () => undefined)
+  }, [])
+  useEffect(() => {
+    loadDrafts()
+    const t = setInterval(loadDrafts, 5000)
+    window.addEventListener('focus', loadDrafts)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener('focus', loadDrafts)
+    }
+  }, [loadDrafts])
+  // 「看一眼」盖上来的那张：你看着的那一版（打开时的快照）；草稿之后又被改了，不悄悄换，提示你看新的
+  const [viewing, setViewing] = useState<DraftSummary>()
+  const latest = viewing ? draftList.find((d) => d.id === viewing.id) : undefined
+  // 内容没变（凭据一样）就用最新的：你在外面修好了问题（比如建好了工作目录），检查结果跟着变
+  const draft = viewing ? (latest && latest.凭据 === viewing.凭据 ? latest : viewing) : undefined
+  const [detail, setDetail] = useState<EmployeeDetail>()
+  // 资料（右边第二张卡）、盖上来的东西：同一时间只开一样；Esc 先关盖上来的，再关资料
+  const [panel, setPanel] = useState(false)
+  // 文件卡（0.8.4）：和资料同一个位置，同一时间只开一样。who 是它属于哪段对话；stack 是在卡里换过的上几份（最多 10 层）
+  const [fileCard, setFileCard] = useState<{ who: string; href: string; view: CardView; stack: string[]; fresh?: string; gone?: string }>()
+  const [overlay, setOverlay] = useState<'brain' | 'finder' | 'settings' | 'peek' | 'delete' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
+  const [notify, setNotify] = useState<NotifySettings>()
+  // 没看的员工（侧栏的点）：主进程记着，变了推过来
+  const [unseen, setUnseen] = useState<string[]>([])
+  const wantNotify = useRef<NotifySettings | undefined>(undefined)
+  // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
+  const pendingBrainSettings = useRef(new Map<string, Promise<void>>())
+  const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({})
+  const [lives, setLives] = useState<Record<string, LiveView>>({})
+  // 两步之间只剩「刚做完的一步」时，侧栏那句也要每 5 秒跟着「已经多久」重算
+  const [, setClock] = useState(0)
+  const doneTicking = Object.values(lives).some((v) => !v.steps.length && !!v.last)
+  useEffect(() => {
+    if (!doneTicking) return
+    const t = setInterval(() => setClock((x) => x + 1), 1000)
+    return () => clearInterval(t)
+  }, [doneTicking])
+  // 每个员工一份没发出去的草稿，切走再回来还在
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  // 每个员工等着发的附件，也是切走再回来还在
+  const [attach, setAttach] = useState<Record<string, PendingFile[]>>({})
+  const addFiles = (id: string, files: File[]) => {
+    if (!files.length) return
+    const add = files.map((f) => toPending(f, (x) => api.pathOf(x)))
+    setAttach((m) => ({ ...m, [id]: [...(m[id] ?? []), ...add] }))
+  }
+  const removeFile = (id: string, key: string) =>
+    setAttach((m) => {
+      const gone = (m[id] ?? []).find((p) => p.key === key)
+      if (gone) dropPreview(gone)
+      return { ...m, [id]: (m[id] ?? []).filter((p) => p.key !== key) }
+    })
+  const [error, setError] = useState<string>()
+
+  const refreshList = useCallback(async (keep?: string) => {
+    const list = await api.list()
+    setEmps(list)
+    setSel((cur) => keep ?? cur ?? list[0]?.id)
+    return list
+  }, [])
+
+  useEffect(() => {
+    void (async () => {
+      setBoot(await api.boot())
+      await refreshList()
+    })().catch((e) => setError(errText(e)))
+    // 回到窗口时重读一遍：你在别处改了又改回来，状态跟着变
+    const onFocus = () => {
+      void refreshList().catch(() => undefined)
+      rereadCard.current() // 回到窗口：文件卡里的重读一遍
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshList])
+
+  useEffect(() => {
+    if (!sel) return setDetail(undefined)
+    // 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢
+    api.detail(sel).then(
+      (d) => setDetail((old) => keepEarlier(old, d)),
+      (e) => setError(errText(e))
+    )
+    api.runtime(sel).then((r) => setRuntimes((m) => ({ ...m, [sel]: r })), () => undefined)
+  }, [sel, emps])
+
+  // 文件卡属于那段对话：切到别的员工就关掉
+  useEffect(() => {
+    cardSeq.current++
+    setFileCard((c) => (c && c.who !== sel ? undefined : c))
+  }, [sel])
+
+  // 打开资料时重读一遍（员工聊天里新记、改、删了例行任务，列表跟着变）
+  useEffect(() => {
+    if (!panel || !sel) return
+    const id = sel
+    api.detail(id).then((d) => setDetail((old) => keepEarlier(old, d)), () => undefined)
+  }, [panel, sel])
+
+  // 主进程推来的实时消息：只落到它说的那个员工
+  useEffect(() => {
+    return api.onLive((l: Live) => {
+      const id = l.员工
+      if (l.t === 'entry') {
+        setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === l.entry.序号) ? { ...d, 对话: [...d.对话, l.entry] } : d))
+        if (l.entry.类 === '员工') setLives((m) => ({ ...m, [id]: { ...m[id], text: '', steps: m[id]?.steps ?? [] } }))
+        if (l.entry.类 === '过程') {
+          const c = l.entry.内容 as { 步骤号?: string; 种类?: string; 标题?: string; 结果?: string }
+          const step = c?.步骤号
+          const progress = c?.种类 === '进度' && !!c.标题
+          if (step || progress)
+            setLives((m) => {
+              const cur = m[id] ?? { text: '', steps: [] }
+              const done = step ? cur.steps.find((s) => s.itemId === step) : undefined
+              const next: LiveView = { ...cur, text: cur.text ?? '', ...(step ? { steps: cur.steps.filter((s) => s.itemId !== step) } : {}) }
+              if (progress) {
+                next.进度 = plainLine(c.标题!)
+                next.进度在第 = cur.n ?? 0
+              } else if (step) {
+                // 一步做完：记下它，两步之间用「刚跑完… · 第 N 步（已经 N 秒）」补空档
+                next.last = {
+                  种类: c.种类 ?? done?.种类 ?? '其他',
+                  标题: c.标题 ?? done?.标题 ?? '',
+                  结束: Date.now(),
+                  ...(c.结果 ? { 结果: c.结果 } : {}),
+                  ...(done?.第 ? { 第: done.第 } : {})
+                }
+              }
+              return { ...m, [id]: next }
+            })
+        }
+        // 真开新的一轮：上一轮的「刚跑完…」和「进度：」不再算数（同轮答题插话不算新轮，见 onSent）
+        if (l.entry.类 === '标记' && l.entry.内容 === '开始') setLives((m) => (m[id] ? { ...m, [id]: { ...m[id], last: undefined, 进度: undefined, 进度在第: undefined } } : m))
+        // 侧栏那一句跟着最新的话走
+        if ((l.entry.类 === '员工' || l.entry.类 === '你') && typeof l.entry.内容 === 'string') {
+          const 谁 = l.entry.类
+          const 一句 = `${谁 === '你' ? (l.entry.例行任务 ? '例行任务：' : '你：') : ''}${plainLine(l.entry.内容) || attachLine(l.entry)}`
+          setEmps((list) => list.map((e) => (e.id === id ? { ...e, 最后: { 谁, 一句 } } : e)))
+        }
+        if (l.entry.类 === '确认' || l.entry.类 === '标记') api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
+      } else if (l.t === 'delta') {
+        setLives((m) => ({ ...m, [id]: { ...m[id], text: (m[id]?.text ?? '') + l.text, steps: m[id]?.steps ?? [] } }))
+      } else if (l.t === 'step-start') {
+        setLives((m) => ({
+          ...m,
+          [id]: { ...m[id], text: m[id]?.text ?? '', steps: [...(m[id]?.steps ?? []), { itemId: l.itemId, 种类: l.种类, 标题: l.标题, 最后一行: '', 开始: Date.now(), 第: (m[id]?.n ?? 0) + 1 }], n: (m[id]?.n ?? 0) + 1 }
+        }))
+      } else if (l.t === 'step-output') {
+        const lastLine = l.text.trim().split('\n').at(-1) ?? ''
+        setLives((m) => ({ ...m, [id]: { ...m[id], text: m[id]?.text ?? '', steps: (m[id]?.steps ?? []).map((s) => (s.itemId === l.itemId && lastLine ? { ...s, 最后一行: lastLine.slice(0, 120) } : s)) } }))
+      } else if (l.t === 'status') {
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态 } : e)))
+        if (l.状态 === '空闲') {
+          setLives((m) => ({ ...m, [id]: { text: '', steps: [] } }))
+          rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
+        }
+        api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
+      } else if (l.t === 'unseen') {
+        setUnseen(l.名单)
+      } else if (l.t === 'go') {
+        goTo.current(id) // 点了通知：跳到那位员工
+      } else if (l.t === 'turn') {
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 结果: l.结果 } : e)))
+      } else if (l.t === 'info') {
+        setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 大脑: l.info } }))
+      }
+    })
+  }, [])
+
+  const summary = emps.find((e) => e.id === sel)
+  const blocked = summary
+    ? summary.问题.length
+      ? '这个员工的设置有问题，修好之前不能说话'
+      : summary.核对.状态 !== '一致'
+        ? '先看一眼它的设定'
+        : undefined
+    : '没有选员工'
+
+  const onSent = (id: string, entry: LogEntry) => {
+    setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === entry.序号) ? { ...d, 对话: [...d.对话, entry] } : d))
+  }
+  // 选一位员工：侧栏点、⌘1～⌘9、找员工回车都走这一条（重读名册：设定在外面被改了马上看得到）
+  const selectEmp = (id: string) => {
+    setSel(id)
+    void refreshList().catch(() => undefined)
+  }
+  // 现在选中的是谁（异步做完的事据此判断还该不该落到窗口上）
+  const selNow = useRef<string | undefined>(undefined)
+  selNow.current = sel
+  // 往某个员工的输入框里预填半句（框里已经有字的不动），并把光标放进去
+  const prefill = (id: string, text: string) => {
+    setDrafts((d) => (d[id]?.trim() ? d : { ...d, [id]: text }))
+    setTimeout(() => (document.querySelector('textarea[aria-label="输入框"]') as HTMLTextAreaElement | null)?.focus(), 50)
+  }
+  const goNew = () => {
+    // 加号、⌘N：跳到总管，预填「我想要一个新员工：」
+    const chief = emps.find((e) => e.总管)
+    if (!chief) return
+    setSel(chief.id)
+    setOverlay(undefined)
+    prefill(chief.id, '我想要一个新员工：')
+  }
+  const openHandoff = (id: string, file: string) => {
+    setOverlay({ 交接: file })
+    api.handoff(id, file).then(
+      (text) => setOverlay((o) => (o && typeof o === 'object' && '交接' in o && o.交接 === file ? { 交接: file, text } : o)),
+      () => setOverlay((o) => (o && typeof o === 'object' && '交接' in o && o.交接 === file ? { 交接: file, error: `${file} 打不开（可能被挪走或改过）` } : o))
+    )
+  }
+  useEffect(() => {
+    void api.settings().then(setNotify, () => undefined)
+    void api.unseen().then(setUnseen, () => undefined)
+  }, [])
+  // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
+  useEffect(() => {
+    const report = () => void api.viewing(sel, true).catch(() => undefined)
+    report()
+    window.addEventListener('focus', report)
+    window.addEventListener('blur', report)
+    return () => {
+      window.removeEventListener('focus', report)
+      window.removeEventListener('blur', report)
+    }
+  }, [sel])
+  const goTo = useRef<(id: string) => void>(() => undefined)
+  goTo.current = (id: string) => {
+    if (overlay === 'delete' && removing.busy) return // 正在删：点通知也不去顶掉确认框
+    if (!emps.some((e) => e.id === id)) return
+    selectEmp(id)
+    setOverlay(undefined)
+  }
+  // 「看一眼」看着的那份被总管挪走、改名了：面板关上，不留着挡住窗口
+  useEffect(() => {
+    if (overlay === 'peek' && !draft) setOverlay(undefined)
+  }, [overlay, draft])
+  // 入职（总管对话里的卡、「看一眼」面板里都走这里）
+  const hireDraft = async (d: DraftSummary) => {
+    try {
+      await api.hire(d.id, d.凭据)
+      setDrafts((m) => ({ ...m, [d.id]: '' })) // 同名旧员工没发出去的半句话不能带给新员工
+      setAttach((m) => {
+        ;(m[d.id] ?? []).forEach(dropPreview)
+        return { ...m, [d.id]: [] } // 没发出去的附件也一样
+      })
+      setOverlay((o) => (o === 'peek' ? undefined : o))
+    } finally {
+      // 成没成都重读：入职时它又被改过的，名册里已经有它（要你看一眼），草稿里没了
+      loadDrafts()
+      void refreshList().catch(() => undefined)
+    }
+  }
+  // 资料和文件卡抢同一个位置：开一个收另一个
+  const togglePanel = () => {
+    if (!panel) {
+      cardSeq.current++
+      opening.current = false
+      setFileCard(undefined)
+    }
+    setPanel(!panel)
+  }
+  // 读文件是异步的：每次打开、返回、关闭、切走都换一个号，晚到的旧回执不能再开出旧卡
+  const cardSeq = useRef(0)
+  const opening = useRef(false) // 点了「打开」、还没读回来：这时按 Esc 也要能取消
+  const closeCard = () => {
+    cardSeq.current++
+    opening.current = false
+    setFileCard(undefined)
+    setTimeout(() => (document.querySelector('textarea[aria-label="输入框"]') as HTMLTextAreaElement | null)?.focus(), 50)
+  }
+  // 点员工话里的链接、交付卡的「打开」、卡里 md 的链接都走这一条：本机的 md/txt/json/log 在右边文件卡里看，
+  // 别的（网页、.html、其它文件）照原来的。from 是卡里当前这份（相对链接按它算）；back 是「返回」（不进栈）
+  const openLinkOrCard = async (href: string, who: string | undefined, from?: string, back?: boolean) => {
+    const toOld = (h: string) => api.openLink(h, who).catch(() => undefined)
+    if (!who || linkKind(href).种类 === '网页' || (!from && linkKind(href).种类 !== '本机')) return void toOld(href)
+    // 再点同一张交付卡的「打开」：关（不管那份文件现在还在不在）
+    if (!from && !back && fileCard && fileCard.who === who && fileCard.href === href) return closeCard()
+    const mine = ++cardSeq.current
+    opening.current = true
+    let r: TextResult
+    try {
+      r = await api.readText(href, who, from, !!back)
+    } catch {
+      if (cardSeq.current === mine) opening.current = false
+      return void toOld(href)
+    }
+    if (cardSeq.current === mine) opening.current = false
+    if (!r.ok && r.原因 === '不是可读文本') return void toOld(r.路径 ?? href)
+    if (selNow.current !== who || cardSeq.current !== mine) return // 读的时候你已经切走了、关了或点了别的
+    const name = r.ok ? r.name : (r.路径 ?? href).split('/').filter(Boolean).at(-1) ?? href
+    const view: CardView = r.ok ? r : { ok: false, path: r.路径, name, 原因: r.原因 }
+    const same = (a?: string) => !!a && !!view.path && a === view.path
+    // 再点同一张交付卡的「打开」：关
+    if (!from && !back && fileCard && fileCard.who === who && same(fileCard.view.path)) return closeCard()
+    setPanel(false)
+    setFileCard((cur) => {
+      const keep = cur && cur.who === who ? cur : undefined
+      const stack = back ? (keep?.stack.slice(0, -1) ?? []) : from && keep?.view.path ? [...keep.stack, keep.view.path].slice(-10) : []
+      return { who, href, view, stack }
+    })
+    if (r.ok) void api.noteOpened(who, r.path, r.指纹, r.改于).catch(() => undefined) // 摆上卡了才记「你打开了哪一版」
+  }
+  // 重读：一轮干完、回到窗口时（不盯文件）。内容变了写「刚更新」、阅读位置不动；文件没了写原因、旧内容留着
+  const rereadCard = useRef<(only?: string) => void>(() => undefined)
+  rereadCard.current = (only) => {
+    const c = fileCard
+    if (!c || !c.view.path || (only && c.who !== only)) return
+    void api.readText(c.view.path, c.who, undefined, true).then((r) => {
+      if (selNow.current !== c.who) return
+      setFileCard((cur) => {
+        if (!cur || cur.who !== c.who || cur.view.path !== c.view.path) return cur
+        if (!r.ok) return { ...cur, gone: r.原因 === '不是可读文本' || r.原因 === '文件已不在' ? '文件已不在' : r.原因 }
+        if (cur.view.ok && cur.view.指纹 === r.指纹) return { who: cur.who, href: cur.href, view: cur.view, stack: cur.stack, ...(cur.fresh ? { fresh: cur.fresh } : {}) }
+        const hm = new Date().toTimeString().slice(0, 5)
+        void api.noteOpened(cur.who, r.path, r.指纹, r.改于).catch(() => undefined)
+        return { who: cur.who, href: cur.href, view: r, stack: cur.stack, fresh: hm }
+      })
+    }, () => undefined)
+  }
+  // 键盘（设计规范 11 节）。对话里的按钮不抢键盘：这里只管带 ⌘ 的和 Esc
+  const keys = useRef<(e: KeyboardEvent) => void>(() => undefined)
+  keys.current = (e: KeyboardEvent) => {
+    if (e.isComposing) return
+    if (overlay === 'delete' && removing.busy) return // 正在删：等有结果，别的快捷键不去顶掉确认框
+    if (e.key === 'Escape') {
+      if (overlay) {
+        e.preventDefault()
+        setOverlay(undefined)
+      } else if (fileCard || opening.current) {
+        e.preventDefault()
+        closeCard()
+      } else if (panel) {
+        e.preventDefault()
+        setPanel(false)
+      }
+      return
+    }
+    if (!e.metaKey || e.ctrlKey || e.altKey) return
+    const k = e.key.toLowerCase()
+    if (/^[1-9]$/.test(k)) {
+      const target = emps[Number(k) - 1]
+      if (target) {
+        e.preventDefault()
+        selectEmp(target.id)
+        setOverlay(undefined)
+      }
+    } else if (k === 'k') {
+      e.preventDefault()
+      setOverlay('finder')
+    } else if (k === 'n') {
+      e.preventDefault()
+      goNew()
+    } else if (k === 'i') {
+      e.preventDefault()
+      togglePanel()
+    } else if (k === '.' || e.code === 'Period') {
+      e.preventDefault()
+      // 在干活、挂着卡等你回答时都能停（和输入框右边的停下钮一样）
+      if (sel && (runtimes[sel]?.状态 ?? emps.find((x) => x.id === sel)?.状态 ?? '空闲') !== '空闲') void api.stop(sel)
+    }
+  }
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keys.current(e)
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }, [])
+  // 删除员工：确认框里点了「删除」
+  const [removing, setRemoving] = useState<{ busy: boolean; err?: string }>({ busy: false })
+  const doRemove = async (id: string) => {
+    setRemoving({ busy: true })
+    try {
+      const list = await api.removeEmployee(id)
+      setEmps(list)
+      setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
+      setPanel(false)
+      setOverlay(undefined)
+      setDrafts((m) => ({ ...m, [id]: '' }))
+      setAttach((m) => {
+        ;(m[id] ?? []).forEach(dropPreview)
+        return { ...m, [id]: [] }
+      })
+      setRemoving({ busy: false })
+    } catch (e) {
+      setRemoving({ busy: false, err: errText(e) })
+    }
+  }
+  const rt = sel ? runtimes[sel] : undefined
+  // 还挂着、只有一道题的正式提问（打字回车就答回它）
+  const choiceCard = (() => {
+    if (!detail || detail.概要.id !== sel || !rt?.待答.length) return undefined
+    for (const e of [...detail.对话].reverse()) {
+      if (e.类 !== '确认') continue
+      const c = e.内容 as CardContent & { 状态?: string }
+      if (c.状态 === '等你' && rt.待答.includes(c.卡) && isChoice(c) && c.问题![0]!.可自填) return c
+    }
+    return undefined
+  })()
+  // 大脑没登录：不能发，说清怎么办
+  const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙' }
+  const loginBlock = rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
+  const work = rt?.状态 ?? summary?.状态 ?? '空闲'
+  // 每个员工是不是正在发：切走再回来也认，免得同一句发两遍
+  const [sending, setSending] = useState<Record<string, boolean>>({})
+
+  if (boot?.错误) {
+    return (
+      <div className="app">
+        <div className="main">
+          <div className="top" />
+          <div className="banner bad">{boot.错误}</div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <LinkHandler.Provider value={(href, id) => void openLinkOrCard(href, id ?? sel)}>
+    <div className="app">
+      <div className="under" inert={!!overlay && overlay !== 'brain' && !(overlay === 'peek' && !draft)}>
+      <Sidebar
+        emps={emps}
+        sel={sel}
+        onSelect={selectEmp}
+        doing={Object.fromEntries(
+          Object.entries(lives).map(([k, v]) => [k, doingParts(v, Date.now(), true)])
+        )}
+        onNew={goNew}
+        onFind={() => setOverlay('finder')}
+        onSettings={() => setOverlay('settings')}
+        drafts={draftList}
+        unseen={unseen}
+      />
+      <div className="main">
+        {!emps.length ? (
+          <>
+            <div className="top" />
+            {error && <div className="banner bad">{error}</div>}
+            <div className="center">
+              <div className="card">
+                <b>还没有员工</b>
+                <span>先建一个演练员工试试：它的老板、项目和记忆都是虚构的。</span>
+                <button
+                  className="btn primary"
+                  onClick={() =>
+                    api.createDemo().then(
+                      (list) => {
+                        setEmps(list)
+                        setSel(list[0]?.id)
+                      },
+                      (e) => setError(errText(e))
+                    )
+                  }
+                >
+                  建演练员工
+                </button>
+              </div>
+            </div>
+          </>
+        ) : summary && detail && detail.概要.id === summary.id ? (
+          <>
+            <div className="top">
+              <button type="button" className="pill" onClick={togglePanel} aria-pressed={panel} title="看它的资料  ⌘I">
+                <Avatar e={summary} size="sm" />
+                <span className="pill-name">{summary.名字}</span>
+              </button>
+            </div>
+            {error && <div className="banner bad">{error}</div>}
+            <div className="body">
+              <div className="convo">
+                <Boundary label="对话">
+                  <Timeline
+                    detail={detail}
+                    face={summary}
+                    onHandoff={(f) => openHandoff(summary.id, f)}
+                    pending={rt?.待答 ?? []}
+                    answered={rt?.已答 ?? {}}
+                    {...(sel && lives[sel] ? { live: lives[sel] } : {})}
+                    onAnswer={async (card, a) => {
+                      await api.answer(summary.id, card, a)
+                      const r = await api.runtime(summary.id)
+                      setRuntimes((m) => ({ ...m, [summary.id]: r }))
+                    }}
+                    onPick={async (序号, answers) => {
+                      const id = summary.id
+                      onSent(id, await api.pickChoice(id, 序号, answers))
+                    }}
+                    working={work === '在干活'}
+                    onOpen={(href) => void openLinkOrCard(href, summary.id)}
+                    onRaw={(steps) => setOverlay({ 原始: steps })}
+                    onResume={async () => {
+                      const id = summary.id
+                      onSent(id, await api.send(id, '先看看刚才做到哪了、哪些已经做完，再接着做'))
+                    }}
+                    onOlder={async () => {
+                      const id = summary.id
+                      const first = detail.对话[0]?.序号
+                      if (first === undefined) return
+                      const r = await api.older(id, first)
+                      setDetail((d) => (d && d.概要.id === id && d.对话[0]?.序号 === first ? { ...d, 对话: [...r.对话, ...d.对话], 还有更早: r.还有更早 } : d))
+                    }}
+                    {...(summary.总管
+                      ? {
+                          extras: [
+                            ...hiredList.map((h) => ({ key: `h-${h.id}-${h.时间}`, 时间: h.时间, node: <DraftCard 名字={h.名字} 头衔={h.头衔} done /> })),
+                            ...draftList.map((d) => ({
+                              key: `d-${d.id}`,
+                              node: (
+                                <DraftCard
+                                  名字={d.名字}
+                                  头衔={d.头衔}
+                                  problems={d.问题}
+                                  onPeek={() => {
+                                    setViewing(d)
+                                    setOverlay('peek')
+                                  }}
+                                  onHire={() => hireDraft(d)}
+                                />
+                              )
+                            }))
+                          ]
+                        }
+                      : {})}
+                    tail={
+                      summary.问题.length ? (
+                        <div className="err">
+                          <b>这个员工的设置有问题，修好之前不能说话：</b>
+                          {summary.问题.join('；')}
+                        </div>
+                      ) : summary.核对.状态 !== '一致' ? (
+                        <GuardCard
+                          state={summary.核对}
+                          {...(detail.过目状态 ? { shown: detail.过目状态 } : {})}
+                          files={detail.要过目的文件}
+                          onRetry={() => void api.detail(summary.id).then((d) => setDetail((old) => keepEarlier(old, d)), () => undefined)}
+                          onAccept={async () => {
+                            try {
+                              setEmps(await api.acceptGuard(summary.id, detail.过目凭据 ?? ''))
+                              setError(undefined)
+                              // 过目后大脑要重新握手：先拿掉旧状态，等新状态回来前不给换
+                              setRuntimes((m) => {
+                                const next = { ...m }
+                                delete next[summary.id]
+                                return next
+                              })
+                              const fresh = await api.runtime(summary.id).catch(() => undefined)
+                              if (fresh) setRuntimes((m) => ({ ...m, [summary.id]: fresh }))
+                            } catch (e) {
+                              await refreshList(summary.id)
+                              throw e
+                            }
+                          }}
+                        />
+                      ) : loginBlock ? (
+                        <div className="err">
+                          <b>{loginBlock}</b>
+                        </div>
+                      ) : undefined
+                    }
+                  />
+                </Boundary>
+                <Composer
+                  key={summary.id}
+                  name={summary.名字}
+                  {...((blocked ?? loginBlock) ? { blocked: (blocked ?? loginBlock)! } : {})}
+                  draft={drafts[summary.id] ?? ''}
+                  onDraft={(t) => setDrafts((d) => ({ ...d, [summary.id]: t }))}
+                  clearIf={(sent) => setDrafts((d) => (d[summary.id] === sent ? { ...d, [summary.id]: '' } : d))}
+                  sending={!!sending[summary.id]}
+                  working={work !== '空闲'}
+                  onStop={() => void api.stop(summary.id)}
+                  files={attach[summary.id] ?? []}
+                  onAddFiles={(fs) => addFiles(summary.id, fs)}
+                  onRemoveFile={(k) => removeFile(summary.id, k)}
+                  onSend={async (text) => {
+                    const id = summary.id
+                    setSending((s) => ({ ...s, [id]: true }))
+                    try {
+                      const pending = attach[id] ?? []
+                      // 它正式问了一道题、卡还挂着：打的字就是回答这张卡，不当新的一句发
+                      const ask = choiceCard
+                      if (ask) {
+                        if (pending.length) throw new Error('它在问你问题：回答时不能带附件，先去掉附件')
+                        await api.answer(id, ask.卡, { 回答: { [ask.问题![0]!.id]: text.trim() } })
+                        const r = await api.runtime(id)
+                        setRuntimes((m) => ({ ...m, [id]: r }))
+                        return
+                      }
+                      // 它还在干活：先拦下（不去读附件，免得读完时它刚好停了、没点发送的附件就自己发出去）
+                      if ((runtimes[id]?.状态 ?? emps.find((x) => x.id === id)?.状态 ?? '空闲') !== '空闲') throw new Error('它还在干活，先停下或等它做完')
+                      const sendFiles: SendFile[] = []
+                      for (const p of pending) sendFiles.push(p.路径 ? { 路径: p.路径 } : { 名字: p.名字, 数据: await readBase64(p.file) })
+                      await pendingBrainSettings.current.get(id)
+                      const sentEntry = await api.send(id, text, sendFiles)
+                      onSent(id, sentEntry)
+                      if (sentEntry.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
+                      // 发出去了：这几个附件从框里拿掉（发出去之后新加的不动）
+                      setAttach((m) => ({ ...m, [id]: (m[id] ?? []).filter((x) => !pending.some((p) => p.key === x.key)) }))
+                      pending.forEach(dropPreview)
+                    } catch (e) {
+                      // 发不出去多半是设置变了：刷新状态（不改你现在选的是谁），马上给出过目入口；草稿留着
+                      await refreshList()
+                      throw e
+                    } finally {
+                      setSending((s) => ({ ...s, [id]: false }))
+                    }
+                  }}
+                  errText={errText}
+                  tools={
+                    summary.主脑 && (
+                      <BrainLine
+                        name={BRAIN_NAMES[rt?.现在 ?? summary.当前大脑 ?? summary.主脑]}
+                        {...(rt?.大脑 ? { badge: rt.大脑 } : {})}
+                        {...(detail.工作目录 ? { workDir: detail.工作目录 } : {})}
+                        can={BRAIN_IDS}
+                        {...(rt?.接上了 ? { ready: rt.接上了 } : {})}
+                        now={rt?.现在 ?? summary.当前大脑}
+                        idle={work === '空闲'}
+                        blocked={!rt || !!blocked}
+                        {...(rt?.选的 ? { picked: rt.选的 } : {})}
+                        {...(rt?.能选
+                          ? { models: rt.能选.模型.map((id) => ({ id, 名字: id })), efforts: rt.能选.思考 }
+                          : rt?.大脑?.可选模型
+                            ? { models: rt.大脑.可选模型 }
+                            : {})}
+                        open={overlay === 'brain'}
+                        onOpen={(v) => {
+                          // 换完大脑时你已经切去别的员工：不关那位员工的面板
+                          if (!v && selNow.current !== summary.id) return
+                          setOverlay((o) => (v ? 'brain' : o === 'brain' ? undefined : o))
+                        }}
+                        onPick={async (s) => {
+                          const id = summary.id
+                          const saved = api.setBrainSetting(id, (rt?.现在 ?? summary.主脑)!, s)
+                          pendingBrainSettings.current.set(id, saved)
+                          try {
+                            await saved
+                          } finally {
+                            if (pendingBrainSettings.current.get(id) === saved) pendingBrainSettings.current.delete(id)
+                          }
+                          const r = await api.runtime(id)
+                          setRuntimes((m) => ({ ...m, [summary.id]: r }))
+                        }}
+                        onSwitch={async (to) => {
+                          await api.switchBrain(summary.id, to)
+                          const [r, d] = await Promise.all([api.runtime(summary.id), api.detail(summary.id)])
+                          setRuntimes((m) => ({ ...m, [summary.id]: r }))
+                          if (selNow.current === summary.id) setDetail((old) => keepEarlier(old, d)) // 换的时候你切去别的员工了：不把它的对话盖上来
+                        }}
+                      />
+                    )
+                  }
+                />
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="top" />
+            {error && <div className="banner bad">{error}</div>}
+          </>
+        )}
+      </div>
+      {panel && summary && detail && detail.概要.id === summary.id && (
+        <Boundary label="资料">
+          <Profile
+            detail={detail}
+            face={summary}
+            onClose={() => setPanel(false)}
+            onOpenFolder={() => void api.openFolder(summary.id)}
+            onAskChange={() => {
+              prefill(summary.id, '我想改一下你的设定：')
+              if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
+            }}
+            onHandoff={(f) => openHandoff(summary.id, f)}
+            onToggleRoutine={async (task, on) => {
+              const list = await api.setRoutine(summary.id, task, on)
+              setDetail((d) => (d && d.概要.id === summary.id ? { ...d, 例行任务: list } : d))
+            }}
+            onCreateRoutine={() => {
+              prefill(summary.id, '我想要一个例行任务：每天 ')
+              if (window.innerWidth <= 1000) setPanel(false)
+            }}
+            {...(!summary.总管
+              ? {
+                  onDelete: () => {
+                    setRemoving({ busy: false })
+                    setOverlay('delete')
+                  }
+                }
+              : {})}
+            busy={work !== '空闲' || !!sending[summary.id]}
+            {...(summary.核对.状态 === '一致' && summary.问题.length === 0
+              ? {
+                  onRename: async (name: string) => {
+                    try {
+                      await api.rename(summary.id, name)
+                    } finally {
+                      // 不管成没成都重读：要你看一眼的，马上出入口
+                      await refreshList(summary.id)
+                      const fresh = await api.detail(summary.id)
+                      setDetail((old) => keepEarlier(old, fresh))
+                    }
+                  }
+                }
+              : {})}
+          />
+        </Boundary>
+      )}
+      {fileCard && summary && detail && detail.概要.id === summary.id && fileCard.who === summary.id && (
+        <Boundary label="文件卡" key={fileCard.view.path ?? fileCard.view.name}>
+          <FileCard
+            view={fileCard.view}
+            {...(fileCard.fresh ? { fresh: fileCard.fresh } : {})}
+            {...(fileCard.gone ? { gone: fileCard.gone } : {})}
+            canBack={fileCard.stack.length > 0}
+            onBack={() => {
+              const prev = fileCard.stack.at(-1)
+              if (prev) void openLinkOrCard(prev, fileCard.who, undefined, true)
+            }}
+            onClose={closeCard}
+            onLink={(href) => void openLinkOrCard(href, fileCard.who, fileCard.view.path)}
+          />
+        </Boundary>
+      )}
+      </div>
+      {overlay === 'finder' && (
+        <Finder
+          emps={emps}
+          onClose={() => setOverlay(undefined)}
+          onPick={(id) => {
+            selectEmp(id)
+            setOverlay(undefined)
+          }}
+        />
+      )}
+      {overlay === 'settings' && (
+        <SettingsSheet
+          {...(notify ? { value: notify } : {})}
+          onClose={() => setOverlay(undefined)}
+          onChange={async (v) => {
+            // 先照你点的显示，连点几下都以最后一下为准（不拿回执盖掉后来点的）
+            wantNotify.current = v
+            setNotify(v)
+            try {
+              await api.setSettings(v)
+            } catch (e) {
+              // 没存下：之后你没再点，才照实显示存着的那份
+              const saved = await api.settings().catch(() => v)
+              if (wantNotify.current === v) setNotify(saved)
+              throw e
+            }
+          }}
+        />
+      )}
+      {overlay === 'delete' && summary && (
+        <Sheet label="删除员工" onClose={() => !removing.busy && setOverlay(undefined)}>
+          <h3>删除「{summary.名字}」？</h3>
+          <div className="note">它的文件夹会挪进废纸篓，后悔了可以从废纸篓拖回来。它的对话和记忆都在文件夹里，会一起走；不是彻底删掉。</div>
+          {removing.err && <div className="bad-text">{removing.err}</div>}
+          <div className="sheet-foot">
+            <button type="button" className="btn" disabled={removing.busy} onClick={() => setOverlay(undefined)}>
+              算了
+            </button>
+            <button type="button" className="btn danger-btn" disabled={removing.busy} onClick={() => void doRemove(summary.id)}>
+              {removing.busy ? '正在删除…' : '删除'}
+            </button>
+          </div>
+        </Sheet>
+      )}
+      {overlay === 'peek' && draft && (
+        <Sheet label="看一眼" onClose={() => setOverlay(undefined)} wide>
+          <DraftView
+            key={draft.id + draft.凭据}
+            d={draft}
+            changed={!latest || latest.凭据 !== draft.凭据}
+            onReload={() => setViewing(latest)}
+            onHire={() => hireDraft(draft)}
+          />
+        </Sheet>
+      )}
+      {overlay && typeof overlay === 'object' && '原始' in overlay && (
+        <Sheet label="原始记录" onClose={() => setOverlay(undefined)} wide>
+          <h3>原始记录</h3>
+          <RawSteps steps={overlay.原始} />
+          <div className="note">命令、路径这些只在这里看得到。平时用不着。</div>
+          <div className="sheet-foot">
+            <button type="button" className="btn" onClick={() => setOverlay(undefined)}>
+              关上
+            </button>
+          </div>
+        </Sheet>
+      )}
+      {overlay && typeof overlay === 'object' && '交接' in overlay && (
+        <HandoffSheet file={overlay.交接} {...(overlay.text !== undefined ? { text: overlay.text } : {})} {...(overlay.error ? { error: overlay.error } : {})} onClose={() => setOverlay(undefined)} />
+      )}
+    </div>
+    </LinkHandler.Provider>
+  )
+}

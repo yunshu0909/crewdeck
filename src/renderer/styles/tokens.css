@@ -1,0 +1,86 @@
+/* 设计规范（第三版）第 4～6、9 节的样式变量。改这里之前先改 specs/设计规范/设计规范.md。外观跟系统的浅色、深色。 */
+:root {
+  --win: #f5f3ee;
+  --bg: #ffffff;
+  --bubble: #f3f1ec;
+  --hover: #ebe8e1;
+  --border: #e7e3da;
+  --focus: #c9c3b6;
+  --text: #1a2233;
+  --text2: #59606e;
+  --text3: #666d7a;
+  --accent: #0f766e;
+  --accent-press: #0d635d;
+  --on-accent: #ffffff;
+  --accent-soft: #e2efed;
+  --me: #0f766e;
+  --on-me: #ffffff;
+  --bad: #b91c1c;
+  --bad-soft: #fdeaea;
+
+  --card: 0 0 0 1px var(--border), 0 2px 10px rgba(26, 34, 51, 0.06);
+  --float: 0 0 0 1px var(--border), 0 8px 24px rgba(26, 34, 51, 0.09);
+  --float-focus: 0 0 0 1px var(--focus), 0 8px 24px rgba(26, 34, 51, 0.09);
+  --shadow: 0 10px 30px rgba(26, 34, 51, 0.16);
+
+  /* 头像 */
+  --chief: #1a2233;
+  --chief-eye: #ffd76a;
+  --eye: #ffffff;
+  --off: #b9bec7;
+  --e1: #2456d6;
+  --e2: #d1491f;
+  --e3: #6d3fd1;
+  --e4: #2f7d32;
+  --e5: #b0286e;
+  --e6: #a16207;
+  --e7: #0f7fb0;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --mono: "SF Mono", Menlo, monospace;
+
+  --fast: 120ms;
+  --mid: 180ms;
+  --slow: 240ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --side-w: 268px;
+  --panel-w: 320px;
+  --bar-h: 52px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --win: #17181a;
+    --bg: #202124;
+    --bubble: #2b2c31;
+    --hover: #2f3035;
+    --border: #35363b;
+    --focus: #55575e;
+    --text: #e9e8e4;
+    --text2: #a8a9ad;
+    --text3: #8f9197;
+    --accent: #2dd4bf;
+    --accent-press: #5eead4;
+    --on-accent: #06231f;
+    --accent-soft: #12302c;
+    --me: #115e59;
+    --on-me: #effcfa;
+    --bad: #f87171;
+    --bad-soft: #3b1616;
+    --card: 0 0 0 1px var(--border);
+    --float: 0 0 0 1px var(--border), 0 8px 24px rgba(0, 0, 0, 0.35);
+    --float-focus: 0 0 0 1px var(--focus), 0 8px 24px rgba(0, 0, 0, 0.35);
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    --chief: #5b6b91;
+    --off: #5a5d64;
+    --e1: #4f7df0;
+    --e2: #e2633a;
+    --e3: #8b68ee;
+    --e4: #43974a;
+    --e5: #d04e8b;
+    --e6: #b97a16;
+    --e7: #2b9bd0;
+    color-scheme: dark;
+  }
+}

@@ -1,0 +1,1428 @@
+import { readBrainSettings, type BrainSetting } from './employees/brain-settings'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { BrainId, LogEntry } from '../shared/types'
+import { Broker, type Card } from './approvals/broker'
+import { buildInstructions } from './brains/instructions'
+import { loadSession, saveSession } from './brains/sessions'
+import type { AskAnswer, Brain, BrainEvent, BrainInfo } from './brains/types'
+import { appendEntry, markInterruptedIfNeeded, readLog, readTail } from './conversation/log'
+import { MASK, redact, redactDeep } from './conversation/redact'
+import crypto from 'node:crypto'
+import os from 'node:os'
+import { userOnlyFiles } from './employees/guard'
+import { listEmployees, type EmployeeRecord } from './employees/store'
+import { addMemory, addWorkNote, listMemory } from './memory/store'
+import { resolveWorkDir, rootDirs, type Place } from './paths'
+import { assertUsable } from './service'
+import { readInside } from './employees/writer'
+import { allowedBrains, clearPendingHandoff, currentBrain, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
+import { sessionOlderThanFolder } from './brains/sessions'
+import { clearSession } from './brains/sessions'
+import { isMoved, noticeEmployee } from './employees/moved'
+import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './handoff/build'
+import { startSegment } from './conversation/log'
+import { BRAIN_NAMES } from '../shared/types'
+import { turnOutcome, type TurnOutcome } from '../shared/outcome'
+import { choiceState } from '../shared/choice'
+import { checkAttachments, removeStored, storeAttachments } from './attachments'
+import { forgetCurrentBrain } from './brains/current'
+import { forgetGuard } from './employees/guard'
+import { forgetNotice } from './employees/moved'
+import { forgetLook } from './employees/look'
+import { forgetRoutines } from './routines/scheduler'
+import { employeeDirOf } from './paths'
+import type { AttachFile } from './brains/attach'
+
+// 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
+// 壳从不替你答；大脑断了就标「被打断」，不自动重跑。
+
+/** 推给页面的实时消息（流式的字、正在跑的命令、状态变化、新记下的一条）。 */
+export type LiveEvent =
+  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
+  | { t: 'step-output'; itemId: string; text: string }
+  | { t: 'entry'; entry: LogEntry }
+  | { t: 'status'; 状态: RelayStatus }
+  | { t: 'info'; info: BrainInfo }
+  | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
+
+export type RelayStatus = '空闲' | '在干活' | '等你确认'
+export type RelayEmit = (employee: string, e: LiveEvent) => void
+export type MakeBrain = (employee: string, brain: BrainId) => Brain
+
+/** 点了「停下」多久大脑还不停，就关掉它。 */
+export const STOP_TIMEOUT_MS = 10000
+
+interface Runtime {
+  dir: string
+  brain?: Brain
+  info?: BrainInfo
+  sessionId?: string
+  /** 起这个大脑时的设置；设置变了就关掉、下一句按新设置重起。 */
+  configKey?: string
+  /** 正在起大脑（握手、查登录）：预启动和发话共用这一次，不重复起。 */
+  opening?: Promise<Brain>
+  turnOpen: boolean
+  turnId?: string
+  /** 这一轮结束得比点选项的确认早：结果先不推，等提交有结果再推、再通知。 */
+  outcomeDeferred?: boolean
+  stopping: boolean
+  stopTimer?: NodeJS.Timeout
+  /** 屏幕上流出来、还没说完的话；正在跑、还没结束的命令。停下或断了时照实记下。 */
+  partial: Map<string, string>
+  running: Map<string, { 种类: string; 标题: string }>
+  /** 你答过的保密值：之后它在任何记录里出现（比如大脑照念一遍）都打掉。 */
+  secrets: Set<string>
+  /** 回答已经送给大脑、但记录没写进去的卡：窗口照实显示你的回答，下次启动补记。 */
+  unlogged: Map<string, string>
+  /** 这一轮里有记录没写进去。 */
+  logFailed?: boolean
+  /** 起这个运行记录时员工文件夹的身份：同名换人后不接前任的会话和半截内容。 */
+  身份: string
+  /** 这一轮你说的话记下之前，对话里有多少条（新开会话的交接只看这之前的）。 */
+  beforeTurn?: number
+  /** 正在换大脑：停下不管用、旧大脑的消息不收。 */
+  switching?: boolean
+  /** 这次会话带了换大脑时写的交接，第一句发出去后清掉待交接。 */
+  handoffSent?: boolean
+  /** 正在删除这位员工：不接新活。 */
+  removing?: boolean
+}
+
+const MEMORY_LINE = /^\s*记住[:：]\s*(.+?)\s*$/
+const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
+
+const inside = (parent: string, child: string) => {
+  const rel = path.relative(parent, child)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+export class Relay {
+  private rt = new Map<string, Runtime>()
+  private broker = new Broker()
+  /** 正在提交的选项（员工:提问序号）：确认回来之前不接第二次，切走再切回也拦得住。 */
+  private picking = new Set<string>()
+
+  private stopTimeoutMs: number
+  private trash?: (dir: string) => Promise<void>
+
+  constructor(
+    private place: Place,
+    private make: MakeBrain,
+    private emit: RelayEmit,
+    opts: { stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void> } = {}
+  ) {
+    this.stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS
+    this.trash = opts.trash
+  }
+
+  status(id: string): RelayStatus {
+    if (this.broker.pending(id).length) return '等你确认'
+    return this.rt.get(id)?.turnOpen ? '在干活' : '空闲'
+  }
+
+  /** 这会儿没空下来的员工（在干活、在等你确认）：退出前问一句用。 */
+  busy(): string[] {
+    return [...this.rt.keys()].filter((id) => this.status(id) !== '空闲')
+  }
+
+  /** 回答已送出、记录没写进去的卡和你的回答。 */
+  unloggedAnswers(id: string): Record<string, string> {
+    return Object.fromEntries(this.rt.get(id)?.unlogged ?? [])
+  }
+
+  private unloggedFile(dir: string): string {
+    return this.partialFile(dir).replace(`${path.sep}半截${path.sep}`, `${path.sep}未记下的回答${path.sep}`)
+  }
+
+  /** 还在等你的卡（页面据此决定哪张卡显示按钮）。 */
+  pendingCards(id: string): string[] {
+    return this.broker.pending(id).map((c) => c.卡)
+  }
+
+  info(id: string): BrainInfo | undefined {
+    const r = this.rt.get(id)
+    if (!r?.info) return undefined
+    if (r.info.登录 === '没登录') return undefined // 没登录的不留着：下次选中、回到窗口时重新看一眼（你可能刚在终端登录好）
+    try {
+      const rec = assertUsable(this.place, id)
+      if (this.effective(rec).脑 !== r.info.脑 || r.configKey !== this.configKey(rec)) return undefined // 大脑或设置换了：旧的信息不算，重看一眼
+    } catch {
+      return undefined
+    }
+    return r.info
+  }
+
+  private runtime(id: string, dir: string): Runtime {
+    const 身份 = employeeIdentity(dir)
+    let r = this.rt.get(id)
+    if (r && r.身份 !== 身份) {
+      // 同一个名字的文件夹被换成了新员工：旧大脑、旧会话、旧半截、旧卡都不留给新人
+      const timer = this.partialTimers.get(r)
+      if (timer) clearTimeout(timer)
+      this.partialTimers.delete(r)
+      if (r.stopTimer) clearTimeout(r.stopTimer)
+      r.brain?.close()
+      this.forgetPid(id)
+      this.broker.expire((c) => c.员工 === id)
+      for (const f of [this.partialFile(dir), `${this.partialFile(dir)}.补记中`, this.unloggedFile(dir)]) {
+        try {
+          fs.rmSync(f, { force: true })
+        } catch {
+          // 删不掉也不会把它当成新人的
+        }
+      }
+      this.rt.delete(id)
+      r = undefined
+    }
+    if (!r) {
+      r = { dir, 身份, turnOpen: false, stopping: false, partial: new Map(), running: new Map(), secrets: new Set(), unlogged: new Map() }
+      this.rt.set(id, r)
+      this.pushStatus(id)
+    }
+    return r
+  }
+
+  /** 记一条进对话并推给窗口；shown 是给你看的那份（卡上的目录用大脑报的原样真路径），不给就照记下的推（卡上目录换回真路径）。 */
+  /** 调度自己的记事（例行任务没跑成、被打断）：不看这位员工现在能不能说话，直接记一笔并推给窗口。 */
+  mark(id: string, text: string): void {
+    const dir = employeeDirOf(this.place, id)
+    this.runtime(id, dir)
+    this.log(id, '标记', text)
+  }
+
+  /** 在员工的对话里记一笔（比如你打开了哪一版验收页）。 */
+  note(id: string, text: string): void {
+    const rec = assertUsable(this.place, id)
+    this.runtime(id, rec.dir)
+    this.log(id, '标记', text)
+  }
+
+  private log(id: string, kind: LogEntry['类'], content: unknown, shown?: unknown, extra: Parameters<typeof appendEntry>[4] = {}): LogEntry {
+    const r = this.rt.get(id)
+    if (!r) throw new Error('员工不在')
+    let entry: LogEntry
+    try {
+      const safeExtra = r.secrets.size
+        ? {
+            ...extra,
+            ...(extra.附件 ? { 附件: scrub(extra.附件, r.secrets) as typeof extra.附件 } : {}),
+            ...(extra.选择 ? { 选择: scrub(extra.选择, r.secrets) as typeof extra.选择 } : {})
+          }
+        : extra
+      entry = appendEntry(r.dir, kind, r.secrets.size ? scrub(content, r.secrets) : content, undefined, safeExtra)
+    } catch (err) {
+      // 半截内容（员工的话、没跑完的命令）没记进去：收尾时备份留着，下次补；别的记录写失败不影响备份
+      if (kind === '员工' || (kind === '过程' && (content as { 结果?: string })?.结果 === '没跑完')) r.logFailed = true
+      throw err
+    }
+    this.emit(id, { t: 'entry', entry: shown === undefined ? localEntry(entry, r.dir, this.place.root) : { ...entry, 内容: redactDeep(r.secrets.size ? scrub(shown, r.secrets) : shown) } })
+    return entry
+  }
+
+  private pushStatus(id: string): void {
+    this.emit(id, { t: 'status', 状态: this.status(id) })
+  }
+
+  /** 这台机器第一次碰这个员工（选中、发话、换大脑）：文件夹里已经有过往的，是搬来的（新开会话时交接要点写「搬家」）。 */
+  private notice(rec: EmployeeRecord): void {
+    noticeEmployee(this.place.state, rec.dir, hasHistory(rec.dir), loadSession(this.place.state, rec.dir) !== undefined)
+  }
+
+  /** 现在实际用的大脑：换过大脑的用换的。权限一律全开（什么事要问你由员工自己的说明和插件定）。 */
+  effective(rec: EmployeeRecord): { 脑: BrainId; 搬来的: boolean; 能换: BrainId[] } {
+    const cfg = rec.config!
+    return { 脑: currentBrain(this.place.state, rec.dir, cfg), 搬来的: isMoved(this.place.state, rec.dir), 能换: allowedBrains(cfg) }
+  }
+
+  private configKey(rec: EmployeeRecord): string {
+    // 你的 Codex 设置（全局的和这个工作目录往上每一级项目里的）改了，下一句按新设置重起
+    const stamps: number[] = []
+    const eff = rec.config ? this.effective(rec) : undefined
+    if (eff?.脑 === 'codex') {
+      const files = [path.join(process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'), 'config.toml')]
+      const raw = rec.config ? resolveWorkDir(rec.config.工作目录, this.place.root) : undefined
+      for (const work of raw ? [raw, realOr(raw)] : [])
+        for (let d = work; d && d !== path.dirname(d); d = path.dirname(d)) files.push(path.join(d, '.codex', 'config.toml'))
+      for (const f of files) {
+        try {
+          stamps.push(fs.statSync(f).mtimeMs)
+        } catch {
+          stamps.push(0)
+        }
+      }
+    }
+    return JSON.stringify([rec.config, rec.whoami, userOnlyFiles(rec.dir), stamps, eff?.脑])
+  }
+
+  /** 能不能自动建这个工作目录：最近一级已有的上层（去掉链接后）在数据根里，而且不在员工数据、Crewdeck 状态里。 */
+  private canCreate(work: string): boolean {
+    let p = work
+    while (!fs.existsSync(p) && p !== path.dirname(p)) p = path.dirname(p)
+    const target = path.join(realOr(p), path.relative(p, work))
+    const inside = (a: string, b: string) => {
+      const rel = path.relative(b, a)
+      return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+    }
+    const root = realOr(this.place.root)
+    return inside(target, root) && target !== root && !inside(target, realOr(rootDirs(this.place.root).employees)) && !inside(target, realOr(this.place.state))
+  }
+
+  /** 工作目录要存在、是个文件夹，而且不能和员工数据、Crewdeck 状态互相包含（否则大脑能不经确认改自己的档案）。 */
+  private workDir(rec: EmployeeRecord): string {
+    const work = resolveWorkDir(rec.config!.工作目录, this.place.root)
+    if (!work) throw new Error('工作目录写法不对')
+    let st: fs.Stats
+    try {
+      st = fs.statSync(work)
+    } catch {
+      // 写成 {根}/… 的（比如搬来的演练员工）：在 Crewdeck 数据根下建一个空的；别的写法说清让你改
+      if (rec.config!.工作目录.startsWith('{根}/') && this.canCreate(work)) {
+        fs.mkdirSync(work, { recursive: true })
+        st = fs.statSync(work)
+      } else throw new Error(`工作目录不存在：${work}（改员工.json 的「工作目录」，或者先建好这个文件夹）`)
+    }
+    if (!st.isDirectory()) throw new Error(`工作目录不是一个文件夹：${work}`)
+    const real = fs.realpathSync(work)
+    const rp = (p: string) => {
+      try {
+        return fs.realpathSync(p)
+      } catch {
+        return p // 不存在就按原样比
+      }
+    }
+    // 不能在员工文件夹、Crewdeck 状态里面；也不能把员工数据根、状态包进去（数据根下的演练项目是可以的）
+    for (const p of [rootDirs(this.place.root).employees, this.place.state]) if (inside(rp(p), real)) throw new Error('工作目录不能放在员工文件夹或 Crewdeck 的状态里')
+    for (const p of [this.place.root, this.place.state]) if (inside(real, rp(p))) throw new Error('工作目录不能把 Crewdeck 的数据包进去')
+    return work
+  }
+
+  /** 选中员工时就起大脑看一眼程序、版本、登录方式（不开会话、不花额度）。 */
+  async prepare(id: string): Promise<BrainInfo | undefined> {
+    let rec: EmployeeRecord
+    try {
+      rec = assertUsable(this.place, id)
+      this.notice(rec)
+    } catch {
+      return undefined
+    }
+    const r = this.runtime(id, rec.dir)
+    if (r.removing) return undefined
+    if (r.turnOpen) return r.info // 这一轮还在干：不换大脑，设置的改动等这一轮结束再生效
+    // 正在起的那一次可能是换主脑之前的大脑：等它起完再看对不对得上，对不上重起
+    if (r.opening) await r.opening.catch(() => undefined)
+    if (r.removing) return undefined
+    if (r.brain && this.info(id)) return r.info
+    try {
+      await this.openBrain(id, r, rec)
+    } catch {
+      return undefined
+    }
+    return r.info
+  }
+
+  /** 起大脑、握手、查登录。正在起的就等那一次；查到没登录就关掉，下次再查（你登录了重试就行）。 */
+  private openBrain(id: string, r: Runtime, rec: EmployeeRecord): Promise<Brain> {
+    if (r.opening) return r.opening
+    if (r.removing) return Promise.reject(new Error('这位员工正在被删除'))
+    const p = (async () => {
+      if (r.brain) {
+        // 主脑换了（员工.json 改了）：旧的那家先关掉
+        const old = r.brain
+        r.brain = undefined
+        old.close()
+      }
+      const brain = this.make(id, this.effective(rec).脑)
+      brain.onEvent((e) => this.onEvent(id, brain, e))
+      r.brain = brain
+      r.sessionId = undefined
+      r.configKey = this.configKey(rec)
+      try {
+        r.info = await withTimeout(brain.open(), 30000, '大脑 30 秒没响应')
+      } catch (err) {
+        r.brain = undefined
+        this.track(id, brain) // 握手没成就放掉的进程也记着：删除时等它退出
+        brain.close()
+        throw err
+      }
+      this.recordPid(id, brain)
+      this.emit(id, { t: 'info', info: r.info })
+      if (r.info.登录 === '没登录') {
+        r.brain = undefined
+        brain.close()
+      }
+      return brain
+    })()
+    r.opening = p
+    void p.then(
+      () => (r.opening = undefined),
+      () => (r.opening = undefined)
+    )
+    return p
+  }
+
+  /** 这位员工正在被删除。 */
+  isRemoving(id: string): boolean {
+    return !!this.rt.get(id)?.removing
+  }
+
+  /** meta 只有主进程自己的例行任务调度会传（页面发来的不带）：那一条记录标上「例行任务」；mark 是点选项时记「答的哪条提问」。 */
+  async send(id: string, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }): Promise<LogEntry> {
+    if (typeof text !== 'string') throw new Error('消息不对')
+    const clean = text.replace(/\s+$/u, '')
+    const checked = checkAttachments(files)
+    if (!clean.trim() && !checked.length) throw new Error('消息是空的')
+    if (clean.length > 20000) throw new Error('消息太长，最多 20000 个字')
+    // 能事先查的都在记下你的话之前查：不行就说明原因，什么都不记
+    const rec = assertUsable(this.place, id)
+    const r = this.runtime(id, rec.dir)
+    if (r.removing) throw new Error('这位员工正在被删除，不能再发话')
+    if (r.turnOpen) throw new Error('它还在干活，先停下或等它做完')
+    const work = this.workDir(rec)
+    const pick = readBrainSettings(rec.dir)[this.effective(rec).脑] ?? {}
+    this.notice(rec)
+    r.turnOpen = true // 同一步占住，免得连发两句都溜进去
+    r.stopping = false
+    let entry: LogEntry
+    let toBrain: AttachFile[] = []
+    try {
+      this.recoverPartial(r) // 上一轮停下时没记进对话的半截内容，先补进去
+      r.logFailed = false
+      if (r.opening) await r.opening.catch(() => undefined)
+      if (r.brain && r.configKey !== this.configKey(rec)) {
+        const old = r.brain
+        r.brain = undefined
+        old.close()
+      }
+      if (!r.brain) await this.openBrain(id, r, rec)
+      if (r.info?.登录 === '没登录' || !r.brain) throw new Error(`${r.info?.程序 ?? '大脑'} 没登录：在终端里跑一次它的登录命令，登录好了再发`)
+      r.beforeTurn = r.sessionId ? undefined : readLog(rec.dir).entries.length
+      // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
+      // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
+      const stored = storeAttachments(rec.dir, checkAttachments(files))
+      toBrain = stored.给
+      try {
+        entry = this.log(id, '你', clean, undefined, { 附件: stored.记, ...(meta ? { 例行任务: meta } : {}), ...(mark?.答题 !== undefined ? { 答题: mark.答题 } : {}) })
+      } catch (err) {
+        removeStored(stored.新存) // 话没记进去：这次存的截图不留
+        throw err
+      }
+    } catch (err) {
+      // 什么都还没发给大脑：放开状态，你修好了直接重发
+      r.turnOpen = false
+      this.pushStatus(id)
+      throw err
+    }
+    try {
+      this.log(id, '标记', '开始')
+      this.pushStatus(id)
+      const brain = r.brain!
+      if (!r.sessionId) await this.startSession(id, r, rec, work, pick, mark?.要求会话)
+      if (mark?.要求会话 && r.sessionId !== mark.要求会话) throw new Error('原来的会话接不上了，这句话没发出去')
+      if (!r.stopping && brain.setTurnSettings) await brain.setTurnSettings(pick, () => r.stopping)
+      if (r.stopping) {
+        // 还没发出去你就点了停下：这一轮不发
+        this.log(id, '标记', '你停下了（还没发给大脑）')
+        this.endTurn(id, r)
+        return { ...entry, 未发出: true }
+      }
+      // 首次开会话要再等一次：这期间原文件被挪走了也要提示（不把打不开的路径交给大脑）
+      if (files !== undefined) checkAttachments(files)
+      const { turnId } = await brain.send(String(entry.内容), toBrain.length ? toBrain : undefined)
+      r.turnId = turnId
+
+      if (r.stopping) await brain.interrupt() // 发出去的同时你点了停下：拿到轮号马上叫停
+    } catch (err) {
+      try {
+        this.log(id, '标记', `大脑没接上：${(err as Error).message}`)
+      } catch {
+        // 连记录都写不进去：至少把状态放开
+      }
+      this.endTurn(id, r, true, true)
+      throw err
+    }
+    return entry
+  }
+
+  private async startSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, requireSession?: string): Promise<void> {
+    const cfg = rec.config!
+    const instructions = buildInstructions({
+      名字: cfg.名字,
+      头衔: cfg.头衔,
+      我是谁: rec.whoami,
+      文件夹: rec.dir,
+      工作目录: work,
+      方法: userOnlyFiles(rec.dir).filter((f) => f.startsWith('方法/')),
+      记忆: listMemory(rec.dir, 20).map((m) => m.一句话)
+    })
+    const eff = this.effective(rec)
+    const last = loadSession(this.place.state, rec.dir)
+    const 身份 = employeeIdentity(rec.dir)
+    const canResume = last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) && (!last.身份 ? !sessionOlderThanFolder(this.place.state, rec.dir) : last.身份 === 身份)
+    // 点选项答回原会话：只许接上原来那一段；接不上就报错，不新开、不覆盖存着的会话号
+    if (requireSession && (!canResume || last?.会话 !== requireSession)) throw new Error('原来的会话接不上了，这句话没发出去')
+    // 新开会话而对话里已经有过往来（换大脑、接不上旧会话、搬家）：带上交接要点
+    // 只看你刚说的这句之前的记录（这句和「开始」不算最后一轮）
+    const upTo = r.beforeTurn
+    const before = readLog(rec.dir).entries.slice(0, upTo)
+    const history = before.some((e) => e.类 === '你' || e.类 === '员工')
+    // 换大脑时写好的那份（记在状态里，重启后也在）优先
+    const pendingFile = pendingHandoff(this.place.state, rec.dir, eff.脑)
+    const readBack = pendingFile ? readInside(rec.dir, path.join('交接', pendingFile)) : undefined
+    // 文件之后可能被改过：发之前再打一次码，你答过的保密值也去掉
+    const switched = readBack === undefined ? undefined : redact(r.secrets.size ? scrubText(readBack, r.secrets) : readBack)
+    const handoff =
+      switched ?? (history ? buildHandoff({ dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: eff.搬来的 ? '搬家' : '新开会话', ...(upTo !== undefined ? { upTo } : {}) }) : undefined)
+    const s = await r.brain!.start({
+      cwd: work,
+      // 送给大脑的说明也打码：你在我是谁里贴过的钥匙不跟着发出去
+      instructions: redact(instructions),
+      ...(handoff ? { [switched !== undefined ? 'handoffPending' : 'handoffIfNew']: forBrain(handoff, rec.dir, this.place.root) } : {}),
+      ...(canResume ? { resume: last!.会话 } : {}),
+      ...(requireSession ? { requireResume: requireSession } : {}),
+      // 你在大脑面板里给这个员工、这个大脑选的模型和思考等级（没选就照它自己的设置）
+      ...pick
+    })
+    r.sessionId = s.sessionId
+    this.recordPid(id, r.brain!) // 有的大脑（Claude Code）开会话时才起进程：补记，强关后下次启动清得掉
+    saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: s.sessionId, 工作目录: work, 身份 })
+    if (!s.resumed && handoff && !switched) {
+      // 交接要点写成看得见的文件（换大脑那次换的时候已经写过了）
+      const file = writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: eff.搬来的 ? '搬家' : '新开会话' })
+      this.log(id, '标记', `${canResume ? '接不上上次的会话，' : ''}新开了一段 · 交接要点：交接/${file}`)
+    } else if (canResume && !s.resumed) this.log(id, '标记', '接不上上次的会话，新开了一段')
+    r.handoffSent = switched !== undefined // 第一句真发出去了才清掉待交接（停在半路的，重开后照样交）
+  }
+
+  private onEvent(id: string, brain: Brain, e: BrainEvent): void {
+    try {
+      this.handleEvent(id, brain, e)
+    } catch (err) {
+      // 记录写不进去之类：不能变成主进程没接住的错；这一轮要收的照样收
+      console.error(`[crewdeck] ${id} 处理大脑消息出错：${(err as Error).message}`)
+      const r = this.rt.get(id)
+      if (r && (e.t === 'turn-end' || e.t === 'exit') && r.turnOpen) this.endTurn(id, r, false, true)
+    }
+  }
+
+  private handleEvent(id: string, brain: Brain, e: BrainEvent): void {
+    const r = this.rt.get(id)
+    if (!r || r.brain !== brain) return // 旧大脑的消息不算
+    // 文件夹已经换成别人了：旧大脑这一轮剩下的字、步骤、收尾都不许写进新档案
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    if (r.switching) {
+      if (e.t === 'exit') {
+        // 换的时候旧大脑自己退出了：放掉它；换不成的话，下一句重新起它、接回旧会话
+        r.brain = undefined
+        r.info = undefined
+        r.sessionId = undefined
+        return
+      }
+      // 正在换大脑：旧大脑这时冒出来的确认一律回绝，别的不收
+      if (e.t === 'ask') {
+        try {
+          brain.answer(e.key, { 允许: false })
+        } catch {
+          // 它已经不等了
+        }
+        this.log(id, '标记', `正在换大脑时旧大脑又要确认一件事（${e.ask.命令 ?? e.ask.种类}），已经过时，没有执行`)
+      }
+      return
+    }
+    if (r.handoffSent && (((e.t === 'delta' || e.t === 'say') && e.text.trim()) || e.t === 'step-start')) {
+      // 新大脑真回了话（交接到了它手里）：清掉待交接；发出去后服务报错的，下一句照样带
+      r.handoffSent = false
+      clearPendingHandoff(this.place.state, r.dir)
+    }
+    switch (e.t) {
+      case 'info': {
+        // 大脑报来实际在用的模型这些（开会话、起进程之后才知道）
+        if (r.info && r.info.脑 === e.info.脑) {
+          const merged: BrainInfo = { ...r.info, ...e.info }
+          r.info = merged
+          this.emit(id, { t: 'info', info: merged })
+        }
+        return
+      }
+      case 'delta': {
+        const first = !r.partial.has(e.itemId)
+        r.partial.set(e.itemId, (r.partial.get(e.itemId) ?? '') + e.text)
+        if (first) this.rewritePartial(r) // 第一次出字立刻落盘，之后 0.12 秒内跟上
+        else this.savePartial(r)
+        this.emit(id, e)
+        return
+      }
+      case 'step-start':
+        r.running.set(e.itemId, { 种类: e.种类, 标题: e.标题 })
+        this.rewritePartial(r)
+        this.emit(id, e)
+        return
+      case 'step-output':
+        this.emit(id, e)
+        return
+      case 'say': {
+        if (!e.text.trim()) {
+          r.partial.delete(e.itemId)
+          this.rewritePartial(r)
+          return
+        }
+        // 先放进半截备份并立刻落盘，再记进对话，成功了再从半截里拿掉（写不进去就留在备份里，下次补）
+        r.partial.set(e.itemId, e.text)
+        this.rewritePartial(r)
+        this.log(id, '员工', e.text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
+        r.partial.delete(e.itemId)
+        this.rewritePartial(r)
+        for (const line of e.text.split('\n')) {
+          const m = MEMORY_LINE.exec(line)
+          if (m) {
+            addMemory(r.dir, scrubText(m[1]!, r.secrets))
+            this.log(id, '记住', m[1]!)
+          }
+          const p = PROGRESS_LINE.exec(line)
+          if (p) {
+            addWorkNote(r.dir, scrubText(p[1]!, r.secrets))
+            this.log(id, '过程', { 种类: '进度', 标题: p[1]! })
+          }
+        }
+        return
+      }
+      case 'step-end':
+        r.running.delete(e.itemId)
+        this.rewritePartial(r)
+        this.log(id, '过程', { 种类: e.种类, 标题: e.标题, 结果: e.结果, 步骤号: e.itemId, ...(e.输出 ? { 输出: e.输出 } : {}), ...(e.文件 ? { 文件: e.文件 } : {}) })
+        return
+      case 'ask': {
+        if (!r.turnOpen || (e.turnId && r.turnId && e.turnId !== r.turnId)) {
+          // 这一轮已经结束了才送来的确认：过时了，不出卡、不执行（按拒绝回给它，免得它一直等）
+          try {
+            brain.answer(e.key, { 允许: false })
+          } catch {
+            // 它已经不等了
+          }
+          this.log(id, '标记', `大脑在这一轮结束后又要确认一件事（${e.ask.命令 ?? e.ask.种类}），已经过时，没有执行`)
+          return
+        }
+        const turn = e.turnId ?? r.turnId
+        const card = this.broker.open({ 员工: id, 会话: r.sessionId ?? '', ...(turn ? { 轮: turn } : {}), 大脑请求: e.key, ask: e.ask })
+        try {
+          // 卡上的目录记成能搬走的写法（{根}、{员工文件夹}、~），员工文件夹里不写死本机路径
+          this.log(
+            id,
+            '确认',
+            { 卡: card.卡, 状态: '等你', ...e.ask, ...(e.ask.目录 ? { 目录: portableOf(r.dir, this.place.root)(e.ask.目录) } : {}) },
+            { 卡: card.卡, 状态: '等你', ...e.ask }
+          )
+        } catch (err) {
+          // 卡记不下来、你看不到它：作废，按拒绝回给大脑（不执行）
+          this.broker.expire((c) => c.卡 === card.卡)
+          try {
+            brain.answer(e.key, { 允许: false })
+          } catch {
+            // 它已经不等了
+          }
+          throw err
+        }
+        this.pushStatus(id)
+        return
+      }
+      case 'ask-gone':
+        this.expire(id, (c) => c.大脑请求 === e.key, e.原因)
+        return
+      case 'turn-start':
+        r.turnId = e.turnId
+        return
+      case 'turn-end':
+        if (!r.turnOpen) return
+        if (e.状态 !== '完成') this.flushPartial(id, r)
+        if (e.状态 === '被打断' && r.stopping) this.log(id, '标记', '你停下了')
+        else if (e.状态 === '被打断') this.log(id, '标记', '被打断')
+        else if (e.状态 === '失败') this.log(id, '标记', `这一轮没做成：${e.错误 ?? '大脑报错'}`)
+        this.endTurn(id, r)
+        return
+      case 'error':
+        this.log(id, '标记', `大脑报错：${e.message}`)
+        return
+      case 'session-lost': {
+        // 接上的会话其实没了：丢掉旧会话号和这个大脑，下一句新开一段（对话里有往来，自然带交接要点）
+        clearSession(this.place.state, r.dir)
+        r.sessionId = undefined
+        const b = r.brain
+        r.brain = undefined
+        r.info = undefined
+        this.forgetPid(id)
+        b?.close()
+        return
+      }
+      case 'exit':
+        r.brain = undefined
+        r.sessionId = undefined
+        this.forgetPid(id)
+        if (r.turnOpen) {
+          this.expire(id, () => true, '大脑退出了')
+          this.flushPartial(id, r)
+          this.log(id, '标记', `${r.info?.脑 === 'codex' ? 'Codex' : '大脑'}退出了`)
+          this.log(id, '标记', '被打断')
+          this.endTurn(id, r, false)
+        }
+        return
+    }
+  }
+
+  private partialFile(dir: string): string {
+    let real = dir
+    try {
+      real = fs.realpathSync(dir)
+    } catch {
+      // 用原路径
+    }
+    return path.join(this.place.state, '半截', `${crypto.createHash('sha256').update(real).digest('hex').slice(0, 32)}.json`)
+  }
+
+  private partialTimers = new Map<Runtime, NodeJS.Timeout>()
+
+  /** 半截话和没跑完的命令先存在状态目录（打码后）：Crewdeck 被强行关掉，下次启动照实补进对话。 */
+  private savePartial(r: Runtime): void {
+    if (this.partialTimers.has(r)) return
+    this.partialTimers.set(
+      r,
+      setTimeout(() => {
+        this.partialTimers.delete(r)
+        if (!r.turnOpen || r.身份 !== employeeIdentity(r.dir)) return
+        try {
+          const f = this.partialFile(r.dir)
+          fs.mkdirSync(path.dirname(f), { recursive: true })
+          fs.writeFileSync(f, JSON.stringify({ ...redactPartial(r), 身份: r.身份 }))
+        } catch {
+          // 存不下只影响强退后的补记
+        }
+      }, 120)
+    )
+  }
+
+  /** 状态目录里留着的半截内容补进对话（补进去了才删）。 */
+  private recoverPartial(r: Runtime): void {
+    // 文件夹已经换成别人了：不补记、也不删（这份可能是新人正在写的）
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    const f = this.partialFile(r.dir)
+    let left: { 话?: unknown[]; 命令?: Array<{ 种类?: string; 标题?: string }>; 身份?: unknown }
+    try {
+      left = JSON.parse(fs.readFileSync(f, 'utf8')) as typeof left
+    } catch {
+      return // 没有
+    }
+    if (typeof left.身份 === 'string' && left.身份 !== r.身份) {
+      fs.rmSync(f, { force: true })
+      return
+    }
+    if (left.身份 === undefined) {
+      try {
+        if (fs.statSync(f).mtimeMs < fs.statSync(r.dir).birthtimeMs) {
+          fs.rmSync(f, { force: true })
+          return
+        }
+      } catch {
+        return
+      }
+    }
+    // 先把备份挪开：挪不开（状态目录写不进去）就先不补，免得每次都重复补一遍
+    const taking = `${f}.补记中`
+    try {
+      fs.renameSync(f, taking)
+    } catch {
+      return
+    }
+    try {
+      for (const t of left.话 ?? []) if (typeof t === 'string' && t.trim()) appendEntry(r.dir, '员工', `${t}（没说完）`)
+      for (const c of left.命令 ?? []) appendEntry(r.dir, '过程', { 种类: c.种类 ?? '其他', 标题: c.标题 ?? '', 结果: '没跑完' })
+    } catch (err) {
+      try {
+        fs.renameSync(taking, f) // 补不进去：放回去下次再补
+      } catch {
+        // 放不回去也不重复补
+      }
+      throw err
+    }
+    fs.rmSync(taking, { force: true })
+  }
+
+  /** 立刻重写半截文件（说完一段、命令结束时：已经落盘的不再留在半截里，免得强退后重复补）。 */
+  private rewritePartial(r: Runtime): void {
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    try {
+      const f = this.partialFile(r.dir)
+      if (!r.partial.size && !r.running.size) fs.rmSync(f, { force: true })
+      else {
+        fs.mkdirSync(path.dirname(f), { recursive: true })
+        fs.writeFileSync(f, JSON.stringify({ ...redactPartial(r), 身份: r.身份 }))
+      }
+    } catch {
+      // 不要紧
+    }
+  }
+
+  private clearPartialFile(r: Runtime): void {
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    const t = this.partialTimers.get(r)
+    if (t) clearTimeout(t)
+    this.partialTimers.delete(r)
+    fs.rmSync(this.partialFile(r.dir), { force: true })
+  }
+
+  /** 停下或断了：把屏幕上已经出现过的半截话、没跑完的命令照实记下。 */
+  private flushPartial(id: string, r: Runtime): void {
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    for (const text of r.partial.values()) if (text.trim()) this.log(id, '员工', `${text}（没说完）`)
+    for (const s of r.running.values()) this.log(id, '过程', { 种类: s.种类, 标题: s.标题, 结果: '没跑完' })
+    r.partial.clear()
+    r.running.clear()
+  }
+
+  private endTurn(id: string, r: Runtime, mark = true, tolerant = false, keepPartialFile = false): void {
+    // 这个运行实例的文件夹已经换成别人了：旧内容一个字都别往新档案里收
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    // 先放开状态：记录写不进去也不能一直「在干活」
+    if (r.stopTimer) clearTimeout(r.stopTimer)
+    r.stopTimer = undefined
+    r.turnOpen = false
+    r.turnId = undefined
+    r.stopping = false
+    r.partial.clear()
+    r.running.clear()
+    if (!keepPartialFile && !r.logFailed) {
+      try {
+        this.clearPartialFile(r)
+      } catch {
+        // 状态目录暂时写不进去：下次启动最多多补一段「没说完」
+      }
+    }
+    try {
+      this.expire(id, () => true, '这一轮结束了')
+      if (mark) this.log(id, '标记', '结束')
+    } catch (err) {
+      // 记录写不进去：状态已经放开，记一笔诊断，不往外抛
+      if (!tolerant) console.error(`[crewdeck] ${id} 这一轮收尾时写不进记录：${(err as Error).message}`)
+    }
+    this.pushStatus(id)
+    // 点选项还在提交：等它确认后再算这一轮的结果，别先弹「问了你」又改
+    if ([...this.picking].some((k) => k.startsWith(`${id}:`))) r.outcomeDeferred = true
+    else {
+      r.outcomeDeferred = false
+      this.pushOutcome(id, r)
+    }
+  }
+
+  /** 一轮收尾：照记下的对话认这一轮的结果（做完了、问了你、出错停住、被你停下），推给窗口。 */
+  private pushOutcome(id: string, r: Runtime, notify = true): void {
+    let outcome: TurnOutcome | undefined
+    try {
+      outcome = turnOutcome(readTail(r.dir))
+    } catch {
+      outcome = undefined // 读不出：不报结果，窗口照旧
+    }
+    if (outcome) this.emit(id, { t: 'turn', 结果: outcome, ...(notify ? {} : { 不通知: true }) })
+  }
+
+  private expire(id: string, match: (c: Card) => boolean, 原因: string): void {
+    for (const c of this.broker.expire((c) => c.员工 === id && match(c))) {
+      this.log(id, '确认', { 卡: c.卡, 状态: '作废', 原因 })
+    }
+    this.pushStatus(id)
+  }
+
+  /** 你点了卡。只认发出它的员工、只认一次、只认这张卡允许的回答；作废的、答过的都不算。 */
+  answer(id: string, 卡: unknown, a: unknown): void {
+    if (typeof 卡 !== 'string') throw new Error('这张卡已经作废了')
+    const ans = parseAnswer(a)
+    const peek = this.broker.peek(卡, id)
+    if (peek.ask.种类 === '选择题') {
+      const ids = new Set((peek.ask.问题 ?? []).map((q) => q.id))
+      if (!('回答' in ans) || !Object.keys(ans.回答).length || Object.keys(ans.回答).some((k) => !ids.has(k))) throw new Error('这道题要选一个回答')
+    } else if (!('允许' in ans)) throw new Error('这张卡只能允许或拒绝')
+    else if (ans.允许 && peek.ask.可允许 === false) throw new Error('这张卡只能拒绝')
+    const card = this.broker.take(卡, id)
+    const brain = this.rt.get(id)?.brain
+    if (!brain) {
+      this.log(id, '确认', { 卡, 状态: '作废', 原因: '大脑已经不在了' })
+      throw new Error('这张卡已经作废了')
+    }
+    // 看不清的卡点了允许也按拒绝回
+    const sent: AskAnswer = '允许' in ans && card.ask.种类 === '看不清' ? { 允许: false } : ans
+    try {
+      brain.answer(card.大脑请求, sent)
+    } catch {
+      this.log(id, '确认', { 卡, 状态: '作废', 原因: '大脑那边已经不等了' })
+      throw new Error('这张卡已经作废了')
+    }
+    const 状态 = '回答' in sent ? '你回答了' : sent.允许 ? '你允许了' : '你拒绝了'
+    const secret = new Set((card.ask.问题 ?? []).filter((q) => q.保密).map((q) => q.id))
+    if ('回答' in sent) for (const [k, v] of Object.entries(sent.回答)) if (secret.has(k) && v.length >= 4) this.rt.get(id)!.secrets.add(v)
+    const shown = '回答' in sent ? Object.fromEntries(Object.entries(sent.回答).map(([k, v]) => [k, secret.has(k) ? '（保密，没记下）' : v])) : undefined
+    try {
+      this.log(id, '确认', { 卡, 状态, ...(shown ? { 回答: shown } : {}) })
+    } catch (err) {
+      // 你的回答已经送给大脑了，只是记录没写进去：不报「作废」；窗口照实显示，存一份到状态目录，下次启动补记
+      console.error(`[crewdeck] ${id} 回答已送出，但记录写不进去：${(err as Error).message}`)
+      const r = this.rt.get(id)!
+      r.unlogged.set(卡, 状态)
+      try {
+        const f = this.unloggedFile(r.dir)
+        let all: Array<{ 卡: string; 状态: string; 回答?: Record<string, string> }> = []
+        try {
+          all = JSON.parse(fs.readFileSync(f, 'utf8')) as typeof all
+        } catch {
+          all = []
+        }
+        // 选了什么也存下：和正常写入一样先打码、去掉你答过的保密值
+        const safe = shown ? (redactDeep(scrub(shown, r.secrets)) as Record<string, string>) : undefined
+        all.push({ 卡, 状态, ...(safe ? { 回答: safe } : {}) })
+        fs.mkdirSync(path.dirname(f), { recursive: true })
+        fs.writeFileSync(f, JSON.stringify(all))
+      } catch {
+        // 状态目录也写不进去：至少这次打开期间窗口显示对
+      }
+    }
+    this.pushStatus(id)
+  }
+
+  /**
+   * 点回话里的选择题：核对这条提问、没答过、现在还是 Codex、选项合法，再发回原来的会话。
+   * 同一段会话、只有这一条没答的：只发选项；否则带题面，免得答错题或答到新开的一段。
+   */
+  async pickChoice(id: string, 序号: number, answers: unknown): Promise<LogEntry> {
+    const rec = assertUsable(this.place, id)
+    const r = this.runtime(id, rec.dir)
+    if (this.effective(rec).脑 !== 'codex') throw new Error('这道题是 Codex 问的，现在的大脑不是 Codex，答不回原来的会话了')
+    const entries = readLog(rec.dir).entries
+    const q = entries.find((e) => e.序号 === 序号)
+    if (!q || q.类 !== '员工' || !Array.isArray(q.选择) || !q.选择.length) throw new Error('这条提问已经找不到了')
+    const state = choiceState(entries)
+    if (state.answered.has(序号)) throw new Error('这道题已经答过了')
+    if (state.stale.has(序号)) throw new Error('这条提问已经过去了')
+    const 问题 = q.选择
+    if (!Array.isArray(answers) || answers.length !== 问题.length) throw new Error('每一道题都要选一个')
+    const picks = answers.map((a, i) => {
+      const s = typeof a === 'string' ? a : ''
+      if (!问题[i]!.选项.includes(s)) throw new Error('选项不对')
+      return s
+    })
+    if (picks.some((p) => p.includes(MASK))) throw new Error('这个选项里有打码的内容，没法替你发；直接打字说明你要哪个')
+    const lock = `${id}:${序号}`
+    if (this.picking.has(lock)) throw new Error('这道题正在发，等它确认')
+    this.picking.add(lock)
+    let ok = false
+    try {
+      const same = !!r.sessionId && r.sessionId === q.会话
+      const only = state.unanswered.length === 1 && state.unanswered[0] === 序号
+      const text = 问题.length === 1 && same && only ? picks[0]! : 问题.map((x, i) => `${x.标题}：${picks[i]}`).join('\n')
+      // 问完之后它还在这一轮里干（异步提问）：把答案插进同一轮；不是这一轮的题就等它做完
+      if (r.turnOpen) {
+        if (!r.brain?.steer || !r.turnId || q.轮 !== r.turnId) throw new Error('它正在做别的事，等这一轮做完再选')
+        try {
+          await r.brain.steer(text)
+        } catch (err) {
+          // 不自动重发：它可能已经收到这句了，再发一遍会做两次
+          if (!r.turnOpen) {
+            try {
+              this.log(id, '标记', `答题没确认 #${序号}`)
+            } catch {
+              // 记录写不进去也先照实告诉老板
+            }
+            throw new Error('它这一轮已经结束，答案可能已经送到：先看它有没有接着做；没反应就打字告诉它，别急着再点')
+          }
+          throw new Error(`答案没插进去：${(err as Error).message}。等它这一轮做完再点。`)
+        }
+        const entry = this.log(id, '你', text, undefined, { 答题: 序号 })
+        this.log(id, '标记', `答了题 #${序号}`)
+        ok = true
+        return entry
+      }
+      const sent = await this.send(id, text, undefined, undefined, { 答题: 序号, ...(q.会话 ? { 要求会话: q.会话 } : {}) })
+      if (sent.未发出) throw new Error('没发出去：你点了停下')
+      this.log(id, '标记', `答了题 #${序号}`)
+      ok = true
+      return sent
+    } finally {
+      this.picking.delete(lock)
+      const notify = !ok || !!r.outcomeDeferred
+      r.outcomeDeferred = false
+      this.pushOutcome(id, r, notify)
+    }
+  }
+
+  /**
+   * 换大脑：只在空闲、没有挂着的卡时能换；只认菜单里可选的大脑。
+   * 关掉旧大脑，从落盘记录写交接要点（看得见的文件），对话开新一段，记一笔；新大脑的第一个会话带上交接要点。
+   */
+  async switchBrain(id: string, to: unknown): Promise<void> {
+    const rec = assertUsable(this.place, id)
+    this.notice(rec)
+    const eff = this.effective(rec)
+    if (typeof to !== 'string' || !(eff.能换 as string[]).includes(to)) throw new Error(`只能选择主脑、「能换成」里的大脑或 DeepSeek Harness：${eff.能换.map((b) => BRAIN_NAMES[b]).join('、')}`)
+    const target = to as BrainId
+    const r = this.runtime(id, rec.dir)
+    if (r.removing) throw new Error('这位员工正在被删除，不能换大脑')
+    if (r.turnOpen || this.broker.pending(id).length) throw new Error('它还在干活或者在等你确认，等这一轮结束再换')
+    if (target === eff.脑) return
+    const 身份 = employeeIdentity(rec.dir)
+    r.turnOpen = true // 换的全程占住：中间不能发话、不能再换
+    r.switching = true // 停下对换大脑不管用；旧大脑这时冒出来的卡直接回绝
+    this.pushStatus(id)
+    let fresh: Brain | undefined
+    try {
+      if (r.opening) await r.opening.catch(() => undefined)
+      // 先把新大脑起起来、查好登录（不开会话、不花额度）；起不来就什么都不变
+      fresh = this.make(id, target)
+      const next = fresh
+      let exited = false
+      let committed = false
+      // 一起来就挂上：换成之前它退出了就不算；换成之后照常转给带话
+      next.onEvent((e) => {
+        if (committed) this.onEvent(id, next, e)
+        else if (e.t === 'exit') exited = true
+      })
+      const info = await withTimeout(next.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
+      if (info.登录 === '没登录') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
+      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
+      try {
+        this.recoverPartial(r) // 上一轮留着的半截先补进对话，交接要点才是全的
+      } catch {
+        // 补不进去也照换
+      }
+      // 握手期间你可能改过设置：写状态前按已过目的设置再核对一次
+      const now = assertUsable(this.place, id)
+      if (!allowedBrains(now.config!).includes(target)) throw new Error(`${BRAIN_NAMES[target]} 已经不在这位员工可选的大脑里了，没换`)
+      if (身份 !== employeeIdentity(now.dir)) {
+        throw new Error('这位员工的文件夹已经换了，请重新选择大脑')
+      }
+      // 顺序：先写交接文件，再改状态（现在的大脑、清会话号），最后记一笔；前两步失败就整个不换
+      const handoff = buildHandoff({ dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
+      const file = writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
+      try {
+        // 先记新大脑（原子换名）；这一步失败就清掉刚写的交接，旧会话和旧选择都还在
+        setCurrentBrain(this.place.state, rec.dir, target, file, 身份)
+      } catch (err) {
+        fs.rmSync(path.join(rec.dir, '交接', file), { force: true })
+        throw err
+      }
+      try {
+        clearSession(this.place.state, rec.dir)
+      } catch {
+        // 旧会话号留着也不会接：新大脑和它记的脑对不上。不能因为清不掉就报「没换」
+      }
+      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
+      const old = r.brain
+      r.brain = next
+      committed = true
+      r.info = info
+      r.sessionId = undefined
+      r.configKey = this.configKey(rec)
+      this.recordPid(id, next)
+      fresh = undefined
+      old?.close()
+      try {
+        startSegment(rec.dir)
+        this.log(id, '标记', `换成了 ${BRAIN_NAMES[target]} · 交接要点：交接/${file}`)
+      } catch (err) {
+        console.error(`[crewdeck] ${id} 换大脑后记一笔没写进去：${(err as Error).message}`)
+      }
+      this.emit(id, { t: 'info', info })
+    } finally {
+      if (fresh) this.track(id, fresh) // 没换成就放掉的候选进程也记着：删除时等它退出
+      fresh?.close()
+      r.switching = false
+      r.turnOpen = false
+      this.pushStatus(id)
+    }
+  }
+
+  async stop(id: string): Promise<void> {
+    const r = this.rt.get(id)
+    // 已经在停了（连按两下）：不再起第二个到点关掉的计时，免得它留到下一轮误关
+    if (!r?.brain || !r.turnOpen || r.switching || r.stopping) return
+    r.stopping = true
+    const brain = r.brain
+    // 到点它还没停，就关掉它，记「被打断」
+    r.stopTimer = setTimeout(() => {
+      if (!r.turnOpen || r.brain !== brain || !r.stopping) return // 这一轮收尾时会清掉这个计时（endTurn），只有一个
+      r.brain = undefined
+      r.sessionId = undefined
+      brain.close()
+      const partial = { 话: [...r.partial.values()], 命令: [...r.running.values()] }
+      this.endTurn(id, r, false, true, true) // 先放开状态；状态目录里的半截内容先留着
+      try {
+        for (const t of partial.话) if (t.trim()) this.log(id, '员工', `${t}（没说完）`)
+        for (const c of partial.命令) this.log(id, '过程', { 种类: c.种类, 标题: c.标题, 结果: '没跑完' })
+        this.log(id, '标记', '停不下来，关掉了大脑')
+        this.log(id, '标记', '被打断')
+        this.pushOutcome(id, r) // 收尾的那两笔记下了才认得出结果
+        this.clearPartialFile(r) // 记进对话了才删
+      } catch (err) {
+        // 写不进去：半截内容留在状态目录，下次启动补进对话
+        console.error(`[crewdeck] ${id} 停下时写不进记录：${(err as Error).message}`)
+      }
+    }, this.stopTimeoutMs)
+    await brain.interrupt()
+  }
+
+  private pidFile(): string {
+    return path.join(this.place.state, '大脑进程.json')
+  }
+
+  private readPids(): Record<string, { pid: number; 启动: string; 脑?: string }> {
+    try {
+      return JSON.parse(fs.readFileSync(this.pidFile(), 'utf8')) as Record<string, { pid: number; 启动: string; 脑?: string }>
+    } catch {
+      return {}
+    }
+  }
+
+  /** 这个员工起过的大脑进程（带启动时间，防进程号被别的程序复用）：删除时要等它们都退出。 */
+  private spawned = new Map<string, Map<number, string>>()
+  private track(id: string, brain: Brain): void {
+    if (!brain.pid) return
+    const m = this.spawned.get(id) ?? new Map<number, string>()
+    m.set(brain.pid, startTime(brain.pid))
+    this.spawned.set(id, m)
+  }
+
+  private recordPid(id: string, brain: Brain): void {
+    this.track(id, brain)
+    if (!brain.pid) return
+    try {
+      const all = this.readPids()
+      all[id] = { pid: brain.pid, 启动: startTime(brain.pid), 脑: brain.id }
+      fs.mkdirSync(this.place.state, { recursive: true })
+      fs.writeFileSync(this.pidFile(), JSON.stringify(all))
+    } catch {
+      // 记不下只影响下次清理
+    }
+  }
+
+  private forgetPid(id: string): void {
+    try {
+      const all = this.readPids()
+      if (!(id in all)) return
+      delete all[id]
+      fs.writeFileSync(this.pidFile(), JSON.stringify(all))
+    } catch {
+      // 不要紧
+    }
+  }
+
+  /** 上次被强行关掉时留下的大脑进程：进程号对得上、启动时间也对得上（不是被别的程序复用了号）、确实是大脑，才关掉。 */
+  private killLeftovers(): void {
+    for (const rec of Object.values(this.readPids())) {
+      if (!rec || typeof rec.pid !== 'number' || rec.pid <= 1 || rec.pid === process.pid) continue
+      try {
+        const cmd = execFileSync('ps', ['-p', String(rec.pid), '-o', 'command='], { encoding: 'utf8' })
+        if (startTime(rec.pid) === rec.启动 && /app-server|fake-codex|--profile acp|fake-dsh|--permission-prompt-tool stdio|fake-claude/.test(cmd)) process.kill(rec.pid, 'SIGTERM')
+      } catch {
+        // 已经不在了
+      }
+    }
+    fs.rmSync(this.pidFile(), { force: true })
+  }
+
+  /** 启动时：清掉上次留下的大脑进程；没结束的一轮补「被打断」，还挂着的卡补「作废（重启过）」。 */
+  startup(): void {
+    this.killLeftovers()
+    for (const rec of listEmployees(this.place)) {
+      if (rec.problems.length) continue // 链接员工、格式错的不碰
+      try {
+        try {
+          this.recoverPartial(this.runtime(rec.id, rec.dir))
+        } catch {
+          // 还写不进去：留着下次补
+        }
+        // 上次回答已送出、记录没写进去的：先补记（标「补记」），免得下面被当成没答、记成作废
+        const answered = new Set<string>()
+        let left: Array<{ 卡?: unknown; 状态?: unknown; 回答?: unknown }> = []
+        try {
+          left = JSON.parse(fs.readFileSync(this.unloggedFile(rec.dir), 'utf8')) as Array<{ 卡?: unknown; 状态?: unknown }>
+        } catch {
+          left = []
+        }
+        if (left.length) {
+          const r = this.runtime(rec.id, rec.dir)
+          try {
+            for (const x of left)
+              if (typeof x.卡 === 'string' && typeof x.状态 === 'string')
+                appendEntry(rec.dir, '确认', { 卡: x.卡, 状态: x.状态, ...(x.回答 && typeof x.回答 === 'object' ? { 回答: x.回答 } : {}), 补记: true })
+            fs.rmSync(this.unloggedFile(rec.dir), { force: true })
+          } catch {
+            // 还写不进去：这次打开期间照实显示，文件留着下次再补
+            for (const x of left) if (typeof x.卡 === 'string' && typeof x.状态 === 'string') r.unlogged.set(x.卡, x.状态)
+          }
+          for (const x of left) if (typeof x.卡 === 'string') answered.add(x.卡)
+        }
+        markInterruptedIfNeeded(rec.dir)
+        const last = new Map<string, string>()
+        for (const e of readLog(rec.dir).entries) {
+          if (e.类 !== '确认') continue
+          const c = e.内容 as { 卡?: unknown; 状态?: unknown }
+          if (typeof c.卡 === 'string' && typeof c.状态 === 'string') last.set(c.卡, c.状态)
+        }
+        for (const [卡, 状态] of last) {
+          if (状态 === '等你' && !answered.has(卡)) appendEntry(rec.dir, '确认', { 卡, 状态: '作废', 原因: '重启过' })
+        }
+      } catch {
+        // 一个员工读不出不影响别人
+      }
+    }
+  }
+
+  /**
+   * 删除员工：它的文件夹挪进废纸篓（不是彻底删掉）。先锁住不接新活，忙或在等你确认就拦下；放掉大脑、等进程退出，再挪；
+   * 挪不动就恢复原样（解锁、什么都不清，下一句话重新起大脑、接回原来的会话）；挪成功才清 Crewdeck 自己记的关于它的状态。
+   * 各家大脑自己存的原始记录不动。
+   */
+  async remove(id: string): Promise<void> {
+    if (!this.trash) throw new Error('这里没有废纸篓可用')
+    const dir = employeeDirOf(this.place, id)
+    const r = this.runtime(id, dir)
+    if (r.removing) throw new Error('正在删除它')
+    const busy = () => this.status(id) !== '空闲'
+    if (busy()) throw new Error('它在干活，先让它停下')
+    r.removing = true
+    try {
+      // 起大脑的那一次要收尾干净
+      if (r.opening) await r.opening.catch(() => undefined)
+      if (busy()) throw new Error('它在干活，先让它停下')
+      const real = fs.realpathSync(dir) // 挪走以后就算不出了：状态文件按它的真实路径记
+      // Crewdeck 的状态目录放在它的文件夹里（自定义目录）：整个挪走会连别的员工的状态一起带走，不删
+      const native = (p: string) => {
+        try {
+          return fs.realpathSync.native(p) // 取系统认的真实大小写
+        } catch {
+          return p
+        }
+      }
+      const rel = path.relative(native(dir), native(this.place.state))
+      if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) throw new Error('Crewdeck 的状态目录放在它的文件夹里，删它会把别人的状态一起带走，先把状态目录挪出去')
+      const b = r.brain
+      // 以前放掉了引用、可能还没退的进程（停下超时、换脑）：记下的进程号也要等它退出
+      const old = this.readPids()[id]
+      const oldPid = old && old.启动 && startTime(old.pid) === old.启动 ? old.pid : undefined
+      r.brain = undefined
+      r.info = undefined
+      r.sessionId = undefined
+      r.configKey = undefined
+      if (b) this.track(id, b)
+      b?.close()
+      // 这个员工起过的大脑进程（换脑、停下超时放掉过引用的也算）：还活着、而且确实是当时那个进程的，叫它退出再等
+      const mine = new Map(this.spawned.get(id) ?? [])
+      if (oldPid) mine.set(oldPid, old!.启动)
+      const same = (p: number) => {
+        try {
+          process.kill(p, 0)
+        } catch {
+          return false
+        }
+        return startTime(p) === mine.get(p)
+      }
+      for (const p of mine.keys()) {
+        if (p !== b?.pid && same(p)) {
+          try {
+            process.kill(p, 'SIGTERM')
+          } catch {
+            // 已经没了
+          }
+        }
+      }
+      for (const p of mine.keys()) if (same(p) && !(await waitGone(p))) throw new Error('它的大脑进程关不掉，先不删（过一会儿再试）')
+      this.spawned.delete(id)
+      this.forgetPid(id) // 都确认退出了才把进程记录清掉
+      await this.trash(dir)
+      // 挪成功了：清 Crewdeck 自己记的
+      const rm = (f: string) => {
+        try {
+          fs.rmSync(f, { force: true })
+        } catch {
+          // 清不掉不挡着
+        }
+      }
+      // 每一项各清各的：一项清不掉不挡着别的（文件夹已经进了废纸篓，这次算删成了）
+      const each = (fn: () => void) => {
+        try {
+          fn()
+        } catch (err) {
+          console.error(`[crewdeck] 删除 ${id} 后清状态没清干净：${(err as Error).message}`)
+        }
+      }
+      each(() => clearSession(this.place.state, real))
+      each(() => forgetCurrentBrain(this.place.state, real))
+      each(() => forgetGuard(this.place, real))
+      each(() => forgetNotice(this.place.state, real))
+      rm(this.partialFile(real))
+      rm(`${this.partialFile(real)}.补记中`)
+      rm(this.unloggedFile(real))
+      each(() => forgetLook(this.place, id))
+      each(() => forgetRoutines(this.place, id))
+      const t = this.partialTimers.get(r)
+      if (t) clearTimeout(t)
+      this.partialTimers.delete(r)
+      this.broker.expire((c) => c.员工 === id)
+      this.rt.delete(id)
+    } catch (err) {
+      r.removing = false
+      this.pushStatus(id)
+      throw err
+    }
+  }
+
+  /** 这个员工编号的运行实例整个放掉（入职一个同名的新员工前：旧员工的大脑、卡片、半截不能接到新员工身上）。 */
+  forget(id: string): void {
+    const r = this.rt.get(id)
+    if (r) {
+      if (r.removing) throw new Error(`「${id}」这位员工正在被删除，等删完再入职`)
+      if (r.turnOpen) throw new Error(`「${id}」这个名字的员工还在干活，等它停下再入职`)
+      const b = r.brain
+      r.brain = undefined
+      if (r.stopTimer) clearTimeout(r.stopTimer)
+      const t = this.partialTimers.get(r)
+      if (t) clearTimeout(t)
+      this.partialTimers.delete(r)
+      b?.close()
+      this.rt.delete(id)
+    }
+    this.broker.expire((c) => c.员工 === id)
+  }
+
+  shutdown(): void {
+    for (const [id, r] of this.rt.entries()) {
+      const b = r.brain
+      r.brain = undefined
+      if (r.stopTimer) clearTimeout(r.stopTimer)
+      const t = this.partialTimers.get(r)
+      if (t) clearTimeout(t)
+      this.partialTimers.delete(r)
+      if (r.turnOpen) {
+        try {
+          this.flushPartial(id, r) // 正常关掉时，已经看到的半截话照实记下；「被打断」由下次启动补
+          this.clearPartialFile(r) // 记进对话了，状态目录里那份不再要（免得下次启动重复补）
+        } catch {
+          // 写不进去：状态目录里那份留着，下次启动补
+        }
+      }
+      b?.close()
+    }
+    this.rt.clear()
+    fs.rmSync(this.pidFile(), { force: true })
+  }
+}
+
+/** 等一个进程真退出（最多 5 秒，3 秒后强杀）；退出了返回 true。 */
+async function waitGone(pid: number | undefined): Promise<boolean> {
+  if (!pid) return true
+  const alive = () => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (let i = 0; i < 100 && alive(); i++) {
+    if (i === 60) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // 已经没了
+      }
+    }
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return !alive()
+}
+
+function parseAnswer(a: unknown): AskAnswer {
+  if (a && typeof a === 'object') {
+    const o = a as Record<string, unknown>
+    if (typeof o.允许 === 'boolean') return { 允许: o.允许 }
+    if (o.回答 && typeof o.回答 === 'object') {
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(o.回答 as Record<string, unknown>)) if (typeof v === 'string' && v.trim()) out[k] = v.slice(0, 2000)
+      return { 回答: out }
+    }
+  }
+  throw new Error('回答不对')
+}
+
+function startTime(pid: number): string {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim()
+  } catch {
+    return ''
+  }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(msg)), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
+function redactPartial(r: Runtime): { 话: string[]; 命令: Array<{ 种类: string; 标题: string }> } {
+  return {
+    话: [...r.partial.values()].map((t) => redact(scrubText(t, r.secrets))),
+    命令: [...r.running.values()].map((c) => ({ 种类: c.种类, 标题: redact(scrubText(c.标题, r.secrets)) }))
+  }
+}
+
+function scrubText(t: string, secrets: Set<string>): string {
+  let out = t
+  for (const s of secrets) out = out.split(s).join('［已打码］')
+  return out
+}
+
+/** 把你答过的保密值从要记的内容里打掉（字、结构里的每一层）。 */
+const INTERNAL_KEYS = new Set(['卡', '步骤号', 'id'])
+
+function scrub(v: unknown, secrets: Set<string>): unknown {
+  if (typeof v === 'string') return scrubText(v, secrets)
+  if (Array.isArray(v)) return v.map((x) => scrub(x, secrets))
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, INTERNAL_KEYS.has(k) ? x : scrub(x, secrets)])) // 卡编号、步骤号是内部的，不打
+  return v
+}
+
+function realOr(p: string): string {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+/** 员工文件夹里有没有过往：对话里有东西（读不出、有坏行的也算）、或者有交接要点。只有记忆的不算（多半是你预先放的）。 */
+function hasHistory(dir: string): boolean {
+  // 读不出的、有坏行的都算有过往（宁可先只读）；只有文件夹确实是空的才算没有
+  const some = (sub: string, ok: (f: string) => boolean) => {
+    try {
+      return fs.readdirSync(path.join(dir, sub)).some(ok)
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+    }
+  }
+  const nonEmpty = (f: string) => {
+    try {
+      return fs.statSync(path.join(dir, '对话', f)).size > 0
+    } catch {
+      return true
+    }
+  }
+  // 只看对话和交接要点：记忆常是你自己预先放进去的（比如把你的记忆复制给新员工），不算它在别处干过活
+  return some('对话', (f) => f.endsWith('.jsonl') && nonEmpty(f)) || some('交接', (f) => /^\d{4}-.*\.md$/.test(f))
+}
+

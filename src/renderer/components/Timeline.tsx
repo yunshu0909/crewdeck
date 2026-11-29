@@ -1,0 +1,664 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice } from '../../shared/types'
+import { Avatar } from './Avatar'
+import { ApprovalCard, type CardContent } from './ApprovalCard'
+import { LinkOwner, Markdown } from './Markdown'
+import { SentAttachments } from './Attachments'
+import { bareCommand, DeliveryCards, ErrorBlock, ResumeButton, StepsLine, Typing } from './Cards'
+export { bareCommand } from './Cards'
+import { turnOutcome, type TurnOutcome } from '../../shared/outcome'
+import { choiceState, withoutChoiceLines } from '../../shared/choice'
+
+// 对话一律当文字显示：React 只插文字，不插网页代码。员工的话按 Markdown 拆成元素排版（也不插网页代码）。
+
+const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+
+/** 跑了多久：「45 秒」「3 分钟」「1 小时 5 分」。 */
+export function since(ms: number): string {
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return `${s} 秒`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} 分钟`
+  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`
+}
+
+export function time(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  const today = new Date().toDateString() === d.toDateString()
+  return `${today ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** 居中那行时间（设计规范 12 节）：「今天 15:02」「昨天 9:00」「11-27 23:41」。 */
+export function stamp(iso: string, now = new Date()): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  const hm = `${d.getHours()}:${p(d.getMinutes())}`
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(now) - day(d)) / 86400000)
+  if (diff === 0) return `今天 ${hm}`
+  if (diff === 1) return `昨天 ${hm}`
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hm}`
+}
+
+/** 两条之间隔这么久，中间出一行居中的时间。 */
+const GAP_MS = 10 * 60 * 1000
+
+/** 一条记录在对话里排在哪：我说的（右边）、员工那边的（话、过程、卡）、居中小字、不显示。 */
+type Side = 'me' | 'side' | 'center' | 'none'
+function sideOf(e: LogEntry): Side {
+  switch (e.类) {
+    case '你':
+      return 'me'
+    case '员工':
+    case '过程':
+      return 'side'
+    case '确认':
+      return (e.内容 as { 状态?: string })?.状态 === '等你' ? 'side' : 'none'
+    case '标记':
+      // 「答了题 #序号」是内部记号：答案已经显示成你说的那句话，不再单独占一行
+      return e.内容 === '开始' || e.内容 === '结束' || (typeof e.内容 === 'string' && /^答了题 #\d+$/.test(e.内容)) ? 'none' : 'center'
+    default:
+      return 'center'
+  }
+}
+
+interface StepContent {
+  种类?: string
+  标题?: string
+  结果?: string
+  输出?: string
+  文件?: string[]
+}
+
+const STEP_VERB: Record<string, string> = { 命令: '跑命令', 改文件: '改文件', 进度: '进度', 其他: '做了' }
+const DONE_VERB: Record<string, string> = { 命令: '刚跑完命令', 改文件: '刚改完文件', 其他: '刚做完' }
+
+const CARD_END: Record<string, string> = { 你允许了: '你允许了这一次', 你拒绝了: '你拒绝了', 你回答了: '你回答了', 作废: '已作废' }
+
+function Row(props: {
+  e: LogEntry
+  name: string
+  cards: Map<string, { 状态: string; 原因?: string; 回答?: Record<string, string>; 时间: string }>
+  pending: Set<string>
+  answered: Record<string, string>
+  onAnswer: (card: string, a: CardAnswer) => Promise<void>
+  onHandoff?: (file: string) => void
+}) {
+  const { e, name } = props
+  switch (e.类) {
+    case '你':
+      return (
+        <div className="me" data-seq={e.序号}>
+          {e.例行任务 && (
+            <div className="rt-tag" data-routine-tag>
+              例行任务{e.例行任务.补跑 ? ' · 补跑' : ''}
+            </div>
+          )}
+          <SentAttachments e={e} />
+          {asText(e.内容) && <span>{asText(e.内容)}</span>}
+        </div>
+      )
+    case '员工':
+      return (
+        <div className="say md" data-seq={e.序号}>
+          {typeof e.内容 === 'string' ? <Markdown text={e.内容} /> : asText(e.内容)}
+        </div>
+      )
+    case '记住':
+      return <div className="mem marker" data-seq={e.序号}>记住了：{asText(e.内容)}</div>
+    case '确认': {
+      const c = e.内容 as CardContent & { 状态?: string }
+      if (c.状态 !== '等你') return null // 结果并到卡片那一行
+      const end = props.cards.get(c.卡)
+      if (end && end.状态 !== '等你') {
+        const label = CARD_END[end.状态] ?? end.状态
+        return (
+          <div className={`card-done ${end.状态 === '你拒绝了' ? 'bad-text' : end.状态 === '作废' ? 'muted' : ''}`} data-card-done={c.卡}>
+            {label}：{c.命令 ?? c.文件?.map((f) => f.路径).join('、') ?? c.问题?.[0]?.问题 ?? '看不清的请求'}
+            {c.目录 ? `（在 ${c.目录}）` : ''}
+            {end.原因 ? `（${end.原因}）` : ''}
+            {end.回答 ? `：${Object.values(end.回答).join('、')}` : ''} · {time(end.时间)}
+          </div>
+        )
+      }
+      if (props.answered[c.卡])
+        return (
+          <div className="card-done" data-card-done={c.卡}>
+            {CARD_END[props.answered[c.卡]!] ?? props.answered[c.卡]}：{c.命令 ?? c.文件?.map((f) => f.路径).join('、') ?? '这张卡'}（记录暂时没写进去，下次打开补记）
+          </div>
+        )
+      if (!props.pending.has(c.卡))
+        return (
+          <div className="card-done muted" data-card-done={c.卡}>
+            已作废：{c.命令 ?? '这张卡'}（大脑那边已经不等了）
+          </div>
+        )
+      return <ApprovalCard c={c} who={name} time={time(e.时间)} onAnswer={(a) => props.onAnswer(c.卡, a)} />
+    }
+    case '标记':
+      if (e.内容 === '开始' || e.内容 === '结束') return null
+      if (e.内容 === '被打断')
+        return (
+          <div className="marker cut" data-seq={e.序号}>
+            这一轮被打断了（{time(e.时间)}），没有自动接着做
+          </div>
+        )
+      {
+        // 「换成了 X · 交接要点：交接/0002-….md」「…新开了一段 · 交接要点：交接/….md」：点开看交接要点，不露路径
+        const m = typeof e.内容 === 'string' ? /^(.*?)\s*·\s*交接要点[:：]\s*交接\/(\d{4}-[^/\\]+\.md)$/.exec(e.内容) : null
+        if (m && props.onHandoff)
+          return (
+            <div className="marker" data-seq={e.序号}>
+              <button type="button" className="link" onClick={() => props.onHandoff!(m[2]!)}>
+                {m[1]} · 交接要点
+              </button>
+            </div>
+          )
+      }
+      return <div className="marker" data-seq={e.序号}>{asText(e.内容)}</div>
+    default:
+      return (
+        <div className="marker" data-seq={e.序号}>
+          （这一条记录这版不认识）{asText(e.内容)}
+        </div>
+      )
+  }
+}
+
+export interface LiveView {
+  text: string
+  /** 正在跑的步骤；第：这一轮里它是第几步。 */
+  steps: Array<{ itemId: string; 种类: string; 标题: string; 最后一行: string; 开始?: number; 第?: number }>
+  /** 这一轮已经开始了几步（侧栏「第 N 步」）。 */
+  n?: number
+  /** 这一轮员工最近写的「进度：」那句，和写它的时候已经开始了几步（之后又开始了新的一步，这句就旧了）。 */
+  进度?: string
+  进度在第?: number
+  /** 最近做完的一步：两步之间没在跑、也没写新「进度：」时，用它说清刚才干完什么。 */
+  last?: { 种类: string; 标题: string; 结束: number; 结果?: string; 第?: number }
+}
+
+/** 干活那一行拆成「在干什么」和「第几步、多久」：侧栏把后半截留成不省略的，命令太长只省略前半截。 */
+export interface DoingParts {
+  what: string
+  tail: string
+  /** 侧栏用的短状态词（跑完、没跑成…）；不写就是「正在干活」。 */
+  st?: string
+}
+
+const failedResult = (r: string) => /失败|没做成|出错/.test(r)
+const skippedResult = (r: string) => /^(没做|.*拒绝|.*作废)/.test(r)
+
+function doneLabel(种类: string, 结果?: string): string {
+  const r = 结果 ?? ''
+  if (种类 === '命令') return failedResult(r) ? '命令没做成' : skippedResult(r) ? '没跑命令' : /打断/.test(r) ? '命令没跑完' : '刚跑完命令'
+  if (种类 === '改文件') return failedResult(r) ? '改文件没做成' : skippedResult(r) ? '没改文件' : /打断/.test(r) ? '文件没改完' : '刚改完文件'
+  return failedResult(r) ? '没做成' : skippedResult(r) ? '没做' : /打断/.test(r) ? '没做完' : '刚做完'
+}
+
+function shortLabel(种类: string, 结果?: string): string {
+  const r = 结果 ?? ''
+  if (种类 === '命令') return failedResult(r) ? '没跑成' : skippedResult(r) ? '没跑' : '跑完'
+  if (种类 === '改文件') return failedResult(r) ? '没改成' : skippedResult(r) ? '没改' : '改完'
+  return failedResult(r) ? '没做成' : skippedResult(r) ? '没做' : '做完'
+}
+
+/**
+ * 侧栏「正在干活」后面那句：以正在跑的那一步为准——这一步开始之后员工写了「进度：」就用那句，
+ * 不然用这一步本身（「跑命令 npm test」）；后面跟「第 N 步」。没在跑时用刚做完的一步补空档
+ * （「刚跑完命令 npm test · 第 66 步（已经 8 秒）」）。还没开始做事写「在想」。
+ */
+export function doingParts(l: LiveView | undefined, now = Date.now(), side = false): DoingParts {
+  const n = l?.n ?? 0
+  const step = l?.steps.at(-1)
+  // 「进度：」写完以后没再开始新的一步，才算说的是眼下这件事
+  const fresh = l?.进度 && (l.进度在第 ?? 0) >= n ? l.进度 : undefined
+  if (fresh) return side ? { st: '正在干活', what: fresh, tail: n ? `第 ${n} 步` : '' } : { what: fresh, tail: n ? `第 ${n} 步` : '' }
+  if (step) {
+    const at = step.第 ?? n
+    const target = step.种类 === '命令' ? bareCommand(step.标题) : step.标题
+    if (side) return { st: '正在干活', what: target, tail: at ? `第 ${at} 步` : '' }
+    return { what: `${STEP_VERB[step.种类] ?? '做'} ${target}`, tail: at ? `第 ${at} 步` : '' }
+  }
+  const last = l?.last
+  if (last) {
+    const at = last.第 ?? n
+    const ago = now - last.结束
+    const target = last.种类 === '命令' ? bareCommand(last.标题) : last.标题
+    if (side) {
+      return { st: shortLabel(last.种类, last.结果), what: target, tail: `${at ? `第 ${at} 步` : ''}${ago >= 1000 ? ` · ${since(ago)}` : ''}` }
+    }
+    return { what: `${doneLabel(last.种类, last.结果)} ${target}`, tail: `${at ? `第 ${at} 步` : ''}${ago >= 1000 ? `（已经 ${since(ago)}）` : ''}` }
+  }
+  if (!n) return side ? { st: '正在干活', what: '在想', tail: '' } : { what: '在想', tail: '' }
+  return side ? { st: '正在干活', what: '', tail: `第 ${n} 步` } : { what: '', tail: `第 ${n} 步` }
+}
+
+export function doingLine(l: LiveView | undefined, now = Date.now()): string {
+  const p = doingParts(l, now)
+  return p.what ? `${p.what}${p.tail ? ` · ${p.tail}` : ''}` : p.tail
+}
+
+/** 对话里一轮：从「开始」到「结束 / 被打断」（截里没有「开始」的从截的开头算）；e 是 -1 表示还没结束。 */
+interface Turn {
+  s: number
+  e: number
+  steps: LogEntry[]
+  outcome?: TurnOutcome
+}
+
+const ERROR_MARK = /^(这一轮没做成[:：]|大脑没接上[:：]|大脑报错[:：]|停不下来，关掉了大脑$|被打断$|.*退出了$)/
+
+/** 把对话切成一轮一轮（只认标记，不看内容）。 */
+function turnsOf(entries: LogEntry[]): { turns: Turn[]; at: Map<number, Turn> } {
+  const turns: Turn[] = []
+  const at = new Map<number, Turn>()
+  let cur: Turn | undefined
+  entries.forEach((e, i) => {
+    const mark = e.类 === '标记' ? e.内容 : undefined
+    if (mark === '开始') {
+      cur = { s: i, e: -1, steps: [] }
+      turns.push(cur)
+      at.set(i, cur)
+      return
+    }
+    if ((mark === '结束' || mark === '被打断') && !cur) {
+      // 大脑自己中断：先「被打断」再「结束」，「结束」也算上一轮的
+      const last = turns.at(-1)
+      if (mark === '结束' && last && last.e === i - 1 && entries[i - 1]?.内容 === '被打断') {
+        last.e = i
+        at.set(i, last)
+        return
+      }
+      // 截里没有这一轮的「开始」（长的一轮被 200 条切开）：从截的开头算到这里
+      if (!last) {
+        const t: Turn = { s: -1, e: i, steps: entries.slice(0, i).filter((x) => x.类 === '过程'), outcome: turnOutcome(entries.slice(0, i + 1)) }
+        turns.push(t)
+        for (let j = 0; j <= i; j++) at.set(j, t)
+      }
+      return
+    }
+    if (!cur && e.类 === '过程') {
+      // 截里没有这一轮的「开始」
+      cur = { s: -1, e: -1, steps: [] }
+      turns.push(cur)
+    }
+    if (!cur) return
+    at.set(i, cur)
+    if (e.类 === '过程') cur.steps.push(e)
+    if (mark === '结束' || mark === '被打断') {
+      cur.e = i
+      cur.outcome = turnOutcome(entries.slice(Math.max(cur.s, 0), i + 1))
+      cur = undefined
+    }
+  })
+  for (const t of turns) if (t.e >= 0 && !t.outcome) t.outcome = turnOutcome(entries.slice(Math.max(t.s, 0), t.e + 1))
+  return { turns, at }
+}
+
+/** 大脑正式问、只有一道题、给了选项、不保密的：出成一句话 + 一排选项按钮（设计规范 7.2「它问我」）。 */
+export function isChoice(c: CardContent): boolean {
+  const qs = c.问题 ?? []
+  return c.种类 === '选择题' && qs.length === 1 && !qs[0]!.保密 && qs[0]!.选项.length > 0
+}
+
+function Choice(props: { c: CardContent; onAnswer: (a: CardAnswer) => Promise<void> }) {
+  const q = props.c.问题![0]!
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string>()
+  return (
+    <>
+      <div className="say">{q.问题 || q.标题}</div>
+      <div className="opts card-ask choice" role="group" aria-label="它问你" data-card={props.c.卡}>
+        {q.选项.map((o, i) => (
+          <button
+            type="button"
+            key={o}
+            className="btn"
+            disabled={busy}
+            title={q.说明?.[i] || undefined}
+            onClick={() => {
+              setBusy(true)
+              setErr(undefined)
+              props.onAnswer({ 回答: { [q.id]: o } }).catch((e) => {
+                setErr(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+                setBusy(false)
+              })
+            }}
+          >
+            {o}
+          </button>
+        ))}
+        {q.可自填 && <span className="note">也可以直接在下面打字回答</span>}
+        {err && <span className="bad-text">{err}</span>}
+      </div>
+    </>
+  )
+}
+
+/** 回话里带的选择题：原话下面一排按钮。单题点一下直接发；多题选全再发。 */
+function MessageChoices(props: {
+  choices: MessageChoice[]
+  /** 原话里没有题面（或不止一题）时，在按钮上方把题面写出来。 */
+  showTitle: boolean
+  disabled: boolean
+  /** 上一次点失败的原因（按钮因为「你」那一句先收起、又回来时，这条原因还在）。 */
+  error?: string
+  onPick: (answers: string[]) => Promise<void>
+}) {
+  const [picks, setPicks] = useState<Record<number, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string>()
+  const only = props.choices.length === 1
+  const all = props.choices.every((_, i) => (picks[i] ?? '').trim())
+  const go = async (answers: string[]) => {
+    if (busy || props.disabled) return
+    setBusy(true)
+    setErr(undefined)
+    try {
+      await props.onPick(answers)
+    } catch (e) {
+      setErr(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="msg-choice" data-choice={props.choices.map((q) => q.标题).join('|')} role="group" aria-label="它问你">
+      {props.choices.map((q, i) => (
+        <div key={`${q.标题}-${i}`} className="choice-q">
+          {(props.showTitle || props.choices.length > 1) && q.标题 && <div className="choice-t">{q.标题}</div>}
+          <div className="opts">
+            {q.选项.map((o) => (
+              <button
+                type="button"
+                key={o}
+                className={`btn${picks[i] === o ? ' on' : ''}`}
+                disabled={busy || props.disabled}
+                onClick={() => {
+                  if (only) void go([o])
+                  else setPicks((p) => ({ ...p, [i]: o }))
+                }}
+              >
+                {o}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      {!only && (
+        <div className="opts">
+          <button type="button" className="btn" disabled={busy || props.disabled || !all} onClick={() => void go(props.choices.map((_, i) => picks[i]!))}>
+            发送回答
+          </button>
+        </div>
+      )}
+      {props.disabled && <span className="note">它还在干活，等这一轮做完再选</span>}
+      {(err ?? props.error) && <span className="bad-text">{err ?? props.error}</span>}
+    </div>
+  )
+}
+
+export function Timeline(props: {
+  detail: EmployeeDetail
+  /** 侧栏里的这位员工（头像用：外形、头像图）。 */
+  face?: EmployeeSummary
+  pending: string[]
+  answered?: Record<string, string>
+  /** 点「换成了…」「新开了一段…」那行：看那份交接要点。 */
+  onHandoff?: (file: string) => void
+  live?: LiveView
+  /** 这会儿在干活（这一轮的过程先不收成一行，最下面出「正在干」的小块）。 */
+  working?: boolean
+  onAnswer: (card: string, a: CardAnswer) => Promise<void>
+  /** 点回话里的选择题：序号是那条回话，answers 是每题选的选项。 */
+  onPick?: (序号: number, answers: string[]) => Promise<void>
+  /** 点交付卡的「打开」。 */
+  onOpen?: (href: string) => void
+  /** 「看原始记录」。 */
+  onRaw?: (steps: LogEntry[]) => void
+  /** 「接着做」（只给最后一轮出错停住的）。 */
+  onResume?: () => Promise<void>
+  /** 往上翻到顶：再往前取一段。 */
+  onOlder?: () => Promise<void>
+  /** 总管对话里的卡（起草的、已入职的）：按时间排进对话；时间是空的排最后。 */
+  extras?: Array<{ key: string; 时间?: string; node: ReactNode }>
+  /** 排在最后的系统卡（设定被改了、设置有问题、大脑没登录）。 */
+  tail?: ReactNode
+}) {
+  // 正在跑的步骤、或两步之间只有刚做完的一步时，每 5 秒刷一次「已经多久」
+  // （送审这类一跑十几分钟的，看得到它还在跑；两步之间也看得到离上一步过了多久）
+  const [now, setNow] = useState(Date.now())
+  const [pickErrors, setPickErrors] = useState<Record<number, string>>({})
+  const running = props.live?.steps.length ?? 0
+  const ticking = running > 0 || (!!props.working && !!props.live?.last)
+  // 正在跑时 5 秒够用；两步之间只有刚做完的一步时每秒看一下，短空档也说得出「已经 N 秒」
+  const period = running > 0 ? 5000 : 1000
+  useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), period)
+    return () => clearInterval(t)
+  }, [ticking, period, props.live?.last?.结束])
+  const { detail } = props
+  const box = useRef<HTMLDivElement>(null)
+  const end = useRef<HTMLDivElement>(null)
+  const liveLen = (props.live?.text.length ?? 0) + (props.live?.steps.length ?? 0)
+  const lastSeq = detail.对话.at(-1)?.序号 ?? 0
+  useEffect(() => {
+    // 新的一条、正在说的字：滚到最下面（往上翻载入更早的不算，最后一条没变）
+    // 新版 Chromium 的 scrollIntoView 会返回一个 Promise，不能直接当成清理函数返回给 React
+    // 「你打开了…」这类记一笔不算新消息：你正往上翻旧话时不把你拽到底
+    const last = detail.对话.at(-1)
+    const el = box.current
+    const note = last?.类 === '标记' && typeof last.内容 === 'string' && last.内容.startsWith('你打开了 ')
+    if (note && el && el.scrollHeight - el.scrollTop - el.clientHeight > 120) return
+    void end.current?.scrollIntoView({ block: 'end' })
+  }, [lastSeq, liveLen, !!props.tail, props.extras?.length])
+  // 往上翻：滚到顶就往前取一段，载进来以后看着的那一条不跳
+  const loading = useRef(false)
+  const keep = useRef<number | undefined>(undefined)
+  const firstSeq = detail.对话[0]?.序号
+  useLayoutEffect(() => {
+    const el = box.current
+    if (el && keep.current !== undefined) {
+      el.scrollTop = el.scrollHeight - keep.current
+      keep.current = undefined
+    }
+  }, [firstSeq])
+  const onScroll = () => {
+    const el = box.current
+    if (!el || el.scrollTop > 80 || loading.current || !props.onOlder || !detail.还有更早) return
+    loading.current = true
+    keep.current = el.scrollHeight - el.scrollTop
+    props.onOlder().finally(() => (loading.current = false))
+  }
+  const cards = new Map<string, { 状态: string; 原因?: string; 回答?: Record<string, string>; 时间: string }>()
+  for (const e of detail.对话) {
+    if (e.类 !== '确认') continue
+    const c = e.内容 as { 卡?: string; 状态?: string; 原因?: string; 回答?: Record<string, string> }
+    if (c.卡 && c.状态) cards.set(c.卡, { 状态: c.状态, ...(c.原因 ? { 原因: c.原因 } : {}), ...(c.回答 ? { 回答: c.回答 } : {}), 时间: e.时间 })
+  }
+  const pending = new Set(props.pending)
+  const choices = choiceState(detail.对话)
+  const first = detail.我是谁.split(/\n\s*\n/)[0]?.trim()
+  const name = detail.概要.名字
+  const face = props.face ?? detail.概要
+  const { turns, at } = turnsOf(detail.对话)
+  const lastTurn = turns.at(-1)
+  // 员工连着说的一串（话、过程、卡）最前面一行「小头像 + 名字」；我插了话、居中小字、时间之后它再说，再出一行
+  const who = (key: string) => (
+    <div className="who" key={key}>
+      <Avatar e={face} size="sm" />
+      {name}
+    </div>
+  )
+  const rows: ReactElement[] = []
+  let prev: Side = 'none'
+  let prevTime: number | undefined
+  const put = (side: Side, key: string, node: ReactElement, iso?: string) => {
+    const t = iso ? new Date(iso).getTime() : NaN
+    if (!Number.isNaN(t) && (prevTime === undefined || t - prevTime >= GAP_MS)) {
+      rows.push(
+        <div className="time" key={`t${key}`}>
+          {stamp(iso!)}
+        </div>
+      )
+      prev = 'none'
+    }
+    if (!Number.isNaN(t)) prevTime = t
+    if (side === 'side' && prev !== 'side') rows.push(who(`w${key}`))
+    rows.push(node)
+    prev = side
+  }
+  const extras = [...(props.extras ?? [])]
+  const flushExtras = (before?: string) => {
+    while (extras.length && extras[0]!.时间 && (before === undefined || extras[0]!.时间 <= before)) {
+      const x = extras.shift()!
+      put('side', x.key, <div key={x.key} className="extra">{x.node}</div>, x.时间)
+    }
+  }
+  detail.对话.forEach((e, i) => {
+    flushExtras(e.时间)
+    const turn = at.get(i)
+    // 还没结束的最后一轮（在干活、在等你回答）：过程先不收成一行
+    const open = !!turn && turn.e < 0 && turn === lastTurn
+    const failed = turn?.outcome?.结果 === '出错停住'
+    if (e.类 === '过程') {
+      // 一轮干完收成一行，放在这一轮第一步的位置；还在干的这一轮先不出
+      if (!turn || open || turn.steps[0] !== e) return
+      put('side', `s${e.序号}`, <StepsLine key={`s${e.序号}`} steps={turn.steps} {...(turn.s >= 0 ? { from: detail.对话[turn.s]!.时间 } : {})} {...(turn.e >= 0 ? { to: detail.对话[turn.e]!.时间 } : {})} onRaw={(s) => props.onRaw?.(s)} />, e.时间)
+      return
+    }
+    if (e.类 === '标记' && typeof e.内容 === 'string') {
+      if (e.内容 === '开始') return
+      // 出错停住的一轮：出错那几句并进最后的红块，不再单独出一遍
+      if (failed && turn && ERROR_MARK.test(e.内容) && i !== turn.e) return
+      if (turn && i === turn.e) {
+        // 只是被打断（Crewdeck 关掉了、没说别的原因）：照设计是一行居中小字，最后一轮照样给「接着做」
+        if (failed && turn.outcome!.一句 === '这一轮被打断了，没有自动接着做') {
+          put('center', `x${e.序号}`, <div key={e.序号} className="marker cut" data-seq={e.序号}>{turn.outcome!.一句}</div>, e.时间)
+          if (turn === lastTurn && !props.working && props.onResume) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} onResume={props.onResume} />)
+          return
+        }
+        if (failed)
+          put(
+            'side',
+            `x${e.序号}`,
+            <ErrorBlock
+              key={`x${e.序号}`}
+              reason={turn.outcome!.一句 ?? ''}
+              steps={turn.steps}
+              {...(turn === lastTurn && !props.working && props.onResume ? { onResume: props.onResume } : {})}
+            />,
+            e.时间
+          )
+        return
+      }
+      if (e.内容 === '结束') return
+      if (e.内容.startsWith('你停下了')) {
+        put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号}>{e.内容.replace(/^你停下了/, '你让它停下了')}</div>, e.时间)
+        return
+      }
+    }
+    const side = sideOf(e)
+    if (side === 'none') return
+    if (e.类 === '确认') {
+      const c = e.内容 as CardContent & { 状态?: string }
+      if (isChoice(c)) {
+        const end = cards.get(c.卡)
+        const ans = end?.回答 ? Object.values(end.回答).join('、') : undefined
+        if (ans) {
+          put('side', `q${e.序号}`, <div key={e.序号} className="say">{c.问题![0]!.问题 || c.问题![0]!.标题}</div>, e.时间)
+          put('me', `a${e.序号}`, <div key={`a${e.序号}`} className="me" data-card-done={c.卡}>{ans}</div>, end!.时间)
+          return
+        }
+        if (pending.has(c.卡) && !(end && end.状态 !== '等你')) {
+          put('side', `q${e.序号}`, <Choice key={e.序号} c={c} onAnswer={(a) => props.onAnswer(c.卡, a)} />, e.时间)
+          return
+        }
+      }
+    }
+    const showChoice = e.类 === '员工' && !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
+    const body = showChoice && typeof e.内容 === 'string' ? withoutChoiceLines(e.内容, e.选择!) : typeof e.内容 === 'string' ? e.内容 : ''
+    const shown = showChoice && typeof e.内容 === 'string' ? { ...e, 内容: body } : e
+    put(
+      side,
+      String(e.序号),
+      <Row key={e.序号} e={shown} name={name} cards={cards} pending={pending} answered={props.answered ?? {}} onAnswer={props.onAnswer} {...(props.onHandoff ? { onHandoff: props.onHandoff } : {})} />,
+      e.时间
+    )
+    if (showChoice) {
+      const showTitle = e.选择!.length > 1 || !e.选择!.every((q) => body.includes(q.标题))
+      put('side', `c${e.序号}`, <MessageChoices key={`c${e.序号}`} choices={e.选择!} showTitle={showTitle} disabled={false} error={pickErrors[e.序号]} onPick={async (answers) => {
+        try {
+          await props.onPick!(e.序号, answers)
+          setPickErrors((m) => {
+            if (!(e.序号 in m)) return m
+            const next = { ...m }
+            delete next[e.序号]
+            return next
+          })
+        } catch (err) {
+          setPickErrors((m) => ({ ...m, [e.序号]: String((err as Error).message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
+          throw err
+        }
+      }} />, e.时间)
+    }
+    if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} onOpen={props.onOpen} />)
+  })
+  flushExtras()
+  for (const x of extras) put('side', x.key, <div key={x.key} className="extra">{x.node}</div>)
+  const step = props.live?.steps.at(-1)
+  return (
+    <LinkOwner.Provider value={detail.概要.id}>
+      <div className="log" aria-label="对话" ref={box} onScroll={onScroll}>
+        {detail.还有更早 && (
+          <button
+            type="button"
+            className="older"
+            onClick={() => {
+              if (loading.current || !props.onOlder) return
+              loading.current = true
+              const el = box.current
+              if (el) keep.current = el.scrollHeight - el.scrollTop
+              props.onOlder().finally(() => (loading.current = false))
+            }}
+          >
+            往上翻看更早的对话
+          </button>
+        )}
+        {detail.对话.length === 0 && first && (
+          <>
+            {who('intro')}
+            <div className="say">{first}</div>
+          </>
+        )}
+        {rows}
+        {props.working && (
+          <>
+            {(prev as Side) !== 'side' && who('live')}
+            {props.live?.text && (
+              <div className="say md live">
+                <Markdown text={props.live.text} />
+              </div>
+            )}
+            <Typing
+              text={`${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
+            />
+          </>
+        )}
+        {detail.对话出错.map((m) => (
+          <div key={m} className="marker">
+            {m}
+          </div>
+        ))}
+        {detail.读不出的行 > 0 && <div className="marker">对话记录里有 {detail.读不出的行} 行读不出，已跳过</div>}
+        {props.tail}
+        <div ref={end} />
+      </div>
+    </LinkOwner.Provider>
+  )
+}

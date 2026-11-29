@@ -1,0 +1,556 @@
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+import { version as crewdeckVersion } from '../../../package.json'
+import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+import { redactOutput } from '../conversation/redact'
+import { brainEnv } from './locate'
+import { composeText, isRealImage, type AttachFile } from './attach'
+import type { BrainSetting } from '../employees/brain-settings'
+import type { MessageChoice } from '../../shared/types'
+
+// Codex 接头：起你电脑上的 `codex app-server`（官方给外面的壳留的正门），一行一条 JSON-RPC。
+// 不中转、不碰登录令牌；确认原样转出去，等你答了才回。
+
+type Json = Record<string, unknown>
+type CodexSettings = { model?: string; effort?: string }
+type ThreadOpened = { thread: { id: string }; model?: unknown; reasoningEffort?: unknown }
+const asString = (value: unknown) => typeof value === 'string' ? value : undefined
+
+function missingThread(error: unknown): boolean {
+  return error instanceof Error && /^(?:no rollout found for thread id |no such thread\b|thread not found\b)/i.test(error.message)
+}
+
+let instanceSeq = 0
+
+export class CodexBrain implements Brain {
+  readonly id = 'codex' as const
+  private proc?: ChildProcessWithoutNullStreams
+  private seq = 0
+  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
+  private listeners: Array<(e: BrainEvent) => void> = []
+  private asks = new Map<string, { id: number | string; method: string }>()
+  private fileChanges = new Map<string, Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }>>()
+  private steps = new Map<string, { 种类: StepKind; 标题: string; 输出: string }>()
+  private threadId?: string
+  private pick: BrainSetting = {}
+  private defaults: CodexSettings = {}
+  private applied: CodexSettings = {}
+  private defaultEfforts = new Map<string, string>()
+  private infoRevision = 0
+  private turnId?: string
+  private inst = ++instanceSeq
+  private closed = false
+  private infoCache?: BrainInfo
+  /** 它自己说了只收文字的模型。 */
+  private textOnly = new Set<string>()
+
+  constructor(
+    private program: string,
+    private env: NodeJS.ProcessEnv = process.env
+  ) {}
+
+  get pid(): number | undefined {
+    return this.proc?.pid
+  }
+
+  onEvent(cb: (e: BrainEvent) => void): void {
+    this.listeners.push(cb)
+  }
+
+  private emit(e: BrainEvent): void {
+    for (const l of this.listeners) l(e)
+  }
+
+  private write(o: Json): void {
+    if (!this.proc || this.closed) throw new Error('Codex 没在运行')
+    this.proc.stdin.write(JSON.stringify(o) + '\n')
+  }
+
+  private call<T = Json>(method: string, params: unknown): Promise<T> {
+    const id = ++this.seq
+    return new Promise<T>((ok, fail) => {
+      this.calls.set(id, { ok: ok as (v: unknown) => void, fail })
+      try {
+        this.write({ id, method, params })
+      } catch (err) {
+        this.calls.delete(id)
+        fail(err as Error)
+      }
+    })
+  }
+
+  private version(): Promise<string> {
+    return new Promise((resolve) => {
+      execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+    })
+  }
+
+  async open(): Promise<BrainInfo> {
+    if (this.infoCache && this.proc) return this.infoCache
+    const env = brainEnv(this.env)
+    this.proc = spawn(this.program, ['app-server'], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc.stderr.on('data', () => undefined) // 它的诊断输出不当对话
+    // 管道先断、进程还没退出时写入会异步报错：当成断线处理，不让它变成主进程的未捕获异常
+    this.proc.stdin.on('error', (err) => {
+      this.onExit(null, err)
+      try {
+        this.proc?.kill()
+      } catch {
+        // 已经不在了
+      }
+    })
+    this.proc.on('exit', (code) => this.onExit(code))
+    this.proc.on('error', (err) => this.onExit(null, err))
+    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => this.onLine(line))
+    await this.call('initialize', { clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }, capabilities: null })
+    this.write({ method: 'initialized', params: {} })
+    let 登录 = '不知道'
+    let 计费: BrainInfo['计费'] = '不知道'
+    try {
+      const r = await this.call<{ account?: { type?: string; planType?: string } | null; requiresOpenaiAuth?: boolean }>('account/read', {})
+      if (r.account?.type === 'chatgpt') {
+        登录 = `ChatGPT 订阅${r.account.planType ? `（${r.account.planType}）` : ''}`
+        计费 = '订阅'
+      } else if (r.account?.type === 'apiKey') {
+        登录 = '钥匙'
+        计费 = '按量扣钱'
+      } else if (!r.account) 登录 = '没登录'
+    } catch {
+      // 查不到就写不知道
+    }
+    // 能选的模型和各自的思考等级（藏起来的不列）；列不出来就不给选（照它自己的设置）
+    let 可选模型: BrainInfo['可选模型']
+    try {
+      type M = { id: string; displayName?: string; hidden?: boolean; isDefault?: boolean; inputModalities?: unknown; defaultReasoningEffort?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string }> }
+      const list = await this.call<{ data?: M[] }>('model/list', {})
+      // 只收文字的模型不给图（它自己说了输入只有文字才算；没说的照能看图）
+      this.textOnly = new Set((list.data ?? []).filter((m) => Array.isArray(m.inputModalities) && !m.inputModalities.includes('image')).map((m) => m.id))
+      for (const m of list.data ?? []) {
+        if (typeof m.id === 'string' && typeof m.defaultReasoningEffort === 'string') this.defaultEfforts.set(m.id, m.defaultReasoningEffort)
+      }
+      可选模型 = (list.data ?? [])
+        .filter((m) => !m.hidden && typeof m.id === 'string')
+        .map((m) => ({ id: m.id, 名字: m.displayName || m.id, 思考: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter((e): e is string => typeof e === 'string'), ...(m.isDefault ? { 默认: true } : {}) }))
+    } catch {
+      可选模型 = undefined
+    }
+    this.infoCache = { 脑: 'codex', 程序: this.program, 版本: await this.version(), 登录, 计费, ...(可选模型 ? { 可选模型 } : {}) }
+    return this.infoCache
+  }
+
+  async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
+    if (!this.proc) await this.open()
+    // 权限全开：审批「从不问」、沙箱不限（和你在终端里全开一样）；什么事要停下问你，由员工自己的说明和插件定。
+    // 万一它还是要确认（你的策略钉死了），一律问你本人，不交给 Codex 自己的自动审核。
+    const common = {
+      cwd: o.cwd,
+      approvalPolicy: 'never',
+      sandbox: 'danger-full-access',
+      approvalsReviewer: 'user',
+      // 还没交到的交接（换大脑时写的）接上旧会话也带：说明是每次开会话时重新给的
+      developerInstructions: o.handoffPending ? `${o.instructions}\n\n${o.handoffPending}` : o.instructions
+    }
+    let r: ThreadOpened | undefined
+    let resumed = false
+    if (o.resume) {
+      try {
+        r = await this.call<ThreadOpened>('thread/resume', { threadId: o.resume, ...common })
+        resumed = true
+      } catch (e) {
+        // 配置错误或临时故障保留会话号。只有 Codex 确认原会话找不到时才新开。
+        if (!missingThread(e)) throw e
+      }
+    }
+    if (!r && o.requireResume) throw new Error('原来的会话接不上了')
+    if (!r) r = await this.call<ThreadOpened>('thread/start', { ...common, ...(!o.handoffPending && o.handoffIfNew ? { developerInstructions: `${o.instructions}\n\n${o.handoffIfNew}` } : {}), ephemeral: false })
+    this.threadId = r.thread.id
+    this.pick = o
+    this.applied = { model: asString(r.model), effort: asString(r.reasoningEffort) }
+    this.defaults = await this.readDefaults(o.cwd, resumed ? undefined : this.applied)
+    this.publishModel(this.applied.model)
+    return { sessionId: r.thread.id, resumed }
+  }
+
+  private async readDefaults(cwd: string, initial?: CodexSettings): Promise<CodexSettings> {
+    const r = await this.call<{ config: { model?: unknown; model_reasoning_effort?: unknown } }>('config/read', { cwd, includeLayers: false }).catch(() => undefined)
+    const model = initial?.model ?? asString(r?.config?.model) ?? (r?.config ? this.infoCache?.可选模型?.find((m) => m.默认)?.id : undefined)
+    if (model) return { model, effort: r?.config ? asString(r.config.model_reasoning_effort) : initial?.effort }
+    // 接回的会话可能还保留旧覆盖。只在无法直接确定默认时，问一段不落盘的会话实际会用哪一档。
+    const defaults = await this.call<ThreadOpened>('thread/start', { cwd, ephemeral: true }).catch(() => undefined)
+    return { model: asString(defaults?.model), effort: asString(defaults?.reasoningEffort) }
+  }
+
+  private publishModel(model?: string): void {
+    if (!this.infoCache) return
+    this.infoCache = { ...this.infoCache, 模型: model, 默认模型: this.defaults.model }
+    this.emit({ t: 'info', info: this.infoCache })
+  }
+
+  setTurnSettings(pick: BrainSetting): void {
+    this.pick = pick
+  }
+
+  private turnSettings(): CodexSettings {
+    const model = this.pick.模型 ?? this.defaults.model
+    if (!model && this.applied.model) throw new Error('Codex 未返回这个工作目录的默认模型，请重新选择模型后再发')
+    const configured = this.defaults.effort
+    const choices = this.infoCache?.可选模型?.find((m) => m.id === model)?.思考
+    const listedDefault = model ? this.defaultEfforts.get(model) : undefined
+    let effort = this.pick.思考
+    if (!effort && configured && (!choices || choices.includes(configured))) effort = configured
+    if (!effort && listedDefault && choices?.includes(listedDefault)) effort = listedDefault
+    return {
+      ...(this.pick.模型 || (model && model !== this.applied.model) ? { model } : {}),
+      ...(this.pick.思考 || (effort && effort !== this.applied.effort) ? { effort } : {})
+    }
+  }
+
+  async send(text: string, files?: AttachFile[]): Promise<{ turnId: string }> {
+    const threadId = this.threadId
+    if (!threadId) throw new Error('还没开会话')
+    const settings = this.turnSettings()
+    const model = settings.model ?? this.applied.model
+    const blind = !!model && this.textOnly.has(model)
+    const images = blind ? [] : (files ?? []).filter((f) => f.种类 === '图片' && isRealImage(f.路径)).map((f) => ({ type: 'localImage', path: f.路径 }))
+    const revision = ++this.infoRevision
+    const r = await this.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: composeText(text, files) }, ...images], ...settings })
+    this.turnId = r.turn.id
+    this.applied = { ...this.applied, ...settings }
+    if (this.applied.model && this.applied.model !== this.infoCache?.模型) {
+      // 消息已接收。显示用的查询失败或迟到，都不会让调用者重发消息。
+      this.publishModel()
+      void this.call<{ thread: { model?: unknown } }>('thread/read', { threadId, includeTurns: false }).then((info) => {
+        if (!this.closed && this.infoRevision === revision) this.publishModel(asString(info.thread.model))
+      }, () => undefined)
+    }
+    return { turnId: r.turn.id }
+  }
+
+  /** 这一轮还在跑时把一句话插进去（异步提问的答案）。轮号对不上就让主进程转成普通的一句。 */
+  async steer(text: string): Promise<void> {
+    if (!this.threadId || !this.turnId) throw new Error('这一轮已经结束了')
+    await this.call('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text }] })
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.threadId || !this.turnId) return
+    await this.call('turn/interrupt', { threadId: this.threadId, turnId: this.turnId }).catch(() => undefined)
+  }
+
+  /** 把你的回答回给 Codex。看不清的卡只能拒绝：点了允许也按拒绝回。 */
+  answer(key: string, a: AskAnswer): void {
+    const req = this.asks.get(key)
+    if (!req) throw new Error('这张卡已经作废了')
+    this.asks.delete(key)
+    const allow = '允许' in a && a.允许
+    let result: unknown
+    switch (req.method) {
+      case 'item/commandExecution/requestApproval':
+      case 'item/fileChange/requestApproval':
+        result = { decision: allow ? 'accept' : 'decline' }
+        break
+      case 'execCommandApproval':
+      case 'applyPatchApproval':
+        result = { decision: allow ? 'approved' : { denied: { rejection: '老板没同意' } } }
+        break
+      case 'item/tool/requestUserInput': {
+        const answers: Record<string, { answers: string[] }> = {}
+        if ('回答' in a) for (const [k, v] of Object.entries(a.回答)) answers[k] = { answers: [v] }
+        result = { answers }
+        break
+      }
+      case 'item/permissions/requestApproval':
+        result = { permissions: {}, scope: 'turn' }
+        break
+      case 'mcpServer/elicitation/request':
+        result = { action: 'decline', content: null, _meta: null }
+        break
+      default:
+        result = { decision: 'decline' }
+    }
+    this.write({ id: req.id, result })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try {
+      this.proc?.stdin.end()
+      this.proc?.kill()
+    } catch {
+      // 已经退出了
+    }
+  }
+
+  private exited = false
+
+  private onExit(code: number | null, err?: Error): void {
+    if (this.exited) return
+    this.exited = true
+    const wasClosed = this.closed
+    this.closed = true
+    for (const c of this.calls.values()) c.fail(err ?? new Error('Codex 退出了'))
+    this.calls.clear()
+    for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Codex 退出了' })
+    this.asks.clear()
+    if (!wasClosed) this.emit({ t: 'exit', code })
+  }
+
+  private onLine(line: string): void {
+    if (!line.trim()) return
+    let m: Json
+    try {
+      m = JSON.parse(line) as Json
+    } catch {
+      return
+    }
+    const id = m.id as number | string | undefined
+    const method = m.method as string | undefined
+    if (id !== undefined && method === undefined) {
+      const c = this.calls.get(id as number)
+      if (!c) return
+      this.calls.delete(id as number)
+      if (m.error) c.fail(new Error(String((m.error as Json).message ?? 'Codex 报错')))
+      else c.ok(m.result)
+      return
+    }
+    if (id !== undefined && method) return this.onRequest(id, method, (m.params ?? {}) as Json)
+    if (method) this.onNote(method, (m.params ?? {}) as Json)
+  }
+
+  private onRequest(id: number | string, method: string, p: Json): void {
+    const key = `${this.inst}:${id}`
+    const turnId = typeof p.turnId === 'string' ? p.turnId : undefined
+    const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+    let ask: AskDetail | undefined
+    switch (method) {
+      case 'item/commandExecution/requestApproval':
+      case 'execCommandApproval': {
+        // 老格式的命令是参数数组：保留每个参数的边界，原样列出
+        const cmd = str(p.command) ?? (Array.isArray(p.command) ? JSON.stringify(p.command) : undefined)
+        const net = p.networkApprovalContext as Json | null | undefined
+        const extra = p.additionalPermissions ?? p.permissions
+        const decisions = Array.isArray(p.availableDecisions) ? (p.availableDecisions as unknown[]) : undefined
+        const canAllow = method === 'execCommandApproval' || !decisions || decisions.includes('accept')
+        const kind = str(p.kind)
+        ask = cmd && (!kind || kind === 'command' || kind === 'humanCommand')
+          ? {
+              种类: '命令',
+              命令: cmd,
+              ...(str(p.cwd) ? { 目录: str(p.cwd)! } : {}),
+              ...(str(p.reason) ? { 理由: str(p.reason)! } : {}),
+              ...(net ? { 网络: net.host ? `${String(net.protocol ?? '')}${net.protocol ? ' ' : ''}${String(net.host)}` : JSON.stringify(net) } : {}),
+              ...(extra ? { 额外权限: JSON.stringify(extra) } : {}),
+              可允许: canAllow
+            }
+          : { 种类: '看不清', ...(str(p.reason) ? { 理由: str(p.reason)! } : {}), ...(net ? { 网络: net.host ? `${String(net.protocol ?? '')}${net.protocol ? ' ' : ''}${String(net.host)}` : JSON.stringify(net) } : {}) }
+        break
+      }
+      case 'item/fileChange/requestApproval':
+      case 'applyPatchApproval': {
+        // 老格式自带改动（fileChanges）；新格式从先报的那条改动里对上
+        const legacy = p.fileChanges && typeof p.fileChanges === 'object' ? legacyChanges(p.fileChanges as Json) : undefined
+        const files = legacy ?? this.fileChanges.get(String(p.itemId ?? p.callId ?? ''))
+        const cut = files?.some((f) => f.差异截断)
+        ask = files?.length && files.every((f) => f.改法 !== '看不清怎么改')
+          ? {
+              种类: '改文件',
+              文件: files,
+              ...(str(p.reason) || cut ? { 理由: [str(p.reason), cut ? '改动太长，卡上没法看全，为安全起见这张卡只能拒绝' : undefined].filter(Boolean).join('；') } : {}),
+              ...(str(p.grantRoot) ? { 额外权限: `以后都能写 ${str(p.grantRoot)}` } : {}),
+              可允许: !cut
+            }
+          : { 种类: '看不清', ...(str(p.reason) ? { 理由: str(p.reason)! } : {}) }
+        break
+      }
+      case 'item/tool/requestUserInput': {
+        const qs = Array.isArray(p.questions) ? (p.questions as Json[]) : []
+        ask = {
+          种类: '选择题',
+          问题: qs.map((q) => ({
+            id: String(q.id ?? ''),
+            标题: String(q.header ?? ''),
+            问题: String(q.question ?? ''),
+            选项: Array.isArray(q.options) ? (q.options as Json[]).map((o) => String(o.label ?? '')) : [],
+            说明: Array.isArray(q.options) ? (q.options as Json[]).map((o) => String(o.description ?? '')) : [],
+            可自填: q.isOther !== false,
+            保密: q.isSecret === true
+          }))
+        }
+        break
+      }
+      case 'item/permissions/requestApproval':
+      case 'mcpServer/elicitation/request':
+        ask = { 种类: '看不清', ...(str(p.reason) ?? str(p.message) ? { 理由: (str(p.reason) ?? str(p.message))! } : {}) }
+        break
+      default:
+        // 要刷新令牌、要壳替它调工具、要证明……壳不做，直接说不支持
+        this.write({ id, error: { code: -32601, message: 'Crewdeck 不支持这个请求' } })
+        return
+    }
+    this.asks.set(key, { id, method })
+    this.emit({ t: 'ask', key, ...(turnId ? { turnId } : {}), ask })
+  }
+
+  private onNote(method: string, p: Json): void {
+    const item = p.item as Json | undefined
+    switch (method) {
+      case 'turn/started':
+        this.turnId = String((p.turn as Json)?.id ?? this.turnId ?? '')
+        this.emit({ t: 'turn-start', turnId: this.turnId })
+        return
+      case 'model/rerouted':
+        if (p.threadId === this.threadId && p.turnId === this.turnId && typeof p.toModel === 'string') {
+          this.infoRevision++
+          this.publishModel(p.toModel)
+        }
+        return
+      case 'turn/completed': {
+        const turn = (p.turn ?? {}) as Json
+        const s = turn.status
+        const 状态 = s === 'interrupted' ? '被打断' : s === 'failed' ? '失败' : '完成'
+        const err = (turn.error as Json | null)?.message
+        this.emit({ t: 'turn-end', turnId: String(turn.id ?? ''), 状态, ...(typeof err === 'string' ? { 错误: err } : {}) })
+        this.turnId = undefined
+        return
+      }
+      case 'item/agentMessage/delta':
+        this.emit({ t: 'delta', itemId: String(p.itemId), text: String(p.delta ?? '') })
+        return
+      case 'item/commandExecution/outputDelta':
+        {
+          const s = this.steps.get(String(p.itemId))
+          if (s) s.输出 = (s.输出 + String(p.delta ?? '')).slice(-1_000_000)
+        }
+        this.emit({ t: 'step-output', itemId: String(p.itemId), text: String(p.delta ?? '') })
+        return
+      case 'serverRequest/resolved': {
+        // 它那边不等了（超时、被别处处理）：卡作废
+        const key = `${this.inst}:${String(p.requestId)}`
+        if (this.asks.delete(key)) this.emit({ t: 'ask-gone', key, 原因: 'Codex 那边已经不等了' })
+        return
+      }
+      case 'error': {
+        const e = (p.error ?? {}) as Json
+        if (!p.willRetry) this.emit({ t: 'error', message: String(e.message ?? 'Codex 报错') })
+        return
+      }
+      case 'item/started':
+      case 'item/completed':
+        if (item) this.onItem(method === 'item/started', item)
+        return
+      default:
+        return
+    }
+  }
+
+  private onItem(started: boolean, item: Json): void {
+    const id = String(item.id ?? '')
+    switch (item.type) {
+      case 'agentMessage': {
+        if (started) return
+        // 边干边问（request_user_input_async）：题面和选项在回话上，正文里也常带一份选项行
+        const 选择 = choicesOf(item.questions)
+        const text = String(item.text ?? '')
+        const shown = text.trim() ? text : 选择.map((q) => q.标题).join('\n')
+        if (shown.trim()) this.emit({ t: 'say', itemId: id, text: shown, ...(选择.length ? { 选择 } : {}) })
+        return
+      }
+      case 'commandExecution': {
+        const 标题 = String(item.command ?? '')
+        if (started) {
+          this.steps.set(id, { 种类: '命令', 标题, 输出: '' })
+          this.emit({ t: 'step-start', itemId: id, 种类: '命令', 标题 })
+        } else {
+          const out = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : (this.steps.get(id)?.输出 ?? '')
+          const code = typeof item.exitCode === 'number' ? `，退出码 ${item.exitCode}` : ''
+          this.steps.delete(id)
+          this.emit({ t: 'step-end', itemId: id, 种类: '命令', 标题, 结果: `${statusText(item.status)}${code}`, 输出: redactOutput(out) })
+        }
+        return
+      }
+      case 'fileChange': {
+        const changes = Array.isArray(item.changes) ? (item.changes as Json[]) : []
+        const files = changes.map((c) => fileOf(String(c.path ?? ''), c.kind, c.diff))
+        const 标题 = files.map((f) => f.路径).join('、')
+        if (started) {
+          this.fileChanges.set(id, files)
+          this.emit({ t: 'step-start', itemId: id, 种类: '改文件', 标题 })
+        } else {
+          this.fileChanges.delete(id)
+          this.emit({ t: 'step-end', itemId: id, 种类: '改文件', 标题, 结果: statusText(item.status), 文件: files.map((f) => f.路径) })
+        }
+        return
+      }
+      default:
+        return
+    }
+  }
+}
+
+/** Codex 在回话里带的选择题（边干边问）：题面加选项；没有题面或没有选项的不出按钮。 */
+function choicesOf(raw: unknown): MessageChoice[] {
+  if (!Array.isArray(raw)) return []
+  const out: MessageChoice[] = []
+  for (const q of raw) {
+    const o = (q ?? {}) as Json
+    const 标题 = typeof o.title === 'string' ? o.title.trim() : ''
+    const 选项 = Array.isArray(o.options)
+      ? o.options.map((x) => (typeof x === 'string' ? x.trim() : typeof (x as Json)?.label === 'string' ? String((x as Json).label).trim() : '')).filter(Boolean)
+      : []
+    if (标题 && 选项.length) out.push({ 标题, 选项 })
+  }
+  return out
+}
+
+function statusText(s: unknown): string {
+  switch (s) {
+    case 'completed':
+      return '做完了'
+    case 'declined':
+      return '没做（你拒绝了或作废了）'
+    case 'failed':
+      return '失败了'
+    case 'inProgress':
+      return '还在做'
+    default:
+      return String(s ?? '')
+  }
+}
+
+const DIFF_LIMIT = 8000
+
+/** 一个文件的改动：改名的写出从哪到哪；差异太长截断并标明。 */
+function fileOf(p: string, kind: unknown, diff: unknown): { 路径: string; 改法: string; 差异?: string; 差异截断?: boolean } {
+  const k = (kind ?? {}) as Json
+  const t = k.type
+  const move = typeof k.move_path === 'string' && k.move_path ? k.move_path : undefined
+  const 改法 = t === 'add' ? '新建' : t === 'delete' ? '删除' : t === 'update' ? (move ? `改名到 ${move}` : '修改') : '看不清怎么改'
+  if (typeof diff !== 'string') return { 路径: p, 改法 }
+  return { 路径: p, 改法, 差异: diff.slice(0, DIFF_LIMIT), ...(diff.length > DIFF_LIMIT ? { 差异截断: true } : {}) }
+}
+
+/** 老格式 applyPatchApproval 自带的改动：{ 路径: { add | delete | update } }。 */
+function legacyChanges(fc: Json): Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }> {
+  return Object.entries(fc).map(([p, c]) => {
+    const o = (c ?? {}) as Json
+    if (o.type === 'add') return fileOf(p, { type: 'add' }, o.content)
+    if (o.type === 'delete') return fileOf(p, { type: 'delete' }, o.content)
+    if (o.type === 'update') return fileOf(p, { type: 'update', move_path: o.move_path ?? null }, o.unified_diff)
+    return fileOf(p, { type: '看不清' }, undefined)
+  })
+}
+
+const under = (parent: string, child: string) => {
+  const rel = path.relative(parent, child)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+const real = (p: string) => {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
