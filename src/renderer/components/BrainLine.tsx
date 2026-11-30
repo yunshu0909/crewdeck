@@ -26,11 +26,11 @@ export function BrainLine(props: {
   name: string
   badge?: BrainBadge
   workDir?: string
-  can?: BrainId[]
+  can?: readonly BrainId[]
   ready?: BrainId[]
   now?: BrainId
   idle: boolean
-  /** 还没过目、或者大脑还没查完登录：三家照显示，但先不让换。 */
+  /** 还没过目、或者大脑还没查完登录：大脑照显示，但先不让换。 */
   blocked?: boolean
   onSwitch?: (to: BrainId) => Promise<void>
   picked?: { 模型?: string; 思考?: string }
@@ -197,11 +197,11 @@ export function BrainLine(props: {
               {props.now === 'dsh' && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
               <div className="note">这个员工自己记着，下一句起生效。</div>
             </>
-          ) : props.onPick ? (
+          ) : props.now !== 'zcode' && props.onPick ? (
             <div className="note">{props.now === 'dsh' ? 'DeepSeek Harness 登录并启动后，可以在这里选模型和思考等级' : '模型和思考等级：看过它的设定、它起来以后在这里选'}</div>
           ) : null}
           <div className="note">
-            {b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
+            {props.now === 'zcode' ? `照 ZCode 自己的设置${b?.供应商 ? `（${b.供应商}）` : ''}` : b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
             {b?.模型 ? `，实际在用 ${b.模型}` : ''}。换大脑时它会把手上的事交接给新大脑。
           </div>
           <details className="more">

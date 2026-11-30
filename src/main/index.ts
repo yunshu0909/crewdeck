@@ -5,7 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Not
 import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
 import { envFor } from './employees/extras'
-import { BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { attachmentPath } from './attachments'
 import { sniffImage } from './brains/attach'
 import { linkKind } from '../shared/markdown'
@@ -16,6 +16,7 @@ import { DshBrain, dshPatch } from './brains/dsh'
 import { FIXED_CHOICES, readBrainSettings, writeBrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
 import { ClaudeBrain } from './brains/claude'
+import { ZCodeBrain } from './brains/zcode'
 import fs from 'node:fs'
 import os from 'node:os'
 import { locateProgram } from './brains/locate'
@@ -68,11 +69,8 @@ function start(): void {
   let mainWindow: BrowserWindow | undefined
   let bootError: string | undefined
 
-  // 每家大脑一个接头；这一版只接了 Codex。只起你电脑上已经装好的那一份。
-  /** 这一版接上了的大脑：makeBrain 认的那几家。 */
-const SUPPORTED: BrainId[] = ['codex', 'dsh', 'claude']
-
-const makeBrain = (employee: string, b: BrainId): Brain => {
+  // 每家大脑一个接头，只起你电脑上已经装好的那一份。
+  const makeBrain = (employee: string, b: BrainId): Brain => {
     // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
     let env: NodeJS.ProcessEnv = process.env
     try {
@@ -82,7 +80,7 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
       env = process.env
     }
     // 测试模式没指定假大脑，绝不回落到你真的程序（免得跑测试花你的额度）
-    const envName = b === 'codex' ? 'CREWDECK_BRAIN_CODEX' : b === 'dsh' ? 'CREWDECK_BRAIN_DSH' : 'CREWDECK_BRAIN_CLAUDE'
+    const envName = `CREWDECK_BRAIN_${b.toUpperCase()}`
     if (TEST && !process.env[envName]) throw new Error(`测试模式没指定假大脑，不起真的 ${BRAIN_NAMES[b]}`)
     if (b === 'codex') {
       const program = locateProgram('codex')
@@ -107,7 +105,9 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
       if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
       return new ClaudeBrain(program, env)
     }
-    throw new Error(`${BRAIN_NAMES[b]} 这一版还没接上`)
+    const program = locateProgram('zcode')
+    if (!program) throw new Error('找不到 ZCode（zcode）：请先在终端装好并配好模型')
+    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'))
   }
   const send = (msg: object) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
@@ -436,7 +436,7 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
       待答: relay.pendingCards(String(id)),
       已答: relay.unloggedAnswers(String(id)),
       ...(info ? { 大脑: info } : {}),
-      ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: SUPPORTED } : {}),
+      ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: [...BRAIN_IDS] } : {}),
       ...(eff ? { 选的: readBrainSettings(service.assertUsable(place, String(id)).dir)[eff.脑] ?? {} } : {}),
       ...(eff?.脑 === 'claude' ? { 能选: FIXED_CHOICES.claude } : {})
     }

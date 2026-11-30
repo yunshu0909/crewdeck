@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isBrain } from '../employees/format'
 import type { BrainId } from '../../shared/types'
 
 // 每个员工上次用的会话号：存在 Crewdeck 状态目录，按员工文件夹的真实路径记，不放进员工文件夹。
@@ -43,7 +44,7 @@ export function sessionOlderThanFolder(state: string, dir: string): boolean {
 export function loadSession(state: string, dir: string): SavedSession | undefined {
   try {
     const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 设置?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown }
-    if ((o.脑 === 'codex' || o.脑 === 'dsh' || o.脑 === 'claude') && typeof o.会话 === 'string' && o.会话)
+    if (isBrain(o.脑) && typeof o.会话 === 'string' && o.会话)
       return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.设置 === 'string' ? { 设置: o.设置 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
   } catch {
     // 没有或坏了

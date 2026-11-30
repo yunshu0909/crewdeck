@@ -5,7 +5,7 @@ import { BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types
 import { clearSession } from './sessions'
 
 // 现在用哪个大脑：你在窗口上换的，记在 Crewdeck 本机状态里（不改员工.json：主脑是你定的默认）。
-// 三家大脑对所有员工都开放；用哪一家由用户点选，默认还是员工的主脑。
+// 所有大脑对所有员工都开放；用哪一家由用户点选，默认还是员工的主脑。
 
 type SavedBrain = { 脑?: unknown; 待交接?: unknown; 默认入口员工?: unknown }
 
@@ -74,7 +74,7 @@ export function currentBrain(state: string, dir: string, cfg: EmployeeConfig): B
       fs.rmSync(file, { force: true })
       return cfg.主脑
     }
-    // 同一个文件夹留下的旧记录：三家都开放，照旧认；补记身份，之后改名单、重开都不丢。
+    // 同一个文件夹留下的旧记录：照旧认；补记身份，之后改名单、重开都不丢。
     // 补记失败（状态目录写不进去）也先用读到的这个，不把员工正在用的大脑弄丢。
     const 待交接 = typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? o.待交接 : undefined
     try {

@@ -207,7 +207,7 @@ export function Profile(props: {
         <div className="box">
           <div className="line col">
             <span>{BRAIN_IDS.map((b) => `${BRAIN_NAMES[b]}${b === detail.概要.主脑 ? '（主脑）' : ''}`).join('、')}</span>
-            <span className="muted">三家都在输入框的「大脑」菜单里，点选才切换。</span>
+            <span className="muted">都在输入框的「大脑」菜单里，点选才切换。</span>
           </div>
         </div>
       </section>

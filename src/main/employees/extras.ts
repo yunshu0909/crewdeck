@@ -1,13 +1,12 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { BrainId, EmployeeConfig } from '../../shared/types'
+import { BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types'
 
 // 员工.json 里两样可选的：按大脑带的环境变量（只收路径）、要装的软件。
 
 export type BrainEnv = Partial<Record<BrainId, Record<string, string>>>
 
-const BRAINS: BrainId[] = ['codex', 'dsh', 'claude']
 // 只收点名的几个「指一个位置」的变量：员工的工具（Shipwright、GitHub 管理员工）放个人设置和记录的地方。
 // 别的一律不收：哪怕名字像目录，也可能改掉别的工具用哪个账号（比如 GH_CONFIG_DIR）、往哪发请求。
 export const ALLOWED_ENV = ['SHIPWRIGHT_HOME', 'GITHUB_STEWARD_HOME']
@@ -21,7 +20,7 @@ export function parseBrainEnv(raw: unknown): { 值?: BrainEnv; 问题: string[] 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return bad('要写成按大脑分的对象，比如 {"codex": {"SHIPWRIGHT_HOME": "~/.shipwright-codex"}}')
   const out: BrainEnv = {}
   for (const [brain, vars] of Object.entries(raw as Record<string, unknown>)) {
-    if (!(BRAINS as string[]).includes(brain)) return bad(`里的「${brain}」不是认得的大脑（codex、dsh、claude）`)
+    if (!BRAIN_IDS.some((id) => id === brain)) return bad(`里的「${brain}」不是认得的大脑（${BRAIN_IDS.join('、')}）`)
     if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return bad(`里「${brain}」要写成 {"名字": "路径"}`)
     const one: Record<string, string> = {}
     for (const [name, value] of Object.entries(vars as Record<string, unknown>)) {

@@ -2,7 +2,7 @@ import type { BrainId, MessageChoice } from '../../shared/types'
 import type { AttachFile } from './attach'
 import type { BrainSetting } from '../employees/brain-settings'
 
-// 三家接头共用的约定：接头把各家自己的格式翻成这几种，带话的只认这几种。
+// 大脑接头共用的约定：接头把各家自己的格式翻成这几种，带话的只认这几种。
 
 export interface BrainInfo {
   脑: BrainId
@@ -58,14 +58,16 @@ export type StepKind = '命令' | '改文件' | '其他'
 export type BrainEvent =
   /** 开会话、起进程之后才知道的信息（实际在用的模型）。 */
   | { t: 'info'; info: BrainInfo }
-  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'say'; itemId: string; text: string; 选择?: MessageChoice[] }
   | { t: 'step-start'; itemId: string; 种类: StepKind; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'step-end'; itemId: string; 种类: StepKind; 标题: string; 结果: string; 输出?: string; 文件?: string[] }
   | { t: 'ask'; key: string; turnId?: string; ask: AskDetail }
   | { t: 'ask-gone'; key: string; 原因: string }
-  | { t: 'turn-start'; turnId: string }
+  | { t: 'turn-start'; turnId: string; sessionId?: string }
+  /** 逐句大脑起进程或退出时，更新重启清理所需的进程号。 */
+  | { t: 'process'; exitedPid?: number }
   | { t: 'turn-end'; turnId: string; 状态: '完成' | '被打断' | '失败'; 错误?: string }
   | { t: 'error'; message: string }
   | { t: 'exit'; code: number | null }
@@ -101,8 +103,8 @@ export interface Brain {
   open(): Promise<BrainInfo>
   /** 不发话先问一次它支持什么（DeepSeek Harness 用它拿供应商目录）；拿不到不影响准备。 */
   probe?(cwd: string, resume?: string): Promise<void>
-  /** 开一个会话或接上次的。 */
-  start(opts: StartOptions): Promise<{ sessionId: string; resumed: boolean }>
+  /** 开一个会话或接上次的。逐句接头等真开始后通过 turn-start 确认会话号。 */
+  start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */
   setTurnSettings?(settings: BrainSetting, stopped: () => boolean): Promise<void> | void
   /** 说一句；files 是你附的图片和文件（大脑能直接看图的交图，其余把位置写进话里）。 */

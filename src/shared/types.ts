@@ -3,14 +3,15 @@
 import type { TurnOutcome } from './outcome'
 export type { TurnOutcome } from './outcome'
 
-export type BrainId = 'codex' | 'dsh' | 'claude'
+export const BRAIN_IDS = ['codex', 'claude', 'dsh', 'zcode'] as const
 
-export const BRAIN_IDS: BrainId[] = ['codex', 'claude', 'dsh']
+export type BrainId = (typeof BRAIN_IDS)[number]
 
 export const BRAIN_NAMES: Record<BrainId, string> = {
   codex: 'Codex',
   dsh: 'DeepSeek Harness',
-  claude: 'Claude Code'
+  claude: 'Claude Code',
+  zcode: 'ZCode'
 }
 
 /** 员工.json 的第一版格式。 */
@@ -123,7 +124,7 @@ export type TextResult =
 
 /** 主进程推给页面的实时消息。 */
 export type Live = { 员工: string } & (
-  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }

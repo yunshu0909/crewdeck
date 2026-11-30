@@ -259,7 +259,7 @@ export function App() {
         }
         if (l.entry.类 === '确认' || l.entry.类 === '标记') api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
       } else if (l.t === 'delta') {
-        setLives((m) => ({ ...m, [id]: { ...m[id], text: (m[id]?.text ?? '') + l.text, steps: m[id]?.steps ?? [] } }))
+        setLives((m) => ({ ...m, [id]: { ...m[id], text: l.replace ? l.text : (m[id]?.text ?? '') + l.text, steps: m[id]?.steps ?? [] } }))
       } else if (l.t === 'step-start') {
         setLives((m) => ({
           ...m,

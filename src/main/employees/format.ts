@@ -1,10 +1,9 @@
 import { parseBrainEnv, parseSoftware } from './extras'
-import { AVATAR_COLORS, type BrainId, type EmployeeConfig } from '../../shared/types'
+import { AVATAR_COLORS, BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types'
 
 // 员工.json 第一版的校验表：每一项的类型、允许值、必不必填、出错怎么说。
 
-const BRAINS: BrainId[] = ['codex', 'dsh', 'claude']
-export const isBrain = (v: unknown): v is BrainId => typeof v === 'string' && (BRAINS as string[]).includes(v)
+export const isBrain = (v: unknown): v is BrainId => BRAIN_IDS.some((brain) => brain === v)
 const show = (v: unknown) => (typeof v === 'string' ? `「${v}」` : JSON.stringify(v))
 
 export function parseConfig(text: string): { config?: EmployeeConfig; problems: string[] } {
@@ -26,8 +25,8 @@ export function parseConfig(text: string): { config?: EmployeeConfig; problems: 
 
   if (o.头衔 !== undefined && typeof o.头衔 !== 'string') problems.push('「头衔」应当是一段文字')
 
-  if (o.主脑 === undefined) problems.push('缺「主脑」，写 codex、dsh 或 claude')
-  else if (!isBrain(o.主脑)) problems.push(`「主脑」写的是 ${show(o.主脑)}，只认 codex、dsh、claude`)
+  if (o.主脑 === undefined) problems.push(`缺「主脑」，写 ${BRAIN_IDS.join('、')}`)
+  else if (!isBrain(o.主脑)) problems.push(`「主脑」写的是 ${show(o.主脑)}，只认 ${BRAIN_IDS.join('、')}`)
 
   let canSwitch: BrainId[] = []
   if (o.能换成 !== undefined) {

@@ -8,6 +8,7 @@ import { changedInstructionNotice, fingerprintsOfSections, instructionSections, 
 import { loadSession, saveSession } from './brains/sessions'
 import { MissingResume, type AskAnswer, type Brain, type BrainEvent, type BrainInfo } from './brains/types'
 import { versionOf, type BrainRefresh } from './brains/refresh'
+import { signalZCode } from './brains/zcode'
 import { appendEntry, markInterruptedIfNeeded, readLog, readTail } from './conversation/log'
 import { MASK, redact, redactDeep } from './conversation/redact'
 import crypto from 'node:crypto'
@@ -41,7 +42,7 @@ import type { AttachFile } from './brains/attach'
 
 /** 推给页面的实时消息（流式的字、正在跑的命令、状态变化、新记下的一条）。 */
 export type LiveEvent =
-  | { t: 'delta'; itemId: string; text: string }
+  | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
@@ -61,6 +62,7 @@ interface Runtime {
   brain?: Brain
   info?: BrainInfo
   sessionId?: string
+  confirmSession?: (sessionId: string) => void
   /** 起这个大脑时的设置；设置变了就关掉、下一句按新设置重起。 */
   configKey?: string
   launchStamp?: string
@@ -457,7 +459,7 @@ export class Relay {
         this.assertUpgradeTurn(id, r)
         if (r.stopping) throw new Error('你停下了（还没发给大脑）')
       }
-      const stalePreflight = kind === 'claude' && this.refresh && !r.brain?.pid && r.launchStamp !== this.refresh.stamp(kind)
+      const stalePreflight = (kind === 'claude' || kind === 'zcode') && this.refresh && !r.brain?.pid && r.launchStamp !== this.refresh.stamp(kind)
       if (r.brain && (stalePreflight || r.configKey !== this.configKey(rec))) {
         const old = r.brain
         r.brain = undefined
@@ -466,7 +468,7 @@ export class Relay {
       if (!r.brain) await this.openBrain(id, r, rec)
       if (r.upgrade) this.assertUpgradeTurn(id, r)
       if (r.info?.登录 === '没登录' || !r.brain) throw new Error(`${r.info?.程序 ?? '大脑'} 没登录：在终端里跑一次它的登录命令，登录好了再发`)
-      r.beforeTurn = r.sessionId ? undefined : readLog(rec.dir).entries.length
+      r.beforeTurn = r.sessionId && kind !== 'zcode' ? undefined : readLog(rec.dir).entries.length
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
       const stored = storeAttachments(rec.dir, checkAttachments(files))
@@ -490,7 +492,7 @@ export class Relay {
       this.pushStatus(id)
       const dispatch = async (fresh = false) => {
         const brain = r.brain!
-        if (!r.sessionId) await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh)
+        if (!r.sessionId || brain.id === 'zcode') await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh)
         if (mark?.要求会话 && r.sessionId !== mark.要求会话) throw new Error('原来的会话接不上了，这句话没发出去')
         if (!r.stopping && brain.setTurnSettings) await brain.setTurnSettings(pick, () => r.stopping)
         if (r.upgrade) this.assertUpgradeTurn(id, r, brain)
@@ -609,16 +611,20 @@ export class Relay {
       ? writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: eff.搬来的 ? '搬家' : '新开会话' })
       : undefined
     const pending = (r.upgrade ? handoffFile : undefined) ?? pendingSession
-    saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: s.sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}) })
-    r.sessionId = s.sessionId
-    const fallback = canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
-    const link = handoffFile ? ` · 交接要点：交接/${handoffFile}` : ''
-    if (r.upgrade && r.info) {
-      const version = versionOf(r.info.版本)
-      const outcome = s.resumed ? '接着原来的对话' : fallback
-      if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${link}`
-    } else if (!s.resumed && (canResume || handoffFile)) this.log(id, '标记', fallback + link)
+    const remember = (sessionId: string) => {
+      r.sessionId = sessionId
+      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}) })
+      const fallback = canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
+      const link = handoffFile ? ` · 交接要点：交接/${handoffFile}` : ''
+      if (r.upgrade && r.info) {
+        const version = versionOf(r.info.版本)
+        const outcome = s.resumed ? '接着原来的对话' : fallback
+        if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${link}`
+      } else if (!s.resumed && (canResume || handoffFile)) this.log(id, '标记', fallback + link)
+    }
     r.handoffSent = switched !== undefined || !!pending
+    if (s.sessionId) remember(s.sessionId)
+    else r.confirmSession = remember
   }
 
   /** 这一轮真把说明送到它手里了：才把新指纹写进会话文件、不再重复提醒。 */
@@ -703,7 +709,7 @@ export class Relay {
       }
       case 'delta': {
         const first = !r.partial.has(e.itemId)
-        r.partial.set(e.itemId, (r.partial.get(e.itemId) ?? '') + e.text)
+        r.partial.set(e.itemId, e.replace ? e.text : (r.partial.get(e.itemId) ?? '') + e.text)
         if (first) this.rewritePartial(r) // 第一次出字立刻落盘，之后 0.12 秒内跟上
         else this.savePartial(r)
         this.emit(id, e)
@@ -785,9 +791,25 @@ export class Relay {
       case 'ask-gone':
         this.expire(id, (c) => c.大脑请求 === e.key, e.原因)
         return
-      case 'turn-start':
-        r.turnId = e.turnId
+      case 'process':
+        if (e.exitedPid) {
+          this.spawned.get(id)?.delete(e.exitedPid)
+          this.forgetPid(id)
+        } else this.recordPid(id, brain)
         return
+      case 'turn-start': {
+        r.turnId = e.turnId
+        const confirm = r.confirmSession
+        if (e.sessionId && confirm && r.turnOpen) {
+          r.confirmSession = undefined
+          try {
+            confirm(e.sessionId)
+          } catch {
+            this.log(id, '标记', '这一句已接上，但会话号没记下来，重开后可能需要交接')
+          }
+        }
+        return
+      }
       case 'turn-end':
         if (!r.turnOpen) return
         if (e.状态 !== '完成') this.flushPartial(id, r)
@@ -942,6 +964,7 @@ export class Relay {
     r.stopTimer = undefined
     r.turnOpen = false
     r.turnId = undefined
+    r.confirmSession = undefined
     r.stopping = false
     r.partial.clear()
     r.running.clear()
@@ -1114,7 +1137,7 @@ export class Relay {
     const rec = assertUsable(this.place, id)
     this.notice(rec)
     const eff = this.effective(rec)
-    if (typeof to !== 'string' || !(eff.能换 as string[]).includes(to)) throw new Error(`只能选择主脑、「能换成」里的大脑或 DeepSeek Harness：${eff.能换.map((b) => BRAIN_NAMES[b]).join('、')}`)
+    if (typeof to !== 'string' || !(eff.能换 as string[]).includes(to)) throw new Error(`只能选择菜单里的大脑：${eff.能换.map((b) => BRAIN_NAMES[b]).join('、')}`)
     const target = to as BrainId
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能换大脑')
@@ -1294,7 +1317,9 @@ export class Relay {
       if (!rec || typeof rec.pid !== 'number' || rec.pid <= 1 || rec.pid === process.pid) continue
       try {
         const cmd = execFileSync('ps', ['-p', String(rec.pid), '-o', 'command='], { encoding: 'utf8' })
-        if (startTime(rec.pid) === rec.启动 && /app-server|fake-codex|--profile acp|fake-dsh|--permission-prompt-tool stdio|fake-claude/.test(cmd)) process.kill(rec.pid, 'SIGTERM')
+        if (!rec.启动 || startTime(rec.pid) !== rec.启动) continue
+        if (rec.脑 === 'zcode' && /--mode yolo --output-format stream-json/.test(cmd)) signalZCode(rec.pid, 'SIGKILL')
+        else if (/app-server|fake-codex|--profile acp|fake-dsh|--permission-prompt-tool stdio|fake-claude/.test(cmd)) process.kill(rec.pid, 'SIGTERM')
       } catch {
         // 已经不在了
       }
