@@ -6,6 +6,7 @@ import { version as crewdeckVersion } from '../../../package.json'
 import { SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
+import type { WatchProcess } from '../tasks/processes'
 import { composeText, isRealImage, type AttachFile } from './attach'
 import type { BrainSetting } from '../employees/brain-settings'
 import type { MessageChoice } from '../../shared/types'
@@ -48,7 +49,8 @@ export class CodexBrain implements Brain {
 
   constructor(
     private program: string,
-    private env: NodeJS.ProcessEnv = process.env
+    private env: NodeJS.ProcessEnv = process.env,
+    private watchProcess?: WatchProcess
   ) {}
 
   get pid(): number | undefined {
@@ -83,14 +85,16 @@ export class CodexBrain implements Brain {
 
   private version(): Promise<string> {
     return new Promise((resolve) => {
-      execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+      const p = execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+      this.watchProcess?.(p.pid, false)
     })
   }
 
   async open(): Promise<BrainInfo> {
     if (this.infoCache && this.proc) return this.infoCache
     const env = brainEnv(this.env)
-    this.proc = spawn(this.program, ['app-server'], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc = spawn(this.program, ['app-server'], { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined) // 它的诊断输出不当对话
     // 管道先断、进程还没退出时写入会异步报错：当成断线处理，不让它变成主进程的未捕获异常
     this.proc.stdin.on('error', (err) => {

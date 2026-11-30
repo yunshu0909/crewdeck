@@ -392,7 +392,7 @@ rl.on('line', (line) => {
         const config = defaults(m.params.cwd)
         return reply(m.id, { thread: { id: 'temporary-defaults' }, model: config.model, reasoningEffort: config.effort })
       }
-      threadId = m.method === 'thread/resume' ? m.params.threadId : `thread-${Date.now()}`
+      threadId = m.method === 'thread/resume' ? m.params.threadId : `thread-${process.pid}-${Date.now()}`
       // 回实际生效的权限：开会话时指定了就按指定的，没指定就按 FAKE_EFFECTIVE_* 模拟「你自己的 Codex 设置」
       const approval = m.params.approvalPolicy ?? process.env.FAKE_EFFECTIVE_APPROVAL ?? 'on-request'
       const sandbox = m.params.sandbox === 'read-only'

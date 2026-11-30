@@ -1,0 +1,327 @@
+/// <reference types="vite/client" />
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ClaudeBrain } from '../../src/main/brains/claude'
+import { CodexBrain } from '../../src/main/brains/codex'
+import type { AskAnswer, Brain, BrainEvent, BrainInfo, StartOptions } from '../../src/main/brains/types'
+import { MASK } from '../../src/main/conversation/redact'
+import { readLog } from '../../src/main/conversation/log'
+import { acceptGuard } from '../../src/main/employees/guard'
+import type { BrainId } from '../../src/shared/types'
+import type { TaskRunner as Runner } from '../../src/main/tasks/runner'
+import type { ProcessInfo } from '../../src/main/tasks/processes'
+import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
+import { goodConfig, tempPlace, writeEmployee } from './helpers'
+
+const FAKE_CLAUDE = fileURLToPath(new URL('../fakes/fake-claude.mjs', import.meta.url))
+const modules = import.meta.glob<typeof import('../../src/main/tasks/runner')>('../../src/main/tasks/*.ts')
+const getRunner = () => modules['../../src/main/tasks/runner.ts']?.()
+const lanes: Runner[] = []
+
+afterEach(async () => {
+  await Promise.all(lanes.splice(0).map((lane) => lane.shutdown()))
+  vi.unstubAllEnvs()
+})
+
+function setup(kind: BrainId) {
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目', 主脑: kind }))
+  fs.mkdirSync(path.join(place.root, '项目'))
+  acceptGuard(place, '甲')
+  const request = (prompt = '查一行') => ({
+    employee: '甲',
+    uuid: crypto.randomUUID(),
+    instructions: '我是只负责这一件的测试员工。',
+    prompt
+  })
+  return { place, dir, request }
+}
+
+it.each(['claude', 'codex'] as const)('%s 两条并行只留自己的记录；严格续接原会话，原会话丢失就卡住', async (kind) => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, dir, request } = setup(kind)
+  const f = fakeEnv({ FAKE_CLAUDE_SESSIONS: path.join(place.state, '假会话') })
+  const { TaskRunner } = await getRunner() ?? {}
+  if (!TaskRunner) {
+    expect(fs.existsSync(path.join(dir, '活'))).toBe(true)
+    return
+  }
+  const lane = new TaskRunner(place, (_employee, brain, watch) => brain === 'claude'
+    ? new ClaudeBrain(FAKE_CLAUDE, f.env, watch)
+    : new CodexBrain(FAKE_CODEX, f.env, watch), { enabled: () => true })
+  lanes.push(lane)
+  const a = request('查甲的颜色')
+  const b = request('查乙的数字')
+  const [x, y] = await Promise.all([lane.run(a), lane.run(b)])
+  expect(x?.normal).toBe(true)
+  expect(y?.normal).toBe(true)
+  expect(x?.session).toBeTruthy()
+  expect(y?.session).toBeTruthy()
+  expect(x?.session).not.toEqual(y?.session)
+  const transcript = (uuid: string) => readLog(path.join(dir, '活', uuid)).entries.map((e) => e.内容)
+  expect(transcript(a.uuid)).toContain('查甲的颜色')
+  expect(transcript(a.uuid)).not.toContain('查乙的数字')
+  expect(transcript(b.uuid)).toContain('查乙的数字')
+  await Promise.all([x?.released, y?.released])
+  const next = await lane.run({ ...a, prompt: '再读甲', resume: x!.session })
+  expect(next?.session).toEqual(x?.session)
+  await next?.released
+  if (kind === 'codex') f.env.FAKE_CODEX_LOSE_THREAD = '1'
+  const lost = await lane.run({ ...a, prompt: '找不到旧会话', resume: { brain: kind, id: crypto.randomUUID() } })
+  expect(lost?.normal).toBe(false)
+  expect(lost?.outcome.结果).toBe('出错停住')
+  expect(readLog(dir).entries).toEqual([])
+}, 18000)
+
+class FakeBrain implements Brain {
+  readonly id = 'claude'
+  callback?: (e: BrainEvent) => void
+  answers: AskAnswer[] = []
+  opened?: () => void
+  closed = false
+  sent = false
+  async open(): Promise<BrainInfo> {
+    if (this.opened) await new Promise<void>((resolve) => { this.opened = resolve })
+    return { 脑: this.id, 程序: 'fake', 版本: 'fake', 登录: '订阅', 计费: '订阅' }
+  }
+  async start(_options: StartOptions) { return { sessionId: '只属于这个子活', resumed: false } }
+  async send(_prompt: string) { this.sent = true; return { turnId: '同号' } }
+  async interrupt() {}
+  answer(_key: string, answer: AskAnswer) { this.answers.push(answer) }
+  close() { this.closed = true }
+  onEvent(cb: (e: BrainEvent) => void) { this.callback = cb }
+  emit(e: BrainEvent) { this.callback?.(e) }
+  finish() { this.emit({ t: 'turn-end', turnId: '同号', 状态: '完成' }) }
+}
+
+it('发给子活接头的说明和题面都先打码', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  const start = vi.spyOn(brain, 'start')
+  const send = vi.spyOn(brain, 'send')
+  const lane = new TaskRunner!(place, () => brain, { snapshot: () => [] })
+  lanes.push(lane)
+  const run = lane.run({ ...request('题面 password=FakeTestOnly'), instructions: '说明 password=AnotherFakeValue' })
+  await until(() => brain.sent)
+  brain.finish()
+  expect(await run).toMatchObject({ normal: true })
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ instructions: `说明 password=${MASK}` }))
+  expect(send).toHaveBeenCalledWith(`题面 password=${MASK}`)
+})
+
+it('子活题面只留在自己的档案，原生请求拒绝，缺结案时用这一轮推断', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, dir, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  const lane = TaskRunner && new TaskRunner(place, () => brain)
+  if (lane) lanes.push(lane)
+  const input = request()
+  const result = lane?.run(input)
+  if (lane) await until(() => brain.sent)
+  brain.emit({ t: 'ask', key: '同号', ask: { 种类: '选择题' } })
+  brain.emit({ t: 'say', itemId: '同号', text: '缺哪份清单？' })
+  brain.finish()
+  expect(brain.answers).toEqual([{ 允许: false }])
+  expect(await result).toMatchObject({ normal: true, outcome: { 结果: '问了你' }, text: '缺哪份清单？' })
+  expect(readLog(dir).entries).toEqual([])
+  expect(fs.existsSync(path.join(dir, '活', input.uuid, '对话'))).toBe(true)
+})
+
+it('合规未事件的窗口只提醒一次，恢复事件后再计时，提醒不释放进程', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  let now = 0
+  const remind = vi.fn()
+  const brain = new FakeBrain()
+  const lane = TaskRunner && new TaskRunner(place, () => brain, { now: () => now })
+  if (lane) lanes.push(lane)
+  const result = lane?.run({ ...request(), remind })
+  if (lane) await until(() => brain.sent)
+  const gap = 15 * 60 * 1000
+  now = gap - 1
+  lane?.pulse()
+  expect(remind).not.toHaveBeenCalled()
+  now++
+  lane?.pulse()
+  lane?.pulse()
+  expect(remind).toHaveBeenCalledTimes(1)
+  expect(lane?.busy('甲')).toBe(true)
+  brain.emit({ t: 'delta', itemId: '同号', text: '恢复了' })
+  now += gap
+  lane?.pulse()
+  expect(remind).toHaveBeenCalledTimes(2)
+  brain.finish()
+  await result
+})
+
+it('主动关闭没收到退出事件，已重挂的后代在退出前继续占位，复用的 PID 不会被清', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  let rows: ProcessInfo[] = [
+    { pid: 9001, ppid: 9000, group: 9001, started: '旧接头', command: 'claude' },
+    { pid: 9002, ppid: 9001, group: 9001, started: '旧工具', command: 'worker' }
+  ]
+  const wait = vi.fn(async (_pid: number) => false)
+  let now = 0
+  const lane = TaskRunner && new TaskRunner(place, (_id, _kind, watch) => {
+    watch(9001, true)
+    return brain
+  }, { snapshot: () => rows, wait, now: () => now })
+  if (lane) lanes.push(lane)
+  const result = lane?.run(request())
+  if (lane) await until(() => brain.sent)
+  lane?.pulse()
+  rows = [
+    { pid: 9001, ppid: 9000, group: 9009, started: '别的程序', command: 'other' },
+    { ...rows[1]!, ppid: 1 }
+  ]
+  brain.finish()
+  const done = await result
+  expect(brain.closed).toBe(true)
+  expect(wait.mock.calls.map(([pid]) => pid)).toEqual([9002])
+  expect(lane?.busy('甲')).toBe(true)
+  expect(done?.exited).toBe(false)
+  now = 4000
+  lane?.pulse()
+  expect(lane?.busy('甲')).toBe(true)
+  rows = [rows[0]!]
+  lane?.pulse()
+  now = 5999
+  lane?.pulse()
+  expect(lane?.busy('甲')).toBe(true)
+  now = 6000
+  lane?.pulse()
+  await done?.released
+  expect(lane?.busy('甲')).toBe(false)
+})
+
+it('默认关时不启动接头，也不创建子活档案', async () => {
+  vi.stubEnv('CREWDECK_TASKS', undefined)
+  const { place, dir, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const factory = vi.fn(() => new FakeBrain())
+  const lane = TaskRunner && new TaskRunner(place, factory)
+  if (lane) lanes.push(lane)
+  expect(await lane?.run(request())).toBeUndefined()
+  expect(factory).not.toHaveBeenCalled()
+  expect(fs.existsSync(path.join(dir, '活'))).toBe(false)
+})
+
+it('撤掉还没握手的子活，不发送内容，迟到事件不写进同名新员工', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, dir, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  brain.opened = () => {}
+  const lane = new TaskRunner!(place, () => brain)
+  lanes.push(lane)
+  const input = request()
+  const result = lane.run(input)
+  lane.stop(input.uuid)
+  await until(() => brain.closed)
+  fs.renameSync(dir, path.join(place.root, '旧员工'))
+  const next = writeEmployee(place.root, '甲', goodConfig({ 主脑: 'claude' }))
+  brain.opened()
+  brain.emit({ t: 'say', itemId: '同号', text: '旧员工的迟到回复' })
+  expect(await result).toMatchObject({ normal: false, exited: true })
+  expect(brain.sent).toBe(false)
+  expect(fs.existsSync(path.join(next, '活'))).toBe(false)
+})
+
+it('实际重挂的临时进程回收后才释放', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  const proc = spawn(process.execPath, ['-e', [
+    "const { spawn } = require('node:child_process')",
+    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })",
+    "child.unref()",
+    "console.log(child.pid)",
+    "setInterval(() => {}, 1000)"
+  ].join('\n')], { cwd: path.join(place.root, '项目'), detached: true })
+  const [out] = await once(proc.stdout, 'data')
+  const child = Number(String(out).trim())
+  try {
+    const lane = new TaskRunner!(place, (_id, _kind, watch) => {
+      watch(proc.pid, true)
+      brain.close = () => { proc.kill(); brain.closed = true }
+      return brain
+    })
+    lanes.push(lane)
+    const run = lane.run(request())
+    await until(() => brain.sent)
+    lane.pulse()
+    brain.finish()
+    const result = await run
+    await result?.released
+    expect(lane.busy('甲')).toBe(false)
+    expect(() => process.kill(child, 0)).toThrow()
+  } finally {
+    for (const pid of [proc.pid, child]) {
+      if (!pid) continue
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ }
+    }
+  }
+})
+
+it('重启尽力清理登记的进程，同名复用不清，等退出期间可领取新活', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const root = { pid: 9001, ppid: 1, group: 9001, started: '上一次', command: 'claude' }
+  const rows = [root, { ...root, pid: 9002, command: '别的程序', group: 9002 }]
+  fs.writeFileSync(path.join(place.state, '子活进程.json'), JSON.stringify([
+    { run: '上次', brain: 'claude', groups: [9001], processes: [root, { ...root, pid: 9002 }] }
+  ]))
+  let finishCleanup!: (exited: boolean) => void
+  const wait = vi.fn((_pid: number) => new Promise<boolean>((resolve) => { finishCleanup = resolve }))
+  const brain = new FakeBrain()
+  const factory = vi.fn(() => brain)
+  const lane = new TaskRunner!(place, factory, { snapshot: () => rows, wait })
+  lanes.push(lane)
+  const cleanup = lane.recover()
+  expect(wait.mock.calls.map(([pid]) => pid)).toEqual([9001])
+  expect(lane.ready()).toBe(true)
+  const result = lane.run(request())
+  await until(() => brain.sent)
+  brain.finish()
+  expect(await result).toMatchObject({ normal: true, exited: true })
+  finishCleanup(false)
+  await cleanup
+})
+
+it('已确认退出的子活也必须等满 2 秒才释放', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  let now = 0
+  const lane = new TaskRunner!(place, () => brain, { now: () => now, snapshot: () => [] })
+  lanes.push(lane)
+  const input = request()
+  const result = lane.run(input)
+  await until(() => brain.sent)
+  brain.finish()
+  const done = await result
+  expect(done?.exited).toBe(true)
+  now = 1999
+  lane.pulse()
+  expect(lane.busy('甲')).toBe(true)
+  await expect(lane.run(input)).rejects.toThrow('接头还没退出')
+  now = 2000
+  lane.pulse()
+  await done?.released
+  expect(lane.busy('甲')).toBe(false)
+})

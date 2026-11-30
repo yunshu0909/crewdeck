@@ -285,6 +285,8 @@ export function App() {
       } else if (l.t === 'queue') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 等你回答: l.等你回答 } : e)))
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 队列: l.队列 } }))
+      } else if (l.t === 'tasks') {
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 后台活: l.后台活 } : e)))
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
       } else if (l.t === 'go') {
@@ -648,7 +650,8 @@ export function App() {
                       const id = summary.id
                       onSent(id, await api.pickChoice(id, 序号, answers))
                     }}
-                    working={work === '在干活'}
+                    working={work === '在干活' || work === '在看后台的活'}
+                    {...(work === '在看后台的活' ? { busyText: work } : {})}
                     onOpen={(href) => void openLinkOrCard(href, summary.id)}
                     onRaw={(steps) => setOverlay({ 原始: steps })}
                     onResume={async () => {

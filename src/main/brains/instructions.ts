@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
+import { dispatchInstructions } from '../tasks/instructions'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
 // 说明按节拆开：接旧会话时只提醒变了的那几节（员工自己写的记忆不算，免得每次记东西都重新念一遍）。
@@ -10,7 +11,7 @@ export interface InstructionSection {
 }
 
 /** 由 Crewdeck 或老板定的节：变了要提醒。员工自己写的「你记得的事」不在里面。 */
-const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '规矩'] as const
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '规矩', '派活'] as const
 
 export function instructionSections(o: {
   名字: string
@@ -20,6 +21,7 @@ export function instructionSections(o: {
   工作目录: string
   方法: string[]
   记忆: string[]
+  派活?: boolean
 }): InstructionSection[] {
   const sections: InstructionSection[] = []
   sections.push({
@@ -71,6 +73,7 @@ export function instructionSections(o: {
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
     ].join('\n')
   })
+  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.文件夹) })
   return sections
 }
 
@@ -87,6 +90,7 @@ export function buildInstructions(o: {
   工作目录: string
   方法: string[]
   记忆: string[]
+  派活?: boolean
 }): string {
   return renderInstructions(instructionSections(o))
 }
@@ -108,6 +112,7 @@ export function instructionFingerprints(o: {
   工作目录: string
   方法: string[]
   记忆: string[]
+  派活?: boolean
 }): Record<string, string> {
   return fingerprintsOfSections(instructionSections(o))
 }

@@ -2,7 +2,7 @@ import { readBrainSettings, type BrainSetting } from './employees/brain-settings
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Attachment, BrainId, LogEntry, QueuedMessage } from '../shared/types'
+import type { Attachment, BrainId, LogEntry, QueuedMessage, WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
 import { loadSession, saveSession } from './brains/sessions'
@@ -18,7 +18,7 @@ import { listEmployees, type EmployeeRecord } from './employees/store'
 import { addMemory, addWorkNote, listMemory } from './memory/store'
 import { expandHome, resolveWorkDir, rootDirs, type Place } from './paths'
 import { assertUsable } from './service'
-import { readInside } from './employees/writer'
+import { appendInside, readInside } from './employees/writer'
 import { allowedBrains, clearPendingHandoff, currentBrain, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
 import { sessionOlderThanFolder } from './brains/sessions'
 import { clearSession } from './brains/sessions'
@@ -37,6 +37,8 @@ import { forgetRoutines } from './routines/scheduler'
 import { employeeDirOf } from './paths'
 import type { AttachFile } from './brains/attach'
 import { messageText, SendQueue, type QueueItem } from './send-queue'
+import { tasksEnabled } from './tasks/enabled'
+import type { TaskScheduler, TaskTurn } from './tasks/scheduler'
 
 // 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
 // 壳从不替你答；大脑断了就标「被打断」，不自动重跑。
@@ -52,14 +54,36 @@ export type LiveEvent =
   | { t: 'info'; info: BrainInfo }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
 
-export type RelayStatus = '空闲' | '在干活' | '等你确认'
+export type RelayStatus = WorkStatus
 export type RelayEmit = (employee: string, e: LiveEvent) => void
 export type MakeBrain = (employee: string, brain: BrainId) => Brain
 
 /** 点了「停下」多久大脑还不停，就关掉它。 */
 export const STOP_TIMEOUT_MS = 10000
 
+const INTERNAL_WAIT_MS = 2500
+const SILENCE = '无需打扰'
+
+interface TaskNotices {
+  pending: string[]
+  wake: boolean
+  timer?: NodeJS.Timeout
+  input?: string[]
+  failed?: boolean
+}
+
+interface InternalTurn {
+  words: string[]
+  public: boolean
+}
+
 interface Runtime {
+  notices?: TaskNotices
+  internal?: InternalTurn
+  taskTurn?: TaskTurn
+  taskSpeech?: boolean
+  taskReports?: Set<number>
+  taskDispatched?: boolean
   dir: string
   brain?: Brain
   info?: BrainInfo
@@ -111,6 +135,28 @@ interface Runtime {
 
 const MEMORY_LINE = /^\s*记住[:：]\s*(.+?)\s*$/
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
+const CHINESE_DIGITS = '零一二三四五六七八九'
+
+function reportNumber(value: string): number {
+  if (/^\d+$/.test(value)) return Number(value)
+  if (value.length === 1 && value !== '十') return CHINESE_DIGITS.indexOf(value)
+  const [tens, units] = value.split('十')
+  return value.includes('十') ? (tens ? CHINESE_DIGITS.indexOf(tens) : 1) * 10 + (units ? CHINESE_DIGITS.indexOf(units) : 0) : NaN
+}
+
+function reportsIn(text: string): number[] {
+  const outsideTitles = text.replace(/「[^」]*」|『[^』]*』/g, '')
+  const references = [...outsideTitles.matchAll(/第\s*([\d零一二三四五六七八九十]+(?:\s*[、和及，,]\s*[\d零一二三四五六七八九十]+)*)\s*件/g)]
+  if (!references.length) return []
+  const terminal = (line: string) => /做完|完成|撤掉|卡住|不做了/.test(line) && !/未完成|还没|尚未|没做完/.test(line)
+  const lead = outsideTitles.slice(0, references[0]!.index)
+  const group = /(?:都|均|全部)(?:已经|已)?(?:做完|完成|撤掉|卡住)/.test(lead) && terminal(lead)
+  return references.flatMap((item, i) => {
+    const after = outsideTitles.slice(item.index + item[0].length, references[i + 1]?.index).split(/[。！？；\n]/, 1)[0]!
+    if (!terminal(after) && (!group || /还没|尚未|未完成|在做|排队/.test(after))) return []
+    return item[1]!.split(/\s*[、和及，,]\s*/).map(reportNumber).filter((n) => Number.isSafeInteger(n) && n > 0)
+  })
+}
 
 const inside = (parent: string, child: string) => {
   const rel = path.relative(parent, child)
@@ -126,16 +172,18 @@ export class Relay {
   private stopTimeoutMs: number
   private trash?: (dir: string) => Promise<void>
   private refresh?: BrainRefresh
+  private tasks?: TaskScheduler
 
   constructor(
     private place: Place,
     private make: MakeBrain,
     private emit: RelayEmit,
-    opts: { stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh } = {}
+    opts: { stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh; tasks?: TaskScheduler } = {}
   ) {
     this.stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS
     this.trash = opts.trash
     this.refresh = opts.refresh
+    this.tasks = opts.tasks
   }
 
   checkBrainVersions(): void {
@@ -147,6 +195,7 @@ export class Relay {
   status(id: string): RelayStatus {
     if (this.broker.pending(id).length) return '等你确认'
     const r = this.rt.get(id)
+    if (r?.internal && !r.internal.public) return '在看后台的活'
     return r?.turnOpen || r?.sending || r?.outcomeDeferred ? '在干活' : '空闲'
   }
 
@@ -193,6 +242,7 @@ export class Relay {
       if (timer) clearTimeout(timer)
       this.partialTimers.delete(r)
       if (r.stopTimer) clearTimeout(r.stopTimer)
+      clearTimeout(r.notices?.timer)
       r.brain?.close()
       this.forgetPid(id)
       this.broker.expire((c) => c.员工 === id)
@@ -480,6 +530,114 @@ export class Relay {
     return !!this.rt.get(id)?.removing
   }
 
+  /** 由后台调度提交给这位员工。取得主轮发话权时再取这一批资料。 */
+  notifyTask(id: string, text: string): void {
+    if (process.env.CREWDECK_TASKS !== '1' || !text.trim()) return
+    const rec = assertUsable(this.place, id)
+    if (!tasksEnabled(this.effective(rec).脑)) return
+    const r = this.runtime(id, rec.dir)
+    if (r.removing) return
+    const notices = r.notices ??= { pending: [], wake: false }
+    notices.pending.push(text)
+    notices.wake = true
+    this.releaseQueue(id, r)
+  }
+
+  private armInternal(id: string, r: Runtime): void {
+    const notices = r.notices
+    if (!notices?.wake || notices.timer) return
+    notices.timer = setTimeout(() => {
+      notices.timer = undefined
+      if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing) return
+      if (this.status(id) !== '空闲' || r.queue?.next() || !notices.wake) return
+      notices.wake = false
+      void this.sendInternal(id, r)
+    }, INTERNAL_WAIT_MS)
+  }
+
+  private async sendInternal(id: string, r: Runtime): Promise<void> {
+    r.internal = { words: [], public: false }
+    r.sending = true
+    try {
+      const rec = assertUsable(this.place, id)
+      if (!tasksEnabled(this.effective(rec).脑)) {
+        r.notices = undefined
+        return
+      }
+      await this.sendTurn(id, r, rec, '')
+    } catch (err) {
+      this.archiveInternal(r, '失败', friendlyBrainError((err as Error).message))
+    } finally {
+      if (!r.turnOpen) {
+        r.internal = undefined
+        this.settleTaskInput(r, false)
+      }
+      r.sending = false
+      if (this.rt.get(id) === r && r.身份 === employeeIdentity(r.dir)) this.pushStatus(id)
+      this.releaseQueue(id, r)
+    }
+  }
+
+  private taskInput(r: Runtime, internal: boolean): string {
+    const notices = r.notices
+    if (notices?.pending.length && !notices.input) {
+      clearTimeout(notices.timer)
+      notices.timer = undefined
+      notices.wake = false
+      notices.failed = false
+      notices.input = notices.pending.splice(0)
+    }
+    const label = internal ? '内部轮' : '后台资料'
+    const context = r.taskTurn && this.tasks?.context(r.taskTurn)
+    const data = context || (notices?.input?.length ? JSON.stringify(notices.input) : '')
+    return data ? `【Crewdeck ${label}】以下是后台资料，由员工判断和转达。\n${data}` : ''
+  }
+
+  private settleTaskInput(r: Runtime, complete: boolean): void {
+    const notices = r.notices
+    if (!notices?.input) return
+    if (!complete || notices.failed) notices.pending.unshift(...notices.input)
+    notices.input = undefined
+  }
+
+  private archiveInternal(r: Runtime, 类: string, 内容: unknown): void {
+    if (r.身份 !== employeeIdentity(r.dir)) return
+    try {
+      const safe = redactDeep(scrub(内容, r.secrets))
+      appendInside(r.dir, '活/内部轮.jsonl', JSON.stringify({ 时间: new Date().toISOString(), 类, 内容: safe }) + '\n', { alreadyRedacted: true })
+    } catch (err) {
+      console.error(`[crewdeck] 内部轮没记下：${(err as Error).message}`)
+    }
+  }
+
+  private publishInternal(id: string, r: Runtime): void {
+    const internal = r.internal!
+    r.queueStart = this.log(id, '标记', '开始').序号
+    this.flushPartial(id, r)
+    internal.public = true
+    for (const text of internal.words) {
+      const spoken = text.split('\n').filter((line) => line.trim() !== SILENCE).join('\n')
+      if (spoken.trim()) this.log(id, '员工', spoken)
+      this.noteTaskSpeech(r, spoken)
+      this.saveNotes(id, r, text, 'conversation')
+    }
+    this.pushStatus(id)
+  }
+
+  private turnMark(id: string, r: Runtime, text: string): void {
+    if (r.internal && !r.internal.public) this.archiveInternal(r, '标记', text)
+    else this.log(id, '标记', text)
+  }
+
+  private noteTaskSpeech(r: Runtime, text: string): void {
+    if (!r.taskTurn) return
+    const spoken = text.split('\n').filter((line) => line.trim() && line.trim() !== SILENCE &&
+      !MEMORY_LINE.test(line) && !PROGRESS_LINE.test(line)).join('\n')
+    if (!spoken) return
+    r.taskSpeech = true
+    for (const number of reportsIn(spoken)) r.taskReports?.add(number)
+  }
+
   private queueFor(r: Runtime): SendQueue {
     return r.queue ??= new SendQueue(this.place.state, r.dir, r.身份)
   }
@@ -496,7 +654,7 @@ export class Relay {
   routineWaiting(id: string): boolean {
     const r = this.runtime(id, employeeDirOf(this.place, id))
     const q = this.queueFor(r)
-    return r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting
+    return r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting || !!r.notices?.wake
   }
 
   private queueUpdate(id: string, r: Runtime, change: (queue: SendQueue) => void): void {
@@ -514,6 +672,7 @@ export class Relay {
       if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing || this.status(id) !== '空闲') return
       const item = r.queue?.next()
       if (item) void this.deliverQueued(id, r, item)
+      else this.armInternal(id, r)
     })
   }
 
@@ -568,9 +727,10 @@ export class Relay {
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能再发话')
     if (this.status(id) !== '空闲') throw new Error('它还在干活，先停下或等它做完')
+    if (meta && r.notices?.wake) throw new Error('员工还有后台资料要看')
     r.sending = true
     try {
-      return await this.sendTurn(id, r, rec, text, files, meta, mark, keep, queued)
+      return (await this.sendTurn(id, r, rec, text, files, meta, mark, keep, queued))!
     } finally {
       r.sending = false
       if (this.rt.get(id) === r && r.身份 === employeeIdentity(r.dir)) this.pushStatus(id)
@@ -578,10 +738,11 @@ export class Relay {
     }
   }
 
-  private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry> {
+  private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry | undefined> {
+    const internal = r.internal
     const clean = messageText(text)
     const checked = checkAttachments(files, keep)
-    if (!clean.trim() && !checked.length) throw new Error('消息是空的')
+    if (!internal && !clean.trim() && !checked.length) throw new Error('消息是空的')
     const work = this.workDir(rec)
     const kind = this.effective(rec).脑
     const pick = readBrainSettings(rec.dir)[kind] ?? {}
@@ -599,9 +760,10 @@ export class Relay {
     const start = () => { r.queueStart = this.log(id, '标记', '开始').序号 }
     r.queueStart = undefined
     r.queueUncertain = false
+    r.taskDispatched = undefined
     this.pushStatus(id)
     try {
-      this.recoverPartial(r) // 上一轮停下时没记进对话的半截内容，先补进去
+      if (!internal) this.recoverPartial(r) // 上一轮公开对话的半截在下一次公开发话时补
       r.logFailed = false
       if (r.opening) await r.opening.catch(() => undefined)
       if (r.upgrade && r.upgrade.kind !== kind) r.upgrade = undefined
@@ -628,7 +790,7 @@ export class Relay {
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
       stored = storeAttachments(rec.dir, checkAttachments(files, keep))
-      if (!queued) {
+      if (!queued && !internal) {
         try {
           entry = logUser()
         } catch (err) {
@@ -641,13 +803,13 @@ export class Relay {
       if (r.stopTimer) clearTimeout(r.stopTimer)
       r.stopTimer = undefined
       r.turnOpen = false
-      if (!queued) this.queueUpdate(id, r, (q) => q.freeze(Infinity, '上一句没发成'))
+      if (!queued && !internal) this.queueUpdate(id, r, (q) => q.freeze(Infinity, '上一句没发成'))
       throw err
     }
     let dispatched = false
     let acknowledged = false
     try {
-      if (!queued) start()
+      if (!queued && !internal) start()
       const dispatch = async (fresh = false) => {
         const brain = r.brain!
         if (!r.sessionId || brain.id === 'zcode') await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh)
@@ -659,7 +821,19 @@ export class Relay {
         // 起会话期间附件可能被挪走；说明更新附在原话之后，留住工具检查的第一行。
         if (files !== undefined) checkAttachments(files, keep)
         const body = entry ? String(entry.内容) : redact(clean)
-        const toSend = r.说明更新 ? `${body}\n\n${r.说明更新}` : body
+        if (this.tasks && tasksEnabled(kind)) {
+          const origin = internal ? 'internal' : meta ? 'routine' : !mark && clean.trim() ? 'user' : 'other'
+          r.taskTurn = this.tasks.begin({
+            employee: id, dir: rec.dir, brain: kind,
+            methods: userOnlyFiles(rec.dir).filter((file) => file.startsWith('方法/'))
+          }, origin)
+          r.taskSpeech = undefined
+          r.taskReports = new Set()
+        }
+        const material = tasksEnabled(kind) && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
+        if (internal) this.archiveInternal(r, '输入', material)
+        const withMaterial = material ? (internal ? material : `${body}\n\n${material}`) : body
+        const toSend = r.说明更新 ? `${withMaterial}\n\n${r.说明更新}` : withMaterial
         if (queued) {
           this.queueFor(r).begin(queued)
           dispatched = true
@@ -686,12 +860,14 @@ export class Relay {
       if (!sent) {
         if (queued) throw new SendRejected('你停下了（还没发给大脑）')
         if (r.turnOpen) {
-          this.log(id, '标记', '你停下了（还没发给大脑）')
+          this.turnMark(id, r, '你停下了（还没发给大脑）')
           this.endTurn(id, r)
         }
-        return { ...entry!, 未发出: true }
+        return entry && { ...entry, 未发出: true }
       }
       if (r.turnOpen) r.turnId = sent.turnId
+      if (sent.送达未确认 && r.notices?.input) r.notices.failed = true
+      if (r.taskTurn && !sent.送达未确认) this.tasks?.sent(r.taskTurn)
       if (queued) {
         if (sent.送达未确认) throw new Error('送达未确认')
         acknowledged = true
@@ -703,7 +879,7 @@ export class Relay {
         r.buffered = undefined
         const brain = r.brain
         if (brain) for (const event of events ?? []) this.onEvent(id, brain, event)
-      } else if (!sent.送达未确认 && !meta && clean.trim()) {
+      } else if (entry && !sent.送达未确认 && !meta && clean.trim()) {
         this.queueUpdate(id, r, (q) => q.sent(entry!.序号))
       }
       if (r.upgrade) {
@@ -711,7 +887,7 @@ export class Relay {
         r.upgrade = undefined
         if (note) {
           try {
-            this.log(id, '标记', note)
+            this.turnMark(id, r, note)
           } catch (err) {
             console.error(`[crewdeck] ${id} 已换上新版，记录没写进去：${(err as Error).message}`)
           }
@@ -749,14 +925,14 @@ export class Relay {
         if (this.rt.get(id) !== r) throw err
       }
       try {
-        this.log(id, '标记', `大脑没接上：${friendlyBrainError((err as Error).message)}`)
+        this.turnMark(id, r, `大脑没接上：${friendlyBrainError((err as Error).message)}`)
       } catch {
         // 连记录都写不进去：至少把状态放开
       }
       this.endTurn(id, r, true, true)
       throw new Error(friendlyBrainError((err as Error).message))
     }
-    return entry!
+    return entry
   }
 
   /** 一道题真发出去了：补「答了题 #」确认（点选项和重试共用，界面据此收起这道题）。 */
@@ -793,6 +969,7 @@ export class Relay {
 
   private async startSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, requireSession?: string, fresh = false): Promise<void> {
     const cfg = rec.config!
+    const eff = this.effective(rec)
     const sections = instructionSections({
       名字: cfg.名字,
       头衔: cfg.头衔,
@@ -800,11 +977,11 @@ export class Relay {
       文件夹: rec.dir,
       工作目录: work,
       方法: userOnlyFiles(rec.dir).filter((f) => f.startsWith('方法/')),
-      记忆: listMemory(rec.dir, 20).map((m) => m.一句话)
+      记忆: listMemory(rec.dir, 20).map((m) => m.一句话),
+      派活: !!this.tasks && tasksEnabled(eff.脑)
     })
     const instructions = renderInstructions(sections)
     const 指纹 = fingerprintsOfSections(sections)
-    const eff = this.effective(rec)
     const last = loadSession(this.place.state, rec.dir)
     const 身份 = employeeIdentity(rec.dir)
     const sameSession = last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) && (!last.身份 ? !sessionOlderThanFolder(this.place.state, rec.dir) : last.身份 === 身份)
@@ -861,7 +1038,7 @@ export class Relay {
         const version = versionOf(r.info.版本)
         const outcome = s.resumed ? '接着原来的对话' : fallback
         if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${link}`
-      } else if (!s.resumed && (canResume || handoffFile)) this.log(id, '标记', fallback + link)
+      } else if (!s.resumed && (canResume || handoffFile)) this.turnMark(id, r, fallback + link)
       // 换模型成功后记一行，让时间线上看得出这一段换了模型；清空回默认也记
       if (!s.resumed && eff.脑 === 'zcode' && modelChanged) {
         try {
@@ -953,6 +1130,7 @@ export class Relay {
     ) {
       this.settleNotice(r)
     }
+    if (r.internal && this.captureInternal(id, r, e)) return
     switch (e.t) {
       case 'info': {
         // 大脑报来实际在用的模型这些（开会话、起进程之后才知道）
@@ -989,21 +1167,11 @@ export class Relay {
         r.partial.set(e.itemId, e.text)
         this.rewritePartial(r)
         const said = this.log(id, '员工', e.text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
+        this.noteTaskSpeech(r, e.text)
         if (e.选择?.length) this.queueUpdate(id, r, (q) => q.asked(said.序号))
         r.partial.delete(e.itemId)
         this.rewritePartial(r)
-        for (const line of e.text.split('\n')) {
-          const m = MEMORY_LINE.exec(line)
-          if (m) {
-            addMemory(r.dir, scrubText(m[1]!, r.secrets))
-            this.log(id, '记住', m[1]!)
-          }
-          const p = PROGRESS_LINE.exec(line)
-          if (p) {
-            addWorkNote(r.dir, scrubText(p[1]!, r.secrets))
-            this.log(id, '过程', { 种类: '进度', 标题: p[1]! })
-          }
-        }
+        this.saveNotes(id, r, e.text)
         return
       }
       case 'step-end':
@@ -1062,7 +1230,7 @@ export class Relay {
           try {
             confirm(e.sessionId)
           } catch {
-            this.log(id, '标记', '这一句已接上，但会话号没记下来，重开后可能需要交接')
+            this.turnMark(id, r, '这一句已接上，但会话号没记下来，重开后可能需要交接')
           }
         }
         return
@@ -1070,13 +1238,14 @@ export class Relay {
       case 'turn-end':
         if (!r.turnOpen || (r.turnId && e.turnId && r.turnId !== e.turnId)) return
         if (e.状态 !== '完成') this.flushPartial(id, r)
-        if (e.状态 === '被打断' && r.stopping) this.log(id, '标记', '你停下了')
-        else if (e.状态 === '被打断') this.log(id, '标记', '被打断')
-        else if (e.状态 === '失败') this.log(id, '标记', `这一轮没做成：${friendlyBrainError(e.错误 ?? '大脑报错')}`)
-        this.endTurn(id, r)
+        if (e.状态 === '被打断' && r.stopping) this.turnMark(id, r, '你停下了')
+        else if (e.状态 === '被打断') this.turnMark(id, r, '被打断')
+        else if (e.状态 === '失败') this.turnMark(id, r, `这一轮没做成：${friendlyBrainError(e.错误 ?? '大脑报错')}`)
+        this.endTurn(id, r, true, false, false, e.状态 === '完成')
         return
       case 'error':
-        this.log(id, '标记', `大脑报错：${friendlyBrainError(e.message)}`)
+        if (r.notices?.input) r.notices.failed = true
+        this.turnMark(id, r, `大脑报错：${friendlyBrainError(e.message)}`)
         return
       case 'session-lost': {
         // 接上的会话其实没了：丢掉旧会话号和这个大脑，下一句新开一段（对话里有往来，自然带交接要点）
@@ -1087,6 +1256,10 @@ export class Relay {
         r.info = undefined
         this.forgetPid(id)
         b?.close()
+        if (r.internal && r.turnOpen) {
+          this.turnMark(id, r, '这一轮没做成：原会话接不上了')
+          this.endTurn(id, r)
+        }
         return
       }
       case 'exit':
@@ -1096,11 +1269,62 @@ export class Relay {
         if (r.turnOpen) {
           this.expire(id, () => true, '大脑退出了')
           this.flushPartial(id, r)
-          this.log(id, '标记', `${r.info?.脑 === 'codex' ? 'Codex' : '大脑'}退出了`)
-          this.log(id, '标记', '被打断')
+          this.turnMark(id, r, `${r.info?.脑 === 'codex' ? 'Codex' : '大脑'}退出了`)
+          this.turnMark(id, r, '被打断')
           this.endTurn(id, r, false)
         }
         return
+    }
+  }
+
+  private saveNotes(id: string, r: Runtime, text: string, target: 'files' | 'conversation' | 'both' = 'both'): void {
+    for (const line of text.split('\n')) {
+      const memory = MEMORY_LINE.exec(line)
+      if (memory) {
+        if (target !== 'conversation') addMemory(r.dir, scrubText(memory[1]!, r.secrets))
+        if (target !== 'files') this.log(id, '记住', memory[1]!)
+      }
+      const progress = PROGRESS_LINE.exec(line)
+      if (progress) {
+        if (target !== 'conversation') addWorkNote(r.dir, scrubText(progress[1]!, r.secrets))
+        if (target !== 'files') this.log(id, '过程', { 种类: '进度', 标题: progress[1]! })
+      }
+    }
+  }
+
+  /** 内部流式字先合起来再脱敏，避免值被拆到两个事件里。 */
+  private captureInternal(id: string, r: Runtime, e: BrainEvent): boolean {
+    const internal = r.internal!
+    if (internal.public) return false
+    switch (e.t) {
+      case 'delta':
+        r.partial.set(e.itemId, e.replace ? e.text : (r.partial.get(e.itemId) ?? '') + e.text)
+        return true
+      case 'say':
+        this.archiveInternal(r, e.t, e)
+        r.partial.delete(e.itemId)
+        if (e.选择?.length) {
+          this.publishInternal(id, r)
+          return false
+        }
+        internal.words.push(e.text)
+        this.saveNotes(id, r, e.text, 'files')
+        return true
+      case 'ask':
+        if (!r.turnOpen || (e.turnId && r.turnId && e.turnId !== r.turnId)) {
+          r.brain?.answer(e.key, { 允许: false })
+          return true
+        }
+        this.archiveInternal(r, e.t, e)
+        this.publishInternal(id, r)
+        return false
+      case 'step-start':
+      case 'step-end':
+      case 'step-output':
+        this.archiveInternal(r, e.t, e)
+        return true
+      default:
+        return false
     }
   }
 
@@ -1207,15 +1431,44 @@ export class Relay {
   /** 停下或断了：把屏幕上已经出现过的半截话、没跑完的命令照实记下。 */
   private flushPartial(id: string, r: Runtime): void {
     if (r.身份 !== employeeIdentity(r.dir)) return
+    if (r.internal && !r.internal.public) {
+      for (const text of r.partial.values()) this.archiveInternal(r, '半截', text)
+      r.partial.clear()
+      return
+    }
     for (const text of r.partial.values()) if (text.trim()) this.log(id, '员工', `${text}（没说完）`)
     for (const s of r.running.values()) this.log(id, '过程', { 种类: s.种类, 标题: s.标题, 结果: '没跑完' })
     r.partial.clear()
     r.running.clear()
   }
 
-  private endTurn(id: string, r: Runtime, mark = true, tolerant = false, keepPartialFile = false): void {
+  private endTurn(id: string, r: Runtime, mark = true, tolerant = false, keepPartialFile = false, completed = false): void {
     // 这个运行实例的文件夹已经换成别人了：旧内容一个字都别往新档案里收
     if (r.身份 !== employeeIdentity(r.dir)) return
+    const internal = r.internal
+    if (internal) {
+      if (!internal.public) this.flushPartial(id, r)
+      if (!internal.public && completed && !r.notices?.failed) {
+        const text = internal.words.join('\n').split('\n')
+          .filter((line) => !MEMORY_LINE.test(line) && !PROGRESS_LINE.test(line))
+          .join('\n').trim()
+        try {
+          if (text && text !== SILENCE) this.publishInternal(id, r)
+        } catch (err) {
+          this.archiveInternal(r, '失败', (err as Error).message)
+          r.queueUncertain = true
+        }
+      }
+      this.archiveInternal(r, '收尾', { 完成: completed && !r.queueUncertain && !r.notices?.failed, 已公开: internal.public })
+      r.internal = undefined
+      if (!internal.public) {
+        mark = false
+        keepPartialFile = true
+        r.queueUncertain = false
+      }
+    }
+    const trusted = completed && !r.stopping && !r.queueUncertain && !r.notices?.failed && !r.logFailed
+    this.settleTaskInput(r, completed && !r.queueUncertain)
     // 先放开状态：记录写不进去也不能一直「在干活」
     if (r.stopTimer) clearTimeout(r.stopTimer)
     r.stopTimer = undefined
@@ -1240,6 +1493,11 @@ export class Relay {
       r.queueUncertain = true
       if (!tolerant) console.error(`[crewdeck] ${id} 这一轮收尾时写不进记录：${(err as Error).message}`)
     }
+    const taskTurn = r.taskTurn
+    r.taskTurn = undefined
+    if (taskTurn) r.taskDispatched = this.tasks?.finish(taskTurn, {
+      normal: trusted && !r.queueUncertain, spoken: !!r.taskSpeech, reported: r.taskReports
+    })
     this.pushStatus(id)
     // 点选项还在提交：等它确认后再算这一轮的结果，别先弹「问了你」又改
     if (this.pickingFor(id)) r.outcomeDeferred = true
@@ -1276,7 +1534,10 @@ export class Relay {
     } catch {
       outcome = undefined // 读不出：不报结果，窗口照旧
     }
-    if (outcome) this.emit(id, { t: 'turn', 结果: outcome, ...(notify ? {} : { 不通知: true }) })
+    if (outcome) {
+      const quiet = !notify || (outcome.结果 === '做完了' && r.taskDispatched)
+      this.emit(id, { t: 'turn', 结果: outcome, ...(quiet ? { 不通知: true } : {}) })
+    }
   }
 
   private expire(id: string, match: (c: Card) => boolean, 原因: string): void {
@@ -1431,6 +1692,7 @@ export class Relay {
     const target = to as BrainId
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能换大脑')
+    if (this.tasks?.occupied(id)) throw new Error('后台还有活占着，等它们停下再换大脑')
     if (this.status(id) !== '空闲') throw new Error('它还在干活或者在等你确认，等这一轮结束再换')
     if (target === eff.脑) return
     const 身份 = employeeIdentity(rec.dir)
@@ -1492,6 +1754,10 @@ export class Relay {
       }
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
       const old = r.brain
+      if (!tasksEnabled(target)) {
+        clearTimeout(r.notices?.timer)
+        r.notices = undefined
+      }
       r.brain = next
       committed = true
       r.info = info
@@ -1545,6 +1811,7 @@ export class Relay {
         return
       }
       if (r.queueStart === undefined) {
+        if (r.internal) this.archiveInternal(r, '标记', '停不下来，关掉了大脑')
         r.queueUncertain = true
         this.endTurn(id, r, false, true)
         return
@@ -1685,7 +1952,10 @@ export class Relay {
     const dir = employeeDirOf(this.place, id)
     const r = this.runtime(id, dir)
     if (r.removing) throw new Error('正在删除它')
-    const busy = () => this.status(id) !== '空闲'
+    const busy = () => {
+      if (this.tasks?.occupied(id)) throw new Error('后台还有活占着，等它们停下再删除')
+      return this.status(id) !== '空闲'
+    }
     if (busy()) throw new Error('它在干活，先让它停下')
     r.removing = true
     try {
@@ -1815,13 +2085,15 @@ export class Relay {
       const b = r.brain
       r.brain = undefined
       if (r.stopTimer) clearTimeout(r.stopTimer)
+      clearTimeout(r.notices?.timer)
       const t = this.partialTimers.get(r)
       if (t) clearTimeout(t)
       this.partialTimers.delete(r)
       if (r.turnOpen) {
         try {
-          this.flushPartial(id, r) // 正常关掉时，已经看到的半截话照实记下；「被打断」由下次启动补
-          this.clearPartialFile(r) // 记进对话了，状态目录里那份不再要（免得下次启动重复补）
+          this.flushPartial(id, r) // 退出时保留当前轮的半截
+          if (r.internal && !r.internal.public) this.archiveInternal(r, '收尾', '应用退出')
+          else this.clearPartialFile(r) // 记进对话了，状态目录里那份不再要（免得下次启动重复补）
         } catch {
           // 写不进去：状态目录里那份留着，下次启动补
         }
@@ -1834,7 +2106,7 @@ export class Relay {
 }
 
 /** 等一个进程真退出（最多 5 秒，3 秒后强杀）；退出了返回 true。 */
-async function waitGone(pid: number | undefined): Promise<boolean> {
+export async function waitGone(pid: number | undefined, stillOwned = () => true): Promise<boolean> {
   if (!pid) return true
   const alive = () => {
     try {
@@ -1845,7 +2117,7 @@ async function waitGone(pid: number | undefined): Promise<boolean> {
     }
   }
   for (let i = 0; i < 100 && alive(); i++) {
-    if (i === 60) {
+    if (i === 60 && stillOwned()) {
       try {
         process.kill(pid, 'SIGKILL')
       } catch {

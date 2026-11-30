@@ -418,6 +418,7 @@ export function Timeline(props: {
   live?: LiveView
   /** 这会儿在干活（这一轮的过程先不收成一行，最下面出「正在干」的小块）。 */
   working?: boolean
+  busyText?: string
   onAnswer: (card: string, a: CardAnswer) => Promise<void>
   /** 点回话里的选择题：序号是那条回话，answers 是每题选的选项。 */
   onPick?: (序号: number, answers: string[]) => Promise<void>
@@ -668,7 +669,7 @@ export function Timeline(props: {
               </div>
             )}
             <Typing
-              text={`${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
+              text={props.busyText ?? `${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
             />
           </>
         )}

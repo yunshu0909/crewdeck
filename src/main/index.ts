@@ -30,7 +30,11 @@ import { choiceState } from '../shared/choice'
 import { readNotify, writeNotify } from './settings'
 import { Notifier, type Shown } from './notify'
 import { hiredList } from './employees/hired'
-import { Routines } from './routines/scheduler'
+import { Routines, routineEnded } from './routines/scheduler'
+import { tasksEnabled } from './tasks/enabled'
+import { TaskRunner } from './tasks/runner'
+import { TaskScheduler } from './tasks/scheduler'
+import type { WatchProcess } from './tasks/processes'
 import { listEmployees } from './employees/store'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
@@ -69,7 +73,7 @@ function start(): void {
   let bootError: string | undefined
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
-  const makeBrain = (employee: string, b: BrainId): Brain => {
+  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess): Brain => {
     // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
     let env: NodeJS.ProcessEnv = process.env
     try {
@@ -84,7 +88,7 @@ function start(): void {
     if (b === 'codex') {
       const program = locateProgram('codex')
       if (!program) throw new Error('找不到 Codex：先装好，在终端里跑一次 codex login')
-      return new CodexBrain(program, env)
+      return new CodexBrain(program, env, watch)
     }
     if (b === 'dsh') {
       const program = locateProgram('dsh')
@@ -102,7 +106,7 @@ function start(): void {
     if (b === 'claude') {
       const program = locateProgram('claude')
       if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
-      return new ClaudeBrain(program, env)
+      return new ClaudeBrain(program, env, watch)
     }
     const program = locateProgram('zcode')
     if (!program) throw new Error('找不到 ZCode（zcode）：请先在终端装好并配好模型')
@@ -214,6 +218,27 @@ function start(): void {
     }
     await shell.trashItem(dir)
   }
+  const taskRunner = new TaskRunner(place, makeBrain, { now: () => nowOverride ?? Date.now() })
+  const tasks = new TaskScheduler(taskRunner, {
+    wake: ({ employee }) => {
+      try {
+        relay.notifyTask(employee, '你的后台活有新消息')
+      } catch {
+        // 员工的设置可能刚改动、正在等过目，资料保留到下一次实际发话。
+      }
+    },
+    mark: ({ employee }, text) => {
+      try {
+        relay.mark(employee, text)
+        notifier.touched(employee)
+      } catch (err) {
+        console.error(`[crewdeck] 派活回执没存下：${(err as Error).message}`)
+      }
+    },
+    changed: ({ employee, brain }) => {
+      if (tasksEnabled(brain)) send({ t: 'tasks', 员工: employee, 后台活: tasks.count(employee) })
+    }
+  })
   const relay = new Relay(place, makeBrain, (employee, e) => {
     send({ 员工: employee, ...e })
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
@@ -225,7 +250,7 @@ function start(): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash, refresh: new BrainRefresh() })
+  }, { trash, refresh: new BrainRefresh(), tasks })
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟（CREWDECK_NOW 或 __crewdeckSetNow）、手动看一遍（__crewdeckTickRoutines）
   let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
@@ -245,7 +270,7 @@ function start(): void {
         return []
       }
     },
-    status: (id) => (relay.isRemoving(id) ? '删除中' : relay.status(id)),
+    status: (id) => (quitting || relay.isRemoving(id) ? '删除中' : relay.status(id)),
     waiting: (id) => relay.routineWaiting(id),
     send: async (id, text, meta) => {
       await relay.send(id, text, undefined, meta)
@@ -263,6 +288,10 @@ function start(): void {
           at = tail.findLastIndex(hit)
         }
         if (at < 0) return 'none'
+        if (process.env.CREWDECK_TASKS === '1') {
+          const rec = readEmployee(id, dir)
+          if (rec.config && tasksEnabled(relay.effective(rec).脑)) return routineEnded(tail, at) ? 'done' : 'cut'
+        }
         return tail.slice(at).some((e) => e.类 === '标记' && e.内容 === '结束') ? 'done' : 'cut'
       } catch {
         return 'done'
@@ -290,7 +319,8 @@ function start(): void {
   app.on('before-quit', (ev) => {
     if (quitting) return
     // 照带话那边真在干的算（文件夹刚被挪走的也算）
-    const busy = relay.busy()
+    const childBusy = tasks.busy()
+    const busy = [...new Set([...relay.busy(), ...childBusy])]
     if (busy.length) {
       const names = busy.map((id) => {
         try {
@@ -311,7 +341,12 @@ function start(): void {
     }
     quitting = true
     clearInterval(versionTimer)
+    tasks.stopTaking()
     relay.shutdown()
+    if (childBusy.length) {
+      ev.preventDefault()
+      void taskRunner.shutdown().finally(() => app.quit())
+    }
   })
   app.on('activate', () => showWindow())
 
@@ -341,6 +376,7 @@ function start(): void {
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args) => {
       if (!trusted(event)) throw new Error('不认这个来源')
+      if (quitting) throw new Error('Crewdeck 正在退出')
       return fn(...args)
     })
   }
@@ -367,8 +403,15 @@ function start(): void {
     lastChiefIdentity = now
   }
 
+  const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
+    if (process.env.CREWDECK_TASKS !== '1') return list
+    return list.map((s) => s.当前大脑 && tasksEnabled(s.当前大脑) ? { ...s, 后台活: tasks.count(s.id) } : s)
+  }
+
   handle('crewdeck:list', () => {
-    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答 }))
+    const list = withTaskCounts(service.list(place).map((s) => ({
+      ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答
+    })))
     syncChief(list)
     return list
   })
@@ -435,7 +478,13 @@ function start(): void {
       ...(eff?.脑 === 'claude' ? { 能选: FIXED_CHOICES.claude } : {})
     }
   })
-  handle('crewdeck:switch', (id, to) => relay.switchBrain(String(id), to))
+  handle('crewdeck:switch', async (id, to) => {
+    const employee = String(id)
+    await relay.switchBrain(employee, to)
+    if (process.env.CREWDECK_TASKS === '1' && isBrain(to)) {
+      send({ t: 'tasks', 员工: employee, 后台活: tasksEnabled(to) ? tasks.count(employee) : undefined })
+    }
+  })
   handle('crewdeck:brain-setting', (id, brain, s) => {
     if (!isBrain(brain)) throw new Error('不认识这个大脑')
     const o = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
@@ -466,14 +515,14 @@ function start(): void {
   handle('crewdeck:stop', (id) => relay.stop(String(id)))
   handle('crewdeck:create-demo', () => {
     notifier.forget('演练员工') // 以前删掉过的演练员工留下的点不接给新的
-    return service.createDemo(place, TEMPLATES)
+    return withTaskCounts(service.createDemo(place, TEMPLATES))
   })
   handle('crewdeck:set-routine', (id, 任务, 开着) => service.setRoutine(place, routines, String(id), 任务, 开着))
   handle('crewdeck:remove', async (id) => {
     service.assertRemovable(place, String(id))
     await relay.remove(String(id))
     notifier.forget(String(id)) // 它的没看的点不留
-    return service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+    return withTaskCounts(service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
   })
   handle('crewdeck:restore-chief', () => {
     const dir = path.join(rootDirs(place.root).employees, '总管') // 文件夹这会儿可能还没建，不能用 employeeDirOf
@@ -485,11 +534,11 @@ function start(): void {
       routines.forget('总管') // 旧总管的例行任务停用/队列不接给新总管
       notifier.forget('总管') // 以前那份没看的点不带过来
     }
-    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+    const list = withTaskCounts(service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
     syncChief(list)
     return { 员工: list, 新建 }
   })
-  handle('crewdeck:rename', (id, name) => service.rename(place, String(id), name))
+  handle('crewdeck:rename', (id, name) => withTaskCounts(service.rename(place, String(id), name)))
   handle('crewdeck:drafts', () => service.listDrafts(place, path.join(TEMPLATES, '空白员工')))
   handle('crewdeck:hire', (id, 凭据) => {
     // 总管这一轮还在干（主进程这边的状态，不靠窗口先收到）：草稿可能还在改，不能先入职
@@ -498,9 +547,9 @@ function start(): void {
     const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
     routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
-    return list
+    return withTaskCounts(list)
   })
-  handle('crewdeck:accept-guard', (id, token) => service.accept(place, String(id), token))
+  handle('crewdeck:accept-guard', (id, token) => withTaskCounts(service.accept(place, String(id), token)))
   handle('crewdeck:open-folder', async (id) => {
     const dir = employeeDirOf(place, String(id))
     if (!TEST) await shell.openPath(dir)
@@ -722,6 +771,12 @@ function start(): void {
         }
       }
       relay.startup()
+      void taskRunner.recover()
+      if (process.env.CREWDECK_TASKS === '1') {
+        tasks.recover(listEmployees(place).flatMap((rec) => rec.config && !rec.problems.length ? [{
+          employee: rec.id, dir: rec.dir, brain: relay.effective(rec).脑
+        }] : []))
+      }
       routines.start()
       void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次
       // 之后每 30 秒看一遍；睡眠醒来马上看一遍。测试模式不自己转（用 __crewdeckTickRoutines 手动看）

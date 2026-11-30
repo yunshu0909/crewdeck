@@ -60,6 +60,8 @@ export interface EmployeeSummary {
   /** 员工这会儿在干什么。 */
   状态?: WorkStatus
   等你回答?: boolean
+  /** 只在试用可用时携带，含排队、正在做和等待员工回答。 */
+  后台活?: number
   /** Crewdeck 默认建的总管（排在最前）。 */
   总管?: boolean
   /** 总管文件夹的身份（同名换人时窗口据此认出不是同一位，旧草稿和附件不带给新的）。只有总管有。 */
@@ -77,7 +79,7 @@ export interface Look {
   形: number
 }
 
-export type WorkStatus = '空闲' | '在干活' | '等你确认'
+export type WorkStatus = '空闲' | '在干活' | '等你确认' | '在看后台的活'
 
 /** 起的是哪份大脑程序、什么版本、怎么登录的。 */
 export interface BrainBadge {
@@ -134,6 +136,7 @@ export type Live = { 员工: string } & (
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
   | { t: 'status'; 状态: WorkStatus }
+  | { t: 'tasks'; 后台活?: number }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }

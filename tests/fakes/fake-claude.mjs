@@ -132,9 +132,66 @@ function ask(tool, input, onAnswer) {
 }
 const toolResult = (tid, text, isError = false) => out({ type: 'user', session_id: session, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tid, content: text, is_error: isError }] } })
 
+function pilot(text) {
+  const rules = arg('--append-system-prompt') ?? ''
+  const verdict = rules.match(/^结案文件：(.+)$/m)?.[1]
+  const posts = rules.match(/固定目录：(.+?)。/)?.[1] ?? text.match(/固定目录：(.+?)。/)?.[1]
+  if (verdict) {
+    const title = text.startsWith('员工接着说：') ? '题面续答' : text
+    const wantAnswer = title === '核对题面'
+    log({ 类: '试用子活进程', 标题: title, pid: process.pid })
+    if (title === '退出校验') process.on('SIGTERM', () => undefined)
+    const finishChild = () => {
+      fs.writeFileSync(verdict, JSON.stringify({
+        版本: 1, 结案: wantAnswer ? '等员工回答' : '做完',
+        内容: wantAnswer ? '这个题面只给员工：选甲还是乙？' : '结果-' + title
+      }))
+      speak('这是内部子活文字', () => finish())
+    }
+    if (wantAnswer || title === '题面续答') finishChild()
+    else {
+      current.timer = setInterval(() => {
+        if (fs.existsSync(path.join(process.env.FAKE_MARK_DIR, '放行-' + title))) finishChild()
+      }, 40)
+    }
+    return true
+  }
+  const user = text.split('\n')[0]
+  if (posts && user.startsWith('试派 ')) {
+    for (const [i, title] of user.slice(3).split('、').entries()) {
+      fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify({
+        版本: 1, 操作: '派出', 标题: title, 交代: title, 方式: title.includes('写') ? '会改' : '只读'
+      }))
+    }
+    setTimeout(() => speak('已投稿，等台账接单', () => finish()), 400)
+    return true
+  }
+  if (posts && user.startsWith('【Crewdeck 内部轮】')) {
+    const question = text.split('\n').find((line) => line.includes('等员工回答') && line.includes('新通知'))
+    if (question) {
+      const number = Number(question.match(/第 (\d+) 件/)?.[1])
+      fs.writeFileSync(path.join(posts, '回答.json'), JSON.stringify({ 版本: 1, 操作: '接着说', 编号: number, 内容: '我选甲' }))
+      setTimeout(() => speak('无需打扰', () => finish()), 350)
+    } else {
+      const results = [...text.matchAll(/结果-[^\n ·]+/g)].map(([result]) => result)
+      setTimeout(() => speak(results.length ? '员工汇报：' + results.join('、') : '无需打扰', () => finish()), 350)
+    }
+    return true
+  }
+  if ((posts && text.includes('【Crewdeck 后台资料】')) || text.includes('【派活】这一节已撤回')) {
+    const reply = user === '顺带说说两件结果'
+      ? '两件都做完了：\n- 第一件「甲对照」读到海蓝。\n- 第 2 件「乙对照」读到 17。'
+      : '收到：' + user
+    speak(reply, () => finish())
+    return true
+  }
+  return false
+}
+
 function runTurn(text) {
   current = { stopped: false, timer: null, waiting: new Map() }
   init()
+  if (process.env.FAKE_TASK_PILOT === '1' && pilot(text)) return
   if (text.includes('退出')) {
     speak('我先说半句……')
     setTimeout(() => process.exit(3), 50)

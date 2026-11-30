@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { RoutineItem } from '../../shared/types'
+import type { LogEntry, RoutineItem } from '../../shared/types'
 import { rootKey, type Place } from '../paths'
 import { readInside } from '../employees/writer'
 import { redact } from '../conversation/redact'
@@ -153,6 +153,14 @@ function saveSeen(place: Place, now: Date): void {
   } catch {
     // 记不下：只影响重开后「补跑」的标法
   }
+}
+
+/** 对话中的例行轮紧跟发话记录，下一轮不能替它结算。 */
+export function routineEnded(entries: LogEntry[], at: number): boolean {
+  const mark = (i: number, text: string) => entries[i]?.类 === '标记' && entries[i]?.内容 === text
+  if (!mark(at + 1, '开始')) return false
+  for (let i = at + 2; i < entries.length && !mark(i, '开始'); i++) if (mark(i, '结束')) return true
+  return false
 }
 
 export const routineText = (事: string) => `到点了：${事}。这是例行任务，做完直接告诉老板结果`

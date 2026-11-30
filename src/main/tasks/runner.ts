@@ -1,0 +1,282 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { turnOutcome, type TurnOutcome } from '../../shared/outcome'
+import type { BrainId } from '../../shared/types'
+import type { Brain, BrainEvent } from '../brains/types'
+import { currentBrain, employeeIdentity } from '../brains/current'
+import { appendEntry, lastSeq, readLog, readTail } from '../conversation/log'
+import { redact } from '../conversation/redact'
+import { readBrainSettings } from '../employees/brain-settings'
+import { safePath } from '../employees/writer'
+import { resolveWorkDir, type Place } from '../paths'
+import { assertUsable } from '../service'
+import { tasksEnabled } from './enabled'
+import { TaskProcesses, type ProcessOptions, type WatchProcess } from './processes'
+
+const QUIET_MS = 15 * 60 * 1000
+const EXIT_GRACE_MS = 2000
+
+export interface TaskSession {
+  brain: BrainId
+  id: string
+}
+
+export interface TaskRequest {
+  employee: string
+  uuid: string
+  prompt: string
+  instructions: string
+  resume?: TaskSession
+  remind?: () => void
+}
+
+export interface TaskRunResult {
+  normal: boolean
+  session?: TaskSession
+  outcome: TurnOutcome
+  text: string
+  exited: boolean
+  released: Promise<void>
+}
+
+export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess) => Brain
+
+interface Lane {
+  employee: string
+  token: string
+  remind?: () => void
+  activity: number
+  warned: boolean
+  draining: boolean
+  releaseAt?: number
+  stop: () => void
+  done: Promise<TaskRunResult | undefined>
+  released: Promise<void>
+  release: () => void
+}
+
+type End = { 状态: '完成' | '被打断' | '失败'; 错误?: string }
+
+export class TaskRunner {
+  private readonly lanes = new Map<string, Lane>()
+  private readonly processes: TaskProcesses
+  private readonly now: () => number
+  private readonly enabled: (brain: BrainId) => boolean
+  private timer?: NodeJS.Timeout
+  private closing = false
+
+  constructor(private place: Place, private make: MakeTaskBrain, options: ProcessOptions & {
+    now?: () => number
+    enabled?: (brain: BrainId) => boolean
+  } = {}) {
+    this.processes = new TaskProcesses(place.state, options)
+    this.now = options.now ?? Date.now
+    this.enabled = options.enabled ?? tasksEnabled
+  }
+
+  /** 清理外壳上次异常退出留下的、本机登记里可确认归属的进程。 */
+  recover(): Promise<void> { return this.processes.recover() }
+
+  /** 子活仍在执行、等待退出或处于退出宽限期。 */
+  busy(employee: string): boolean {
+    return [...this.lanes.values()].some((lane) => lane.employee === employee)
+  }
+
+  ready(): boolean { return !this.closing }
+
+  stop(uuid: string): void { this.lanes.get(uuid)?.stop() }
+
+  /** 即使子活收尾未写进档案，调度仍需等接头释放。 */
+  releaseOf(uuid: string): Promise<void> | undefined { return this.lanes.get(uuid)?.released }
+
+  async shutdown(): Promise<void> {
+    this.closing = true
+    const lanes = [...this.lanes.values()]
+    for (const lane of lanes) lane.stop()
+    await Promise.allSettled(lanes.map((lane) => lane.done))
+    clearInterval(this.timer)
+  }
+
+  pulse(): void {
+    if ([...this.lanes.values()].some((lane) => lane.releaseAt === undefined)) {
+      this.processes.poll(() => {
+        for (const lane of this.lanes.values()) {
+          if (lane.draining && lane.releaseAt === undefined && this.processes.release(lane.token)) {
+            lane.releaseAt = this.now() + EXIT_GRACE_MS
+          }
+        }
+      })
+    }
+    const now = this.now()
+    for (const lane of this.lanes.values()) {
+      if (lane.draining) {
+        if (lane.releaseAt !== undefined && now >= lane.releaseAt) lane.release()
+      } else if (!lane.warned && now - lane.activity >= QUIET_MS) {
+        lane.warned = true
+        try {
+          lane.remind?.()
+        } catch (error) {
+          console.error(`[crewdeck] 子活提醒没送到：${(error as Error).message}`)
+        }
+      }
+    }
+  }
+
+  async run(input: TaskRequest): Promise<TaskRunResult | undefined> {
+    if (this.closing || process.env.CREWDECK_TASKS !== '1') return
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.uuid)) throw new Error('子活编号不对')
+    if (this.lanes.has(input.uuid)) throw new Error('这件活的接头还没退出')
+    const employee = assertUsable(this.place, input.employee)
+    const primary = currentBrain(this.place.state, employee.dir, employee.config!)
+    const kind = input.resume?.brain ?? primary
+    if (!this.enabled(primary) || !this.enabled(kind)) return
+
+    const work = resolveWorkDir(employee.config!.工作目录, this.place.root)
+    if (!work || !fs.statSync(work).isDirectory()) throw new Error('工作目录不存在')
+    const dir = path.dirname(safePath(employee.dir, `活/${input.uuid}/结案.json`, { makeParents: true }))
+    const identity = employeeIdentity(employee.dir)
+    const sameEmployee = () => employeeIdentity(employee.dir) === identity
+    const token = crypto.randomUUID()
+    const watch = this.processes.watch(token, kind)
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let finish!: (result: End) => void
+    const ended = new Promise<End>((resolve) => { finish = resolve })
+    let result: End | undefined
+    let brain: Brain | undefined
+    let session: TaskSession | undefined
+    let turn: string | undefined
+    let sent = false
+    const start = lastSeq(dir)
+    const partial = new Map<string, string>()
+    const log = (kind: Parameters<typeof appendEntry>[1], content: unknown) => {
+      if (sameEmployee()) appendEntry(dir, kind, content)
+    }
+    const end = (next: End) => {
+      if (result) return
+      result = next
+      lane.warned = true
+      finish(next)
+    }
+    const lane: Lane = {
+      employee: input.employee,
+      token,
+      remind: () => { if (sameEmployee()) input.remind?.() },
+      activity: this.now(),
+      warned: false,
+      draining: false,
+      stop: () => {
+        if (result) return
+        end({ 状态: '被打断' })
+        if (sent) void brain?.interrupt().catch(() => undefined)
+      },
+      done: Promise.resolve(undefined),
+      released,
+      release: () => {
+        this.lanes.delete(input.uuid)
+        if (!this.lanes.size) {
+          clearInterval(this.timer)
+          this.timer = undefined
+        }
+        release()
+      }
+    }
+    this.lanes.set(input.uuid, lane)
+    this.timer ??= setInterval(() => this.pulse(), 100)
+    this.timer.unref()
+    const onEvent = (event: BrainEvent) => {
+      if (result) return
+      if (!sameEmployee()) return end({ 状态: '失败', 错误: '员工文件夹已经换了' })
+      lane.activity = this.now()
+      lane.warned = false
+      try {
+        switch (event.t) {
+          case 'ask':
+            brain!.answer(event.key, { 允许: false })
+            log('过程', { 种类: '其他', 标题: '需要确认，已经拒绝' })
+            break
+          case 'delta':
+            partial.set(event.itemId, event.replace ? event.text : (partial.get(event.itemId) ?? '') + event.text)
+            break
+          case 'say':
+            partial.delete(event.itemId)
+            if (event.text.trim()) log('员工', event.text)
+            break
+          case 'step-end':
+            log('过程', { 种类: event.种类, 标题: event.标题, 结果: event.结果, 输出: event.输出 })
+            break
+          case 'turn-start':
+            turn = event.turnId
+            break
+          case 'turn-end':
+            if (sent && (!turn || event.turnId === turn)) end(event)
+            break
+          case 'error':
+            log('标记', `大脑报错：${event.message}`)
+            break
+          case 'exit':
+          case 'session-lost':
+            end({ 状态: '失败', 错误: '原接头断开了' })
+            break
+        }
+      } catch (error) {
+        end({ 状态: '失败', 错误: (error as Error).message })
+      }
+    }
+
+    const launch = async () => {
+      brain = this.make(input.employee, kind, watch)
+      brain.onEvent(onEvent)
+      const info = await brain.open()
+      if (result) return
+      if (info.登录 === '没登录') throw new Error('大脑没有登录')
+      const resume = input.resume?.id
+      const attach = await brain.start({
+        cwd: work, instructions: redact(input.instructions), ...readBrainSettings(employee.dir)[kind],
+        ...(resume ? { resume, requireResume: resume, confirmResume: true } : {})
+      })
+      if (result) return
+      if (resume && (!attach.resumed || attach.sessionId !== resume)) throw new Error('原来的会话接不上了')
+      if (attach.sessionId) session = { brain: kind, id: attach.sessionId }
+      if (!sameEmployee()) throw new Error('员工文件夹已经换了')
+      log('你', input.prompt)
+      log('标记', '开始')
+      sent = true
+      const receipt = await brain.send(redact(input.prompt))
+      turn ??= receipt.turnId
+      if (receipt.送达未确认) throw new Error('子活送达未确认')
+    }
+
+    lane.done = (async () => {
+      const launchDone = launch().catch((error: Error) => end({ 状态: '失败', 错误: error.message }))
+      const answer = await ended
+      this.processes.collect()
+      brain?.close()
+      await launchDone
+      const exited = await this.processes.drain(token)
+      lane.draining = true
+      if (exited) lane.releaseAt = this.now() + EXIT_GRACE_MS
+      if (answer.状态 !== '完成') {
+        for (const text of partial.values()) if (text.trim()) log('员工', `${text}（没说完）`)
+        if (!sent) log('标记', '开始')
+        log('标记', `这一轮没做成：${answer.错误 ?? '子活已停下'}`)
+      }
+      log('标记', '结束')
+      const tail = sameEmployee() ? readTail(dir) : []
+      const entries = tail.filter((e) => e.序号 > start)
+      const round = entries.some((e) => e.类 === '标记' && e.内容 === '开始')
+        ? entries
+        : sameEmployee() ? readLog(dir).entries.filter((e) => e.序号 > start) : []
+      return {
+        normal: answer.状态 === '完成' && sameEmployee(),
+        session,
+        outcome: turnOutcome(round) ?? { 结果: '出错停住', 一句: answer.错误 ?? '子活没正常收尾' },
+        text: String(round.findLast((e) => e.类 === '员工')?.内容 ?? ''),
+        exited,
+        released
+      }
+    })()
+    return lane.done
+  }
+}

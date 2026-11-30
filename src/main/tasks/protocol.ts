@@ -1,0 +1,113 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { redact } from '../conversation/redact'
+import { safePath } from '../employees/writer'
+
+export const POSTS = '活/投稿'
+export const LEDGER = '活/台账.json'
+export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
+
+export type TaskMode = '只读' | '会改'
+export type Draft =
+  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode }
+  | { 操作: '接着说'; 编号: number; 内容: string }
+  | { 操作: '撤掉'; 编号: number }
+export type Verdict = { 结案: '做完' | '等员工回答' | '卡住'; 内容: string }
+export type Submission = { file: string; draft: Draft } | { file: string; title?: string; error: string }
+
+const LIMIT = 32 * 1024
+const MAX_POSTS = 8
+
+/** 先校验文件，再限量读一份。链接、目录、管道和过大的稿件都不能接单。 */
+function readDraft(dir: string, rel: string): Record<string, unknown> {
+  const p = safePath(dir, rel)
+  const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  try {
+    const info = fs.fstatSync(fd)
+    if (!info.isFile() || info.nlink !== 1) throw new Error('稿件须为普通文件')
+    if (info.size > LIMIT) throw new Error('稿件超过 32 KiB')
+    const buf = Buffer.alloc(LIMIT + 1)
+    const n = fs.readSync(fd, buf)
+    if (n > LIMIT) throw new Error('稿件超过 32 KiB')
+    let value: unknown
+    try {
+      value = JSON.parse(buf.toString('utf8', 0, n))
+    } catch {
+      throw new Error('稿件不是有效 JSON')
+    }
+    if (!value || typeof value !== 'object' || (value as { 版本?: unknown }).版本 !== 1) {
+      throw new Error('稿件版本须为 1')
+    }
+    return value as Record<string, unknown>
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function text(x: unknown, name: string, max = 4000): string {
+  if (typeof x !== 'string' || !x.trim() || x.trim().length > max) {
+    throw new Error(`${name}须为 1 到 ${max} 字`)
+  }
+  return x.trim()
+}
+
+function draftOf(x: Record<string, unknown>): Draft {
+  if (x.操作 === '派出') {
+    if (x.方式 !== '只读' && x.方式 !== '会改') throw new Error('方式须为「只读」或「会改」')
+    return { 操作: x.操作, 标题: text(x.标题, '标题', 80), 交代: text(x.交代, '交代'), 方式: x.方式 }
+  }
+  if (x.操作 !== '接着说' && x.操作 !== '撤掉') throw new Error('操作须为「派出」「接着说」或「撤掉」')
+  const n = x.编号
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('编号须为正整数')
+  return x.操作 === '撤掉' ? { 操作: x.操作, 编号: n } : { 操作: x.操作, 编号: n, 内容: text(x.内容, '内容') }
+}
+
+function postNames(dir: string): string[] {
+  const posts = path.dirname(safePath(dir, `${POSTS}/稿件`, { makeParents: true }))
+  return fs.readdirSync(posts).filter((name) => name.endsWith('.json')).sort()
+}
+
+export function clearPosts(dir: string): void {
+  for (const name of postNames(dir)) {
+    const file = path.join(dir, POSTS, name)
+    if (!fs.lstatSync(file).isDirectory()) fs.rmSync(file, { force: true })
+  }
+}
+
+export function readPosts(dir: string): Submission[] {
+  const files = postNames(dir)
+  const out: Submission[] = []
+  const seen = new Set<string>()
+  for (const file of files.slice(0, MAX_POSTS)) {
+    let title: string | undefined
+    try {
+      const value = readDraft(dir, path.join(POSTS, file))
+      if (typeof value.标题 === 'string' && value.标题.trim()) title = redact(value.标题.trim().slice(0, 80))
+      const draft = draftOf(value)
+      const fingerprint = JSON.stringify(draft)
+      if (seen.has(fingerprint)) continue
+      seen.add(fingerprint)
+      out.push({ file, draft })
+    } catch (error) {
+      const message = (error as NodeJS.ErrnoException).code ? '稿件读不了' : (error as Error).message
+      out.push({ file: redact(file), title, error: redact(message) })
+    }
+  }
+  if (files.length > MAX_POSTS) out.push({ file: '其余投稿', error: '一轮最多收八份稿件' })
+  return out
+}
+
+export function clearVerdict(dir: string, uuid: string): void {
+  fs.rmSync(safePath(dir, verdictFile(uuid), { makeParents: true }), { force: true })
+}
+
+export function readVerdict(dir: string, uuid: string): Verdict | undefined {
+  try {
+    const x = readDraft(dir, verdictFile(uuid))
+    if (x.结案 === '做完' || x.结案 === '等员工回答' || x.结案 === '卡住') {
+      return { 结案: x.结案, 内容: redact(text(x.内容, '内容')) }
+    }
+  } catch {
+    // 无有效结案时，由这一轮的档案提供推断。
+  }
+}

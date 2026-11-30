@@ -6,6 +6,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
+import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
@@ -74,7 +75,8 @@ export class ClaudeBrain implements Brain {
 
   constructor(
     private program: string,
-    private env: NodeJS.ProcessEnv
+    private env: NodeJS.ProcessEnv,
+    private watchProcess?: WatchProcess
   ) {}
 
   get pid(): number | undefined {
@@ -91,7 +93,8 @@ export class ClaudeBrain implements Brain {
 
   private run(args: string[]): Promise<string | undefined> {
     return new Promise((resolve) => {
-      execFile(this.program, args, { env: brainEnv(this.env), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
+      const p = execFile(this.program, args, { env: brainEnv(this.env), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
+      this.watchProcess?.(p.pid, false)
     })
   }
 
@@ -145,7 +148,8 @@ export class ClaudeBrain implements Brain {
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
-    const p = spawn(this.program, args, { cwd: this.cwd, env: brainEnv(this.env), stdio: ['pipe', 'pipe', 'pipe'] })
+    const p = spawn(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), stdio: ['pipe', 'pipe', 'pipe'] })
+    this.watchProcess?.(p.pid, true)
     p.stderr.on('data', (d) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2000)
     })
@@ -196,6 +200,7 @@ export class ClaudeBrain implements Brain {
       }
       if (!missingSession(this.stderrTail)) throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
     }
+    if (o.requireResume) throw new MissingResume('原来的会话接不上了')
     const id = crypto.randomUUID()
     this.attach(this.spawnWith([...this.baseArgs(join(o.handoffPending ?? o.handoffIfNew)), '--session-id', id]))
     this.sessionId = id
@@ -241,7 +246,8 @@ export class ClaudeBrain implements Brain {
     const p = spawn(this.program, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
       '--verbose', '--no-session-persistence', '--model', model
-    ], { cwd: this.cwd, env: brainEnv(this.env), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })
+    ], { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })
+    this.watchProcess?.(p.pid, true)
     const lines = readline.createInterface({ input: p.stdout })
     const id = crypto.randomUUID()
     const failure = () => new Error('Claude Code 暂时没返回这个模型的默认思考等级，请重试')
