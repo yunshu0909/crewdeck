@@ -2,7 +2,7 @@
 
 <p align="center"><b>给 AI 员工的办公室：大脑用各家的，员工是你自己的。</b></p>
 
-<p align="center"><a href="README.md">English</a> · MIT · macOS</p>
+<p align="center"><a href="README.en.md">English</a> · MIT · macOS</p>
 
 ---
 

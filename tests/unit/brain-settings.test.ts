@@ -23,6 +23,12 @@ describe('0.6 模型和思考等级', () => {
     expect(() => writeBrainSetting(dir, 'dsh', { 模型: 'gpt-6', 思考: 'high' })).toThrow(/不认/)
     writeBrainSetting(dir, 'dsh', { 模型: 'deepseek-v4-pro', 思考: 'off' })
     expect(readBrainSettings(dir).dsh).toEqual({ 模型: 'deepseek-v4-pro', 思考: 'off' })
+    writeBrainSetting(dir, 'dsh', { 模型: 'baiduqianfan/deepseek-v4.1-flash-1017', 思考: 'medium' })
+    expect(readBrainSettings(dir).dsh).toEqual({ 模型: 'baiduqianfan/deepseek-v4.1-flash-1017', 思考: 'medium' })
+    for (const 模型 of ['../x', 'a b/c', 'baiduqianfan/../x', 'baiduqianfan/a b']) {
+      expect(() => writeBrainSetting(dir, 'dsh', { 模型 })).toThrow(/不认/)
+    }
+    writeBrainSetting(dir, 'dsh', { 模型: 'deepseek-v4-pro', 思考: 'off' })
     const other = writeEmployee(place.root, '乙', goodConfig({}))
     writeBrainSetting(other, 'dsh', { 模型: 'deepseek-flash', 思考: 'high' })
     expect(readBrainSettings(other).dsh).toEqual({ 模型: 'deepseek-flash', 思考: 'high' })

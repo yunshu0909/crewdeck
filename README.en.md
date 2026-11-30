@@ -2,7 +2,7 @@
 
 <p align="center"><b>An office for your AI employees — bring your own Claude Code, Codex and DeepSeek.</b></p>
 
-<p align="center"><a href="README.zh-CN.md">中文</a> · MIT · macOS</p>
+<p align="center"><a href="README.md">中文</a> · MIT · macOS</p>
 
 ---
 

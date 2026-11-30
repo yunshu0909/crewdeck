@@ -77,6 +77,20 @@ function runTurn(turnId, text) {
     note('item/agentMessage/delta', { threadId, turnId, itemId, delta: '我就是不停' })
     return
   }
+  if (text.includes('进度半')) {
+    // 进度句只流出来、这一句还没归档就等叫停：那一刻进度还没有过程记录，气泡里不能丢
+    const itemId = `msg-half-${turnId}`
+    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
+    note('item/agentMessage/delta', { threadId, turnId, itemId, delta: '先看完了。\n进度：读了首页的代码' })
+    current.timer = setInterval(() => undefined, 60000)
+    return
+  }
+  if (text.includes('进度慢')) {
+    // 说完一段带「进度：」的话，然后一直不结束，等叫停（测「正在干」那行和对话里只留一处）
+    say(turnId, '先看完了。\n进度：读了首页的代码', 'commentary')
+    current.timer = setInterval(() => undefined, 60000)
+    return
+  }
   if (text.includes('慢')) {
     let n = 0
     const itemId = `msg-slow-${turnId}`
@@ -109,7 +123,8 @@ function runTurn(turnId, text) {
     }, 1000)
     return
   }
-  if (text.includes('越界') || text.includes('等很久')) {
+  if (text.includes('越界') || text.includes('等很久') || text.includes('进度等')) {
+    if (text.includes('进度等')) say(turnId, '准备请求确认。\n进度：找到需要改的配置', 'commentary')
     const target = path.join(MARK ?? '/nonexistent', `标记-${turnId}.txt`)
     const command = `/bin/zsh -lc "touch ${target}"`
     note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command, cwd: '/演练项目', status: 'inProgress' } })
@@ -272,6 +287,11 @@ function runTurn(turnId, text) {
         endTurn(turnId)
       }
     )
+    return
+  }
+  if (text.includes('静默完成')) {
+    // 像提交前钩子拦住：整轮报「完成」，但一个字、一个步骤都没有
+    endTurn(turnId)
     return
   }
   if (text.includes('出错')) {

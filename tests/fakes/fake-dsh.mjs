@@ -21,16 +21,33 @@ let reqId = 1000
 const waiting = new Map()
 let current = null // { id: 请求号, sessionId, timer }
 let sessions = 0
-const flash = JSON.stringify(['deepseek-official', 'deepseek-flash'])
-const pro = JSON.stringify(['deepseek-official', 'deepseek-v4-pro'])
+const route = (provider, model) => JSON.stringify([provider, model])
+const flash = route('deepseek-official', 'deepseek-flash')
+const pro = route('deepseek-official', 'deepseek-v4-pro')
+const catalog = [
+  { provider: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }] },
+  { provider: 'other-vendor', name: 'Other Vendor', models: [{ id: 'other-model', name: 'Other Model' }] },
+  { provider: 'baiduqianfan', name: '百度千帆', models: [{ id: 'deepseek-v4.1-flash-1017', name: ' DeepSeek-V4.1-Flash-1017' }] }
+]
+const choices = catalog.flatMap((group) => group.models.map((entry) => ({ provider: group.provider, model: entry.id, value: route(group.provider, entry.id) })))
 let model = flash
 let effort = 'high'
+let newDelay = Number(process.env.FAKE_DSH_NEW_DELAY) || 0
+let controlDelay = Number(process.env.FAKE_DSH_CONTROL_DELAY) || 0
+const effortsFor = (value) => {
+  try {
+    return JSON.parse(value)[0] === 'baiduqianfan' ? ['off', 'low', 'medium', 'high'] : ['off', 'low', 'high', 'max']
+  } catch {
+    return ['off', 'low', 'high', 'max']
+  }
+}
 const configOptions = () => [
-  { id: 'model', currentValue: model, options: [
-    { group: 'deepseek-official', options: [{ value: flash, name: 'DeepSeek Flash' }, { value: pro, name: 'DeepSeek Pro' }] },
-    { group: 'other-vendor', options: [{ value: JSON.stringify(['other-vendor', 'other-model']), name: 'Other Model' }] }
-  ] },
-  { id: 'reasoning_effort', currentValue: effort, options: ['off', 'low', 'high', 'max'].map((value) => ({ value, name: value })) }
+  { id: 'model', currentValue: model, options: catalog.map((group) => ({
+    group: group.provider,
+    name: group.name,
+    options: group.models.map((entry) => ({ value: route(group.provider, entry.id), name: entry.name }))
+  })) },
+  { id: 'reasoning_effort', currentValue: effort, options: effortsFor(model).map((value) => ({ value, name: value })) }
 ]
 
 const update = (sessionId, u) => out({ method: 'session/update', params: { sessionId, update: u } })
@@ -195,7 +212,14 @@ rl.on('line', (line) => {
       return out({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' }, agentCapabilities: { ...(process.env.FAKE_DSH_IMAGE ? { promptCapabilities: { image: true } } : {}), sessionCapabilities: { resume: {}, close: {}, list: {} } }, authMethods: [] } })
     case 'session/new': {
       log({ 类: '开会话', 参数: m.params })
-      return out({ id: m.id, result: { sessionId: `s-${++sessions}-${Date.now()}`, configOptions: configOptions() } })
+      const result = { sessionId: `s-${++sessions}-${Date.now()}`, configOptions: configOptions() }
+      if (newDelay > 0) {
+        const ms = newDelay
+        newDelay = 0
+        setTimeout(() => out({ id: m.id, result }), ms)
+        return
+      }
+      return out({ id: m.id, result })
     }
     case 'session/resume': {
       log({ 类: '接会话', 参数: m.params })
@@ -205,21 +229,25 @@ rl.on('line', (line) => {
     case 'session/set_config_option':
       log({ 类: '设选项', 参数: m.params })
       if (m.params.configId === 'model') {
-        if (![flash, pro].includes(m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown official model' } })
+        if (!choices.some((entry) => entry.value === m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown model route' } })
         model = m.params.value
-        effort = 'high'
+        effort = effortsFor(model).includes('high') ? 'high' : effortsFor(model)[0]
       }
       if (m.params.configId === 'reasoning_effort') {
         if (m.params.value === process.env.FAKE_DSH_REJECT_EFFORT) return out({ id: m.id, error: { code: -32602, message: 'fake: effort rejected' } })
+        if (!effortsFor(model).includes(m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'fake: effort not available for this model' } })
         effort = m.params.value
       }
       const ack = () => out({ id: m.id, result: { configOptions: configOptions() } })
-      if (Number(process.env.FAKE_DSH_CONTROL_DELAY) > 0) setTimeout(ack, Number(process.env.FAKE_DSH_CONTROL_DELAY))
-      else ack()
+      if (controlDelay > 0) {
+        const ms = controlDelay
+        if (process.env.FAKE_DSH_CONTROL_DELAY_ONCE) controlDelay = 0
+        setTimeout(ack, ms)
+      } else ack()
       return
     case 'session/prompt': {
       const text = (m.params.prompt ?? []).map((p) => p.text ?? '').join('')
-      log({ 类: '一轮', 内容: text, 会话: m.params.sessionId, 模型: JSON.parse(model)[1], 思考: effort, 块: (m.params.prompt ?? []).map((p) => ({ type: p.type, mimeType: p.mimeType, 数据长度: p.data?.length })) })
+      log({ 类: '一轮', 内容: text, 会话: m.params.sessionId, 供应商: JSON.parse(model)[0], 模型: JSON.parse(model)[1], 思考: effort, 块: (m.params.prompt ?? []).map((p) => ({ type: p.type, mimeType: p.mimeType, 数据长度: p.data?.length })) })
       // 服务报错（比如钥匙失效）：一个字都没回就报错
       const said = text.split('\n---\n').at(-1).trim()
       if (said.includes('报错') && !said.includes('想完报错') && !said.includes('空白报错')) return out({ id: m.id, error: { code: -32000, message: 'fake: unauthorized' } })

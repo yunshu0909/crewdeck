@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAIN_NAMES, type BrainBadge, type BrainId } from '../../shared/types'
 
 // 输入框里的大脑那一行（设计规范 7.3）：「Claude Code · Fable · 思考高 ▾」。点开一个小面板：
@@ -8,9 +8,15 @@ import { BRAIN_NAMES, type BrainBadge, type BrainId } from '../../shared/types'
 const EFFORT: Record<string, string> = { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
 export const effortName = (x: string) => EFFORT[x] ?? x
 
-/** 输入框里那一行写什么：大脑名 · 模型（你选的，没选写它实际在用的）· 思考等级（你选的才写）。 */
-export function brainLine(name: string, picked?: { 模型?: string; 思考?: string }, actual?: string): string {
-  const model = picked?.模型 ?? actual
+/** 输入框里那一行写什么：大脑名 · 模型（你选的，没选写它实际在用的）· 思考等级（你选的才写）。
+ * 知道这个简称对应的实际模型时，写成「简称（实际）」；选的系列和实际对不上就只写选的。 */
+export function brainLine(
+  name: string,
+  picked?: { 模型?: string; 思考?: string },
+  actual?: string,
+  version?: { 简称: string; 全名: string }
+): string {
+  const model = version && (!picked?.模型 || picked.模型 === version.简称) ? `${version.简称}（${version.全名}）` : picked?.模型 ?? actual
   return [name, ...(model ? [model] : []), ...(picked?.思考 ? [`思考${effortName(picked.思考)}`] : [])].join(' · ')
 }
 
@@ -28,7 +34,7 @@ export function BrainLine(props: {
   blocked?: boolean
   onSwitch?: (to: BrainId) => Promise<void>
   picked?: { 模型?: string; 思考?: string }
-  models?: Array<{ id: string; 名字: string; 思考?: string[]; 默认?: boolean }>
+  models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 确认?: boolean; 默认?: boolean }>
   efforts?: string[]
   onPick?: (s: { 模型?: string; 思考?: string }) => Promise<void>
   /** 打开、关上面板（Esc 由外面统一管）。 */
@@ -44,13 +50,57 @@ export function BrainLine(props: {
   // 没选模型时会用的那个：它实际在用的（列表里有的话），不然是列表里标默认的
   const listedDefault = (props.models ?? []).find((m) => m.默认)
   const defaultModel = b?.默认模型 ?? b?.模型
+  // Claude Code 只报当前这一个实际模型：它包含四个简称里的一个时，把简称和实际版本捆在一起显示
+  const actualModel = b?.模型
+  const actualShort = props.now === 'claude' && actualModel
+    ? (props.models ?? []).map((m) => m.id).find((id) => actualModel.toLowerCase().includes(id.toLowerCase()))
+    : undefined
+  const version = actualModel && actualShort && actualModel.toLowerCase() !== actualShort.toLowerCase()
+    ? { 简称: actualShort, 全名: actualModel }
+    : undefined
   const fallback = props.now === 'dsh'
     ? listedDefault
     : (props.models ?? []).find((m) => m.id === defaultModel) ?? listedDefault
   const chosen = props.picked?.模型 ? (props.models ?? []).find((m) => m.id === props.picked?.模型) : fallback
-  const efforts = props.efforts ?? chosen?.思考 ?? []
-  const unavailableModel = !!props.picked?.模型 && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
-  const unavailableEffort = !!props.picked?.思考 && !efforts.includes(props.picked.思考)
+  const baseEfforts = props.efforts ?? chosen?.思考 ?? []
+  // 还没切过去确认过的模型：保留员工已存的等级，别在面板上误报「用不了」；切换模型时仍会清掉重选
+  const efforts = !props.efforts && chosen?.确认 === false && props.picked?.思考 && !baseEfforts.includes(props.picked.思考)
+    ? [...baseEfforts, props.picked.思考]
+    : baseEfforts
+  const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
+  const unavailableModel = !waitingDirectory && !!props.picked?.模型 && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
+  const unavailableEffort = !waitingDirectory && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
+  const modelName = (id?: string) => id ? ((props.models ?? []).find((m) => m.id === id)?.名字 ?? id) : id
+  const linePicked = props.now === 'dsh' && props.picked?.模型 ? { ...props.picked, 模型: modelName(props.picked.模型) } : props.picked
+  const lineActual = props.now === 'dsh' ? modelName(defaultModel) : defaultModel
+  const nameCount = new Map<string, number>()
+  for (const m of props.models ?? []) nameCount.set(m.名字, (nameCount.get(m.名字) ?? 0) + 1)
+  const optionFor = (m: { id: string; 名字: string; 组id?: string }) => (
+    <option key={m.id} value={m.id}>
+      {props.now === 'dsh'
+        ? `${m.名字}${(nameCount.get(m.名字) ?? 0) > 1 && m.组id ? `（${m.组id}）` : ''}`
+        : version && m.id === version.简称 && (!props.picked?.模型 || props.picked.模型 === m.id)
+          ? `${version.简称}（${version.全名}）`
+          : m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
+    </option>
+  )
+  const listedOptions = () => {
+    const list = props.models ?? []
+    if (props.now !== 'dsh') return list.map(optionFor)
+    const groups = new Map<string, typeof list>()
+    for (const m of list) {
+      const group = m.组id ?? (m.组 ?? '').trim()
+      if (!groups.has(group)) groups.set(group, [])
+      groups.get(group)!.push(m)
+    }
+    const nodes: ReactNode[] = []
+    for (const [groupId, items] of groups) {
+      const label = (items[0]?.组 ?? '').trim()
+      if (label) nodes.push(<optgroup key={groupId} label={label}>{items.map(optionFor)}</optgroup>)
+      else nodes.push(...items.map(optionFor))
+    }
+    return nodes
+  }
   // 点面板外面就收起
   useEffect(() => {
     if (!props.open) return
@@ -74,7 +124,7 @@ export function BrainLine(props: {
   return (
     <div className="brain-wrap" ref={box}>
       <button type="button" className="brain" onClick={() => props.onOpen(!props.open)} aria-expanded={props.open} aria-label="大脑" title="换大脑、模型、思考等级" data-bill={b?.计费 ?? '还没起'}>
-        {brainLine(props.name, props.picked, defaultModel)} ▾
+        {brainLine(props.name, linePicked, lineActual, version)} ▾
       </button>
       {props.open && (
         <div className="pop brain-pop" role="dialog" aria-label="大脑详情">
@@ -124,12 +174,10 @@ export function BrainLine(props: {
                     void act(() => props.onPick?.({ ...(模型 ? { 模型 } : {}), ...(keep ? { 思考: keep } : {}) }))
                   }}
                 >
-                  <option value="">照它自己的设置</option>
-                  {(props.models ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
-                    </option>
-                  ))}
+                  <option value="">
+                    {version && !props.picked?.模型 ? `照它自己的设置 · ${version.简称}（${version.全名}）` : '照它自己的设置'}
+                  </option>
+                  {listedOptions()}
                   {unavailableModel && <option value={props.picked?.模型} disabled={props.now === 'dsh'}>{props.picked?.模型}</option>}
                 </select>
               </label>
@@ -145,6 +193,7 @@ export function BrainLine(props: {
                   {unavailableEffort && <option value={props.picked?.思考} disabled={props.now === 'dsh'}>{props.picked?.思考}</option>}
                 </select>
               </label>
+              {waitingDirectory && <div className="note">正在读 DeepSeek Harness 的供应商目录…</div>}
               {props.now === 'dsh' && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
               <div className="note">这个员工自己记着，下一句起生效。</div>
             </>
@@ -152,7 +201,7 @@ export function BrainLine(props: {
             <div className="note">{props.now === 'dsh' ? 'DeepSeek Harness 登录并启动后，可以在这里选模型和思考等级' : '模型和思考等级：看过它的设定、它起来以后在这里选'}</div>
           ) : null}
           <div className="note">
-            {b ? `${props.name} 走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
+            {b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
             {b?.模型 ? `，实际在用 ${b.模型}` : ''}。换大脑时它会把手上的事交接给新大脑。
           </div>
           <details className="more">

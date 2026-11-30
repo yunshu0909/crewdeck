@@ -25,17 +25,35 @@ export const DSH_MODELS = [
   { id: DSH_DEFAULT_MODEL, 名字: 'DeepSeek V4.1 Flash', 默认: true },
   { id: 'deepseek-v4-pro', 名字: 'DeepSeek V4 Pro' }
 ]
-export const DSH_EFFORTS = ['off', 'low', 'high', 'max']
+export const DSH_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 export const PICKABLE: BrainId[] = ['codex', 'claude', 'dsh']
 
 // Codex 的模型、思考等级名字：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+// DSH 的别家模型键是「编码后的 route / 编码后的模型」：两段各自 encodeURIComponent，
+// 所以 route 或模型里有 / : 甚至空格也不会拼出同样的键。
+const SAFE_KEY_PART = /^[A-Za-z0-9._~!*'()%+-]+$/
+
+function dshModel(v: string): boolean {
+  if (DSH_MODELS.some((m) => m.id === v)) return true
+  const parts = v.split('/')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false
+  if (!parts.every((x) => SAFE_KEY_PART.test(x))) return false
+  try {
+    const provider = decodeURIComponent(parts[0])
+    const model = decodeURIComponent(parts[1])
+    const bad = (x: string) => !x || /\s/.test(x) || x.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+    return !bad(provider) && !bad(model)
+  } catch {
+    return false
+  }
+}
 
 function ok(brain: BrainId, key: '模型' | '思考', v: string): boolean {
   if (brain === 'claude') return FIXED_CHOICES.claude[key].includes(v)
   if (brain === 'codex') return SAFE.test(v)
-  if (brain === 'dsh') return key === '模型' ? DSH_MODELS.some((m) => m.id === v) : DSH_EFFORTS.includes(v)
+  if (brain === 'dsh') return key === '模型' ? dshModel(v) : DSH_EFFORTS.includes(v)
   return false
 }
 

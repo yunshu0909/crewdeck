@@ -353,7 +353,8 @@ describe('0.6 模型和思考等级', () => {
     await brain.open()
     await brain.start({ cwd: f.mark, instructions: 'x', 模型: 'opus', 思考: 'high' })
     await brain.send('你好')
-    await until(() => f.read().some((l) => l.类 === '起'))
+    // 等到这一轮也记下了再看（机器忙时「一轮」比「起」晚到，只等「起」会读到空的）
+    await until(() => f.read().some((l) => l.类 === '起') && f.read().some((l) => l.类 === '一轮'))
     const args = (f.read().find((l) => l.类 === '起')!.参数 as string[]).join(' ')
     expect(args).not.toContain('--model')
     expect(args).not.toContain('--effort')

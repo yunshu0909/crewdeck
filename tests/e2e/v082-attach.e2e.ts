@@ -126,6 +126,8 @@ test('A4 切到别的员工再回来，没发的附件还在；它在干活时�
   await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1)
   await send(page, '慢慢来')
   await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
+  // 等这一句真的发给 Codex（这一轮记下）再往下走，免得停下抢在发出去之前、测成「没发出去再放回」
+  await expect.poll(() => L!.fake.read().filter((l) => l.类 === '一轮').length).toBe(1)
   await pick(page, [a.png])
   await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1)
   await expect(page.getByRole('button', { name: '发送' })).toHaveCount(0)

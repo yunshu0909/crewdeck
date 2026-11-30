@@ -66,6 +66,8 @@ const nativeModel = projectDefaults || userDefaults ? 'sonnet' : 'claude-fake'
 const settings = projectDefaults ? { model: nativeModel, effortLevel: 'high', modelSettings: { opus: { effortLevel: 'xhigh' } } }
   : userDefaults ? { model: nativeModel, effortLevel: 'xhigh', modelSettings: { opus: { effortLevel: 'xhigh' } } } : {}
 let model = arg('--model') ?? nativeModel
+// FAKE_CLAUDE_REPORT_MODEL：init 和 assistant 消息里报这个实际模型名；--model / set_model 和记录里的「模型」仍用简称。
+const reportModel = () => process.env.FAKE_CLAUDE_REPORT_MODEL ?? model
 let flagEffort = arg('--effort')
 const effort = () => {
   if (flagEffort === null) return projectDefaults || userDefaults ? 'medium' : 'default'
@@ -85,7 +87,7 @@ const init = () => {
     type: 'system',
     subtype: 'init',
     session_id: session,
-    model,
+    model: reportModel(),
     permissionMode: process.env.FAKE_CLAUDE_EFFECTIVE ?? arg('--permission-mode') ?? 'bypassPermissions',
     claude_code_version: '2.1.999',
     cwd: process.cwd()
@@ -97,7 +99,7 @@ function speak(text, then) {
   const id = msgId()
   const chunks = text.match(/.{1,4}/gsu) ?? []
   for (const c of chunks) out({ type: 'stream_event', session_id: session, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: c } }, parent_tool_use_id: null, message_id: id })
-  out({ type: 'assistant', session_id: session, message: { id, role: 'assistant', model, content: [{ type: 'text', text }] } })
+  out({ type: 'assistant', session_id: session, message: { id, role: 'assistant', model: reportModel(), content: [{ type: 'text', text }] } })
   then?.()
 }
 function finish(subtype = 'success') {

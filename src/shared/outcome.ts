@@ -106,6 +106,26 @@ export function turnOutcome(entries: LogEntry[]): TurnOutcome | undefined {
   return { 结果: '做完了' }
 }
 
+/**
+ * 窗口显示用：去掉行首带内容的「进度：」行（和 relay 认进度行的规则一致），再去掉首尾空行；别的字、空行原样。
+ * - 只有「进度：」标题、后面跟列表的：不删（relay 也不认成进度，删了会把标题和列表拆散）。
+ * - 半截话（带「（没说完）」）：整段照留——那一刻进度句还没有过程记录，是唯一能看到它的地方。
+ * - only 是字符串：只删进度内容正好等于这句的行（流式时灰色那行已经显示了它，才去重）。
+ * - only 是 null：流式、灰色那行还没有这句——一句都不删。
+ */
+export function withoutProgressLines(text: string, only?: string | null): string {
+  if (text.includes('（没说完）')) return text
+  const lines = text.split('\n').filter((l) => {
+    const m = /^\s*进度[:：]\s*(.*?)\s*$/.exec(l)
+    if (!m || !m[1]) return true
+    if (only === null) return true
+    return only === undefined ? false : m[1] !== only
+  })
+  while (lines.length && !lines[0]!.trim()) lines.shift()
+  while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop()
+  return lines.join('\n')
+}
+
 /** 侧栏一句话用：照对话里的 Markdown 拆开，只留看得见的字（链接留文字、行内代码照原文），压成一行。 */
 export function plainLine(text: string): string {
   const inl = (xs: Inline[]): string => xs.map((x) => (x.t === 'text' || x.t === 'code' ? x.v : inl(x.c))).join('')

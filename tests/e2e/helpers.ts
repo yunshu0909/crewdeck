@@ -19,6 +19,7 @@ export interface Launched {
   root: string
   state: string
   logs: string[]
+  dshHome: string
   fake: { log: string; mark: string; read: () => Array<Record<string, unknown>> }
 }
 
@@ -66,7 +67,7 @@ export async function launch(
   const page = await app.firstWindow()
   await page.waitForSelector('.app')
   const read = () => (fs.existsSync(fakeLog) ? fs.readFileSync(fakeLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [])
-  return { app, page, root, state, logs, fake: { log: fakeLog, mark, read } }
+  return { app, page, root, state, logs, dshHome, fake: { log: fakeLog, mark, read } }
 }
 
 export function seedEmployee(root: string, folder: string, config: Record<string, unknown>, whoami: string, lines: unknown[] = []): string {

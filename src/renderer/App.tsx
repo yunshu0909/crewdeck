@@ -60,12 +60,14 @@ export function App() {
   const [boot, setBoot] = useState<{ 根: string; 错误?: string }>()
   const [emps, setEmps] = useState<EmployeeSummary[]>([])
   const [sel, setSel] = useState<string>()
+  const chiefId = useRef<string | undefined>(undefined)
   // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
   const [draftList, setDraftList] = useState<DraftSummary[]>([])
   const [hiredList, setHiredList] = useState<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>([])
+  // 总管刚停手的那一瞬间，缓存里可能还是上一版草稿：等这次重读回来再让入职
+  const [draftFresh, setDraftFresh] = useState(true)
   const loadDrafts = useCallback(() => {
-    void api.listDrafts().then(setDraftList, () => undefined)
-    void api.hired().then(setHiredList, () => undefined)
+    return Promise.all([api.listDrafts().then(setDraftList, () => undefined), api.hired().then(setHiredList, () => undefined)]).then(() => setDraftFresh(true))
   }, [])
   useEffect(() => {
     loadDrafts()
@@ -118,6 +120,34 @@ export function App() {
       if (gone) dropPreview(gone)
       return { ...m, [id]: (m[id] ?? []).filter((p) => p.key !== key) }
     })
+  // 每个员工「框的代数」：点发送那一刻记下；中途换人、故意清框时 +1，迟到的失败不能再把旧字/旧附件放回新人的框里
+  const boxSeq = useRef(new Map<string, number>())
+  const bumpBox = useCallback((id: string) => {
+    boxSeq.current.set(id, (boxSeq.current.get(id) ?? 0) + 1)
+  }, [])
+  // 点发送那一刻先把框收走：草稿还是刚发的那句才清；附件只从列表里拿掉，预览留到失败放回、成功再收
+  const clearBoxNow = useCallback((id: string, text: string, files: PendingFile[]) => {
+    setDrafts((m) => (m[id] === text ? { ...m, [id]: '' } : m))
+    if (!files.length) return
+    const keys = new Set(files.map((f) => f.key))
+    setAttach((m) => {
+      const cur = m[id] ?? []
+      const left = cur.filter((x) => !keys.has(x.key))
+      return left.length === cur.length ? m : { ...m, [id]: left }
+    })
+  }, [])
+  // 没发出去再放回：只放回还空着的框，发送途中新写的、新加的不盖掉；附件按原顺序放回最前面
+  const restoreBox = useCallback((id: string, text: string, files: PendingFile[], seq: number) => {
+    if ((boxSeq.current.get(id) ?? 0) !== seq) return
+    setDrafts((m) => (m[id] ? m : { ...m, [id]: text }))
+    if (!files.length) return
+    setAttach((m) => {
+      const cur = m[id] ?? []
+      const have = new Set(cur.map((x) => x.key))
+      const back = files.filter((f) => !have.has(f.key))
+      return back.length ? { ...m, [id]: [...back, ...cur] } : m
+    })
+  }, [])
   const [error, setError] = useState<string>()
 
   const refreshList = useCallback(async (keep?: string) => {
@@ -126,6 +156,29 @@ export function App() {
     setSel((cur) => keep ?? cur ?? list[0]?.id)
     return list
   }, [])
+
+  // 总管文件夹换成别人（同名删了又建、从访达拷回一份新的）：旧总管没发出去的草稿和附件不给下一位
+  const lastChief = useRef<string | undefined>(undefined)
+  const clearChiefBox = useCallback((id: string) => {
+    bumpBox(id)
+    setDrafts((m) => (m[id] ? { ...m, [id]: '' } : m))
+    setAttach((m) => {
+      const old = m[id] ?? []
+      if (!old.length) return m
+      old.forEach(dropPreview)
+      return { ...m, [id]: [] }
+    })
+  }, [])
+  useEffect(() => {
+    const chief = emps.find((e) => e.总管)
+    if (!chief) {
+      // 总管这会儿不在了：它没发出去的半句话和附件先清掉，别留给之后同名的下一位
+      clearChiefBox('总管')
+      return
+    }
+    if (lastChief.current !== undefined && chief.身份 !== lastChief.current) clearChiefBox(chief.id)
+    lastChief.current = chief.身份
+  }, [emps, clearChiefBox, bumpBox])
 
   useEffect(() => {
     void (async () => {
@@ -220,6 +273,11 @@ export function App() {
         if (l.状态 === '空闲') {
           setLives((m) => ({ ...m, [id]: { text: '', steps: [] } }))
           rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
+          if (id === chiefId.current) {
+            // 只有总管自己停手才动草稿卡：别的员工干完不能打断你正在点的「入职」
+            setDraftFresh(false) // 先别拿缓存里的上一版；这次重读回来再出卡
+            loadDrafts() // 总管停手了：马上重读一次草稿，草稿卡当场出来，不等下一个 5 秒
+          }
         }
         api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
       } else if (l.t === 'unseen') {
@@ -232,9 +290,10 @@ export function App() {
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 大脑: l.info } }))
       }
     })
-  }, [])
+  }, [loadDrafts])
 
   const summary = emps.find((e) => e.id === sel)
+  chiefId.current = emps.find((e) => e.总管)?.id
   const blocked = summary
     ? summary.问题.length
       ? '这个员工的设置有问题，修好之前不能说话'
@@ -304,6 +363,7 @@ export function App() {
   const hireDraft = async (d: DraftSummary) => {
     try {
       await api.hire(d.id, d.凭据)
+      bumpBox(d.id)
       setDrafts((m) => ({ ...m, [d.id]: '' })) // 同名旧员工没发出去的半句话不能带给新员工
       setAttach((m) => {
         ;(m[d.id] ?? []).forEach(dropPreview)
@@ -440,6 +500,7 @@ export function App() {
       setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
       setPanel(false)
       setOverlay(undefined)
+      bumpBox(id)
       setDrafts((m) => ({ ...m, [id]: '' }))
       setAttach((m) => {
         ;(m[id] ?? []).forEach(dropPreview)
@@ -448,6 +509,34 @@ export function App() {
       setRemoving({ busy: false })
     } catch (e) {
       setRemoving({ busy: false, err: errText(e) })
+    }
+  }
+  // 没有总管时侧栏底下的「+ 总管」：叫回来。点下去就禁用到返回（ref 也挡着，连点不会发两次）。
+  const [addingChief, setAddingChief] = useState(false)
+  const addingChiefRef = useRef(false)
+  const addChief = async () => {
+    if (addingChiefRef.current) return
+    addingChiefRef.current = true
+    setAddingChief(true)
+    try {
+      const { 员工: list, 新建 } = await api.restoreChief()
+      if (新建) {
+        // 新建的是另一位总管：旧总管没发出去的半句话和附件不能跟着带过去
+        bumpBox('总管')
+        setDrafts((m) => ({ ...m, 总管: '' }))
+        setAttach((m) => {
+          ;(m['总管'] ?? []).forEach(dropPreview)
+          return { ...m, 总管: [] }
+        })
+      }
+      setEmps(list)
+      setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
+      setError(undefined)
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      addingChiefRef.current = false
+      setAddingChief(false)
     }
   }
   const rt = sel ? runtimes[sel] : undefined
@@ -465,6 +554,8 @@ export function App() {
   const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙' }
   const loginBlock = rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
   const work = rt?.状态 ?? summary?.状态 ?? '空闲'
+  // 总管这一轮还在干（在干活、等你确认都算）：先不出草稿的「看一眼 / 入职」卡，等它停手再出
+  const showDrafts = !!summary?.总管 && work === '空闲' && draftFresh
   // 每个员工是不是正在发：切走再回来也认，免得同一句发两遍
   const [sending, setSending] = useState<Record<string, boolean>>({})
 
@@ -493,6 +584,8 @@ export function App() {
         onNew={goNew}
         onFind={() => setOverlay('finder')}
         onSettings={() => setOverlay('settings')}
+        onAddChief={() => void addChief()}
+        addingChief={addingChief}
         drafts={draftList}
         unseen={unseen}
       />
@@ -568,7 +661,7 @@ export function App() {
                       ? {
                           extras: [
                             ...hiredList.map((h) => ({ key: `h-${h.id}-${h.时间}`, 时间: h.时间, node: <DraftCard 名字={h.名字} 头衔={h.头衔} done /> })),
-                            ...draftList.map((d) => ({
+                            ...(showDrafts ? draftList.map((d) => ({
                               key: `d-${d.id}`,
                               node: (
                                 <DraftCard
@@ -578,11 +671,13 @@ export function App() {
                                   onPeek={() => {
                                     setViewing(d)
                                     setOverlay('peek')
+                                    // 打开预览时顺手核一下总管这会儿的状态：大脑刚重启时窗口可能还没收到「在干活」
+                                    void api.runtime(summary.id).then((r) => setRuntimes((m) => ({ ...m, [summary.id]: r })), () => undefined)
                                   }}
                                   onHire={() => hireDraft(d)}
                                 />
                               )
-                            }))
+                            })) : [])
                           ]
                         }
                       : {})}
@@ -630,7 +725,6 @@ export function App() {
                   {...((blocked ?? loginBlock) ? { blocked: (blocked ?? loginBlock)! } : {})}
                   draft={drafts[summary.id] ?? ''}
                   onDraft={(t) => setDrafts((d) => ({ ...d, [summary.id]: t }))}
-                  clearIf={(sent) => setDrafts((d) => (d[summary.id] === sent ? { ...d, [summary.id]: '' } : d))}
                   sending={!!sending[summary.id]}
                   working={work !== '空闲'}
                   onStop={() => void api.stop(summary.id)}
@@ -640,8 +734,10 @@ export function App() {
                   onSend={async (text) => {
                     const id = summary.id
                     setSending((s) => ({ ...s, [id]: true }))
+                    const pending = attach[id] ?? []
+                    const seq = boxSeq.current.get(id) ?? 0
+                    clearBoxNow(id, text, pending)
                     try {
-                      const pending = attach[id] ?? []
                       // 它正式问了一道题、卡还挂着：打的字就是回答这张卡，不当新的一句发
                       const ask = choiceCard
                       if (ask) {
@@ -659,11 +755,11 @@ export function App() {
                       const sentEntry = await api.send(id, text, sendFiles)
                       onSent(id, sentEntry)
                       if (sentEntry.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
-                      // 发出去了：这几个附件从框里拿掉（发出去之后新加的不动）
-                      setAttach((m) => ({ ...m, [id]: (m[id] ?? []).filter((x) => !pending.some((p) => p.key === x.key)) }))
+                      // 发出去了：这几个附件的预览到这时才收；框里早就是空的，发出去之后新加的不动
                       pending.forEach(dropPreview)
                     } catch (e) {
-                      // 发不出去多半是设置变了：刷新状态（不改你现在选的是谁），马上给出过目入口；草稿留着
+                      // 没发出去：原话和附件放回框里（发送途中新写的不盖掉）；再刷新状态，马上给出过目入口
+                      restoreBox(id, text, pending, seq)
                       await refreshList()
                       throw e
                     } finally {
@@ -839,8 +935,9 @@ export function App() {
             key={draft.id + draft.凭据}
             d={draft}
             changed={!latest || latest.凭据 !== draft.凭据}
+            waiting={work !== '空闲' || !draftFresh}
             onReload={() => setViewing(latest)}
-            onHire={() => hireDraft(draft)}
+            onHire={() => (work === '空闲' && draftFresh ? hireDraft(draft) : Promise.reject(new Error('总管这一轮还在干，等它停手再入职')))}
           />
         </Sheet>
       )}

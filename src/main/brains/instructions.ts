@@ -1,6 +1,83 @@
+import crypto from 'node:crypto'
 import path from 'node:path'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
+// 说明按节拆开：接旧会话时只提醒变了的那几节（员工自己写的记忆不算，免得每次记东西都重新念一遍）。
+
+export interface InstructionSection {
+  名: string
+  文: string
+}
+
+/** 由 Crewdeck 或老板定的节：变了要提醒。员工自己写的「你记得的事」不在里面。 */
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '规矩'] as const
+
+export function instructionSections(o: {
+  名字: string
+  头衔: string
+  我是谁: string
+  文件夹: string
+  工作目录: string
+  方法: string[]
+  记忆: string[]
+}): InstructionSection[] {
+  const sections: InstructionSection[] = []
+  sections.push({
+    名: '身份',
+    文: [`你是 Crewdeck 里的员工「${o.名字}」${o.头衔 ? `（${o.头衔}）` : ''}。下面是你的身份说明，来自你的员工文件夹里的「我是谁.md」：`, '', o.我是谁.trim()].join('\n')
+  })
+  sections.push({
+    名: '在哪干活',
+    文: [
+      '## 在哪干活',
+      `- 你在 ${o.工作目录} 干活。`,
+      `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
+      `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
+      `- 你和老板的完整对话在 ${path.join(o.文件夹, '对话')}，需要更早的细节可以去读。`
+    ].join('\n')
+  })
+  if (o.方法.length) {
+    sections.push({
+      名: '做事方法',
+      文: ['## 做事方法', '开工前读一遍（只读）：', ...o.方法.map((m) => `- ${path.join(o.文件夹, m)}（${m}）`)].join('\n')
+    })
+  }
+  if (o.记忆.length) {
+    sections.push({
+      名: '你记得的事',
+      文: ['## 你记得的事（最近的）', ...o.记忆.map((m) => `- ${m}`)].join('\n')
+    })
+  }
+  sections.push({
+    名: '例行任务',
+    文: [
+      '## 例行任务（老板说「每天几点……」「每周一……」这类要定时做的事）',
+      `- 你自己记下来。整个员工文件夹里，只准写 ${path.join(o.文件夹, '例行任务.md')} 这一份文件（没有就新建）；别的文件还是不要改。`,
+      '- 一行一条，以「- 」开头，先写什么时候、再写要干什么，例如：',
+      '  - 每天 11:05 把 GitHub 日报发给我',
+      '  - 每周一 9:00 整理本周记忆',
+      '  - 每月 1 号 10:00 汇总上月',
+      '- 时间写法只认：每天 / 每周几（周一…周日）/ 每月几号 + 几点几分（11:05、9点30分）；按这台电脑的本地时间。别的说法 Crewdeck 读不懂，会在你的资料里标出来、不会跑。',
+      '- 老板要改时间、要停、要加，你就改这份文件里对应的那一行（想停用但留着，老板在资料里点开关，不用你删）。删掉一行就是不要了。',
+      '- 到点 Crewdeck 会给你发一句「到点了：……。这是例行任务，做完直接告诉老板结果」，你照做并把结果告诉老板。例行任务里遇到要先问老板的事（往外发东西、删东西、拿不准的），照旧先问，没等到老板回答不要做。'
+    ].join('\n')
+  })
+  sections.push({
+    名: '规矩',
+    文: [
+      '## 规矩',
+      '- 想让 Crewdeck 帮你记住一件事，单独写一行「记住：……」。',
+      '- 做完一段，单独写一行「进度：……」。',
+      '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
+    ].join('\n')
+  })
+  return sections
+}
+
+/** 把各节拼回完整说明：节与节之间空一行，和拆开前逐字一致。 */
+export function renderInstructions(sections: InstructionSection[]): string {
+  return sections.map((s) => s.文).join('\n\n')
+}
 
 export function buildInstructions(o: {
   名字: string
@@ -11,41 +88,45 @@ export function buildInstructions(o: {
   方法: string[]
   记忆: string[]
 }): string {
-  const lines = [
-    `你是 Crewdeck 里的员工「${o.名字}」${o.头衔 ? `（${o.头衔}）` : ''}。下面是你的身份说明，来自你的员工文件夹里的「我是谁.md」：`,
-    '',
-    o.我是谁.trim(),
-    '',
-    '## 在哪干活',
-    `- 你在 ${o.工作目录} 干活。`,
-    `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
-    `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
-    `- 你和老板的完整对话在 ${path.join(o.文件夹, '对话')}，需要更早的细节可以去读。`
-  ]
-  if (o.方法.length) {
-    lines.push('', '## 做事方法', `开工前读一遍（只读）：`)
-    for (const m of o.方法) lines.push(`- ${path.join(o.文件夹, m)}（${m}）`)
-  }
-  if (o.记忆.length) {
-    lines.push('', '## 你记得的事（最近的）')
-    for (const m of o.记忆) lines.push(`- ${m}`)
-  }
-  lines.push(
-    '',
-    '## 例行任务（老板说「每天几点……」「每周一……」这类要定时做的事）',
-    `- 你自己记下来。整个员工文件夹里，只准写 ${path.join(o.文件夹, '例行任务.md')} 这一份文件（没有就新建）；别的文件还是不要改。`,
-    '- 一行一条，以「- 」开头，先写什么时候、再写要干什么，例如：',
-    '  - 每天 11:05 把 GitHub 日报发给我',
-    '  - 每周一 9:00 整理本周记忆',
-    '  - 每月 1 号 10:00 汇总上月',
-    '- 时间写法只认：每天 / 每周几（周一…周日）/ 每月几号 + 几点几分（11:05、9点30分）；按这台电脑的本地时间。别的说法 Crewdeck 读不懂，会在你的资料里标出来、不会跑。',
-    '- 老板要改时间、要停、要加，你就改这份文件里对应的那一行（想停用但留着，老板在资料里点开关，不用你删）。删掉一行就是不要了。',
-    '- 到点 Crewdeck 会给你发一句「到点了：……。这是例行任务，做完直接告诉老板结果」，你照做并把结果告诉老板。例行任务里遇到要先问老板的事（往外发东西、删东西、拿不准的），照旧先问，没等到老板回答不要做。',
-    '',
-    '## 规矩',
-    '- 想让 Crewdeck 帮你记住一件事，单独写一行「记住：……」。',
-    '- 做完一段，单独写一行「进度：……」。',
-    '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
-  )
+  return renderInstructions(instructionSections(o))
+}
+
+const fingerprint = (s: string) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
+
+/** 每节一段短指纹；只算由 Crewdeck/老板定的节。 */
+export function fingerprintsOfSections(sections: InstructionSection[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const s of sections) if ((REMIND_SECTIONS as readonly string[]).includes(s.名)) out[s.名] = fingerprint(s.文)
+  return out
+}
+
+export function instructionFingerprints(o: {
+  名字: string
+  头衔: string
+  我是谁: string
+  文件夹: string
+  工作目录: string
+  方法: string[]
+  记忆: string[]
+}): Record<string, string> {
+  return fingerprintsOfSections(instructionSections(o))
+}
+
+/**
+ * 接旧会话时那句话前面的一段：只列变了的节；旧记录没有指纹就列当前全部由 Crewdeck/老板定的节。
+ * 没变返回 undefined。
+ */
+export function changedInstructionNotice(
+  上次: Record<string, string> | undefined,
+  sections: InstructionSection[]
+): string | undefined {
+  const current = fingerprintsOfSections(sections)
+  const changed = sections.filter((s) => (REMIND_SECTIONS as readonly string[]).includes(s.名) && (!上次 || 上次[s.名] !== current[s.名]))
+  // 旧指纹里有、现在说明里没有的节：老板删掉了（例如最后一个做事方法被删）
+  const removed = 上次 ? REMIND_SECTIONS.filter((n) => 上次[n] && !current[n]) : []
+  if (!changed.length && !removed.length) return undefined
+  const lines = ['说明有更新：Crewdeck 刚改过你的员工说明。以前对话里按旧说明的写法不算数，以现在这份为准。']
+  for (const s of changed) lines.push('', `【${s.名}】`, s.文)
+  for (const n of removed) lines.push('', `【${n}】这一节已撤回，现在说明里不再有这一节。`)
   return lines.join('\n')
 }

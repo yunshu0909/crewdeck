@@ -8,7 +8,6 @@ export function Composer(props: {
   blocked?: string
   draft: string
   onDraft: (text: string) => void
-  clearIf: (sent: string) => void
   sending: boolean
   working: boolean
   onStop: () => void
@@ -48,11 +47,8 @@ export function Composer(props: {
   const send = async () => {
     if (props.blocked || props.sending || (!text.trim() && !props.files.length)) return
     setErr(undefined)
-    const sent = text
     try {
-      await props.onSend(sent)
-      // 只有草稿还是刚发出的那句才清，发出后又写的新草稿不动（切走再回来也一样）
-      props.clearIf(sent)
+      await props.onSend(text)
     } catch (e) {
       setErr(`没存下：${props.errText(e)}`)
     }

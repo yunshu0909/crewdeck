@@ -1,0 +1,242 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { CodexBrain } from '../../src/main/brains/codex'
+import { buildInstructions, changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from '../../src/main/brains/instructions'
+import { readLog } from '../../src/main/conversation/log'
+import { acceptGuard } from '../../src/main/employees/guard'
+import { addMemory } from '../../src/main/memory/store'
+import { Relay } from '../../src/main/relay'
+import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
+import { goodConfig, tempPlace, writeEmployee } from './helpers'
+
+// 0.8.6：接旧对话的员工拿不到新规矩——说明变了，就在下一句话前点名变了哪几节
+
+let relay: Relay | undefined
+afterEach(() => relay?.shutdown())
+
+function setup(whoami = '我是甲员工。', extraEnv: Record<string, string> = {}) {
+  const place = tempPlace()
+  const f = fakeEnv(extraEnv)
+  const dir = writeEmployee(place.root, '甲', goodConfig({ 名字: '甲员工', 工作目录: '{根}/项目' }), whoami)
+  fs.mkdirSync(path.join(place.root, '项目'), { recursive: true })
+  acceptGuard(place, '甲')
+  const emitted: unknown[] = []
+  const open = () => {
+    relay?.shutdown()
+    relay = new Relay(place, () => new CodexBrain(FAKE_CODEX, f.env), (_who, e) => emitted.push(e))
+  }
+  open()
+  const turns = () => f.read().filter((l) => l.类 === '一轮').map((l) => String(l.内容))
+  const send = async (text: string) => {
+    const n = readLog(dir).entries.length
+    await relay!.send('甲', text)
+    await until(() => readLog(dir).entries.slice(n).some((e) => e.类 === '标记' && e.内容 === '结束'))
+  }
+  return { place, f, dir, open, send, turns, emitted }
+}
+
+const sessionFile = (place: { state: string }) => {
+  const d = path.join(place.state, '会话')
+  return path.join(d, fs.readdirSync(d)[0]!)
+}
+const deleteFingerprints = (place: { state: string }) => {
+  const file = sessionFile(place)
+  const o = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+  delete o.说明
+  fs.writeFileSync(file, JSON.stringify(o))
+}
+
+describe('说明变了要在下一句话前说明', () => {
+  it('U1 说明底子没变：例行任务、只准写、记住、进度都还在', () => {
+    const text = buildInstructions({
+      名字: '甲员工',
+      头衔: '试做一件小事',
+      我是谁: '我是甲员工。',
+      文件夹: '/临时/员工/甲',
+      工作目录: '/临时/项目',
+      方法: [],
+      记忆: []
+    })
+    expect(text).toContain('例行任务.md')
+    expect(text).toContain('每周一 9:00')
+    expect(text).toContain('只准写')
+    expect(text).toContain('记住：')
+    expect(text).toContain('进度：')
+  })
+
+  it('U2 新开会话第一句不带更新段，完整说明照旧交给大脑', async () => {
+    const s = setup()
+    await s.send('第一句')
+    expect(s.turns()).toEqual(['第一句'])
+    const start = s.f.read().find((l) => l.类 === '开会话') as { 参数?: { developerInstructions?: string } } | undefined
+    expect(start?.参数?.developerInstructions).toContain('例行任务.md')
+    expect(start?.参数?.developerInstructions).toContain('每周一 9:00')
+  })
+
+  it('U3 接旧会话且说明变了：只列变了的「身份」，同一句后面附说明更新，对话记录仍是原话', async () => {
+    const s = setup()
+    await s.send('第一句')
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('第二句')
+    const second = s.turns().at(-1)!
+    expect(second).toMatch(/^第二句/)
+    expect(second).toContain('说明有更新')
+    expect(second).toContain('我是换过说明的甲员工。')
+    expect(second).toContain('以现在这份为准')
+    expect(second).not.toContain('## 例行任务')
+    expect(s.f.read().some((l) => l.类 === '接会话')).toBe(true)
+    expect(readLog(s.dir).entries.filter((e) => e.类 === '你').map((e) => e.内容)).toEqual(['第一句', '第二句'])
+  })
+
+  it('U4 只提醒一次：第三句照常接会话，不再带更新段', async () => {
+    const s = setup()
+    await s.send('第一句')
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('第二句')
+    await s.send('第三句')
+    expect(s.turns().at(-2)).toMatch(/^第二句/)
+    expect(s.turns().at(-2)).toContain('说明有更新')
+    expect(s.turns().at(-1)).toBe('第三句')
+  })
+
+  it('U5 老会话文件没有指纹：一次列出当前全部节，发成功后补上、下次不再带', async () => {
+    const s = setup()
+    await s.send('第一句')
+    deleteFingerprints(s.place)
+    s.open()
+    await s.send('第二句')
+    const second = s.turns().at(-1)!
+    expect(second).toMatch(/^第二句/)
+    expect(second).toContain('说明有更新')
+    expect(second).toContain('只准写')
+    expect(second).toContain('例行任务.md')
+    expect(second).not.toContain('你记得的事')
+    const saved = JSON.parse(fs.readFileSync(sessionFile(s.place), 'utf8')) as { 说明?: Record<string, string> }
+    expect(saved.说明).toBeTruthy()
+    await s.send('第三句')
+    expect(s.turns().at(-1)).toBe('第三句')
+  })
+
+  it('U6 发送失败保留提醒：红色那句没发出去，下一句仍带；成功后不再带', async () => {
+    const s = setup('我是甲员工。', { FAKE_CODEX_FAIL_CHOICE: '1' })
+    await s.send('第一句')
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await expect(relay!.send('甲', '红色')).rejects.toThrow()
+    await s.send('再来')
+    const back = s.turns().at(-1)!
+    expect(back).toMatch(/^再来/)
+    expect(back).toContain('说明有更新')
+    await s.send('第四句')
+    expect(s.turns().at(-1)).toBe('第四句')
+  })
+
+  it('U8 按节切分拼回来逐字一样；只改身份只有身份指纹变；记忆不进指纹', () => {
+    const o = {
+      名字: '甲员工',
+      头衔: '试做一件小事',
+      我是谁: '我是甲员工。',
+      文件夹: '/临时/员工/甲',
+      工作目录: '/临时/项目',
+      方法: ['方法/做事.md'],
+      记忆: ['老板喜欢短句']
+    }
+    const sections = instructionSections(o)
+    expect(renderInstructions(sections)).toBe(buildInstructions(o))
+    const before = fingerprintsOfSections(sections)
+    const after = fingerprintsOfSections(instructionSections({ ...o, 我是谁: '换了一个我。' }))
+    expect(Object.keys(before).filter((k) => before[k] !== after[k])).toEqual(['身份'])
+    const mem = fingerprintsOfSections(instructionSections({ ...o, 记忆: ['又记了一条'] }))
+    expect(mem).toEqual(before)
+    expect(changedInstructionNotice(before, instructionSections(o))).toBeUndefined()
+  })
+
+  it('U9 删掉最后一个做事方法：提醒这一节已撤回；原样加回来再提醒', async () => {
+    const s = setup()
+    const method = path.join(s.dir, '方法', '做事.md')
+    fs.mkdirSync(path.dirname(method), { recursive: true })
+    fs.writeFileSync(method, '照这个方法做。')
+    acceptGuard(s.place, '甲')
+    await s.send('第一句')
+    fs.rmSync(method)
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('第二句')
+    let last = s.turns().at(-1)!
+    expect(last).toMatch(/^第二句/)
+    expect(last).toContain('说明有更新')
+    expect(last).toContain('做事方法')
+    expect(last).toContain('已撤回')
+    fs.writeFileSync(method, '照这个方法做。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('第三句')
+    last = s.turns().at(-1)!
+    expect(last).toMatch(/^第三句/)
+    expect(last).toContain('说明有更新')
+    expect(last).toContain('做事方法')
+    expect(last).not.toContain('已撤回')
+  })
+
+  it('U10 回执之后整轮失败：不写新指纹，同一进程重试仍带提醒', async () => {
+    const s = setup()
+    await s.send('第一句')
+    const old = (JSON.parse(fs.readFileSync(sessionFile(s.place), 'utf8')) as { 说明?: Record<string, string> }).说明
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('出错')
+    const after = (JSON.parse(fs.readFileSync(sessionFile(s.place), 'utf8')) as { 说明?: Record<string, string> }).说明
+    expect(after).toEqual(old)
+    expect(s.turns().at(-1)).toMatch(/^出错/)
+    expect(s.turns().at(-1)).toContain('说明有更新')
+    await s.send('再来')
+    expect(s.turns().at(-1)).toMatch(/^再来/)
+    expect(s.turns().at(-1)).toContain('说明有更新')
+  })
+
+  it('U11 整轮报完成但一个字、一个步骤都没回（提交前钩子拦住）：不写新指纹，重发仍带提醒', async () => {
+    const s = setup()
+    await s.send('第一句')
+    const old = (JSON.parse(fs.readFileSync(sessionFile(s.place), 'utf8')) as { 说明?: Record<string, string> }).说明
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('静默完成')
+    expect((JSON.parse(fs.readFileSync(sessionFile(s.place), 'utf8')) as { 说明?: Record<string, string> }).说明).toEqual(old)
+    await s.send('再来')
+    expect(s.turns().at(-1)).toMatch(/^再来/)
+    expect(s.turns().at(-1)).toContain('说明有更新')
+  })
+
+  it('U12 项目钩子要求第一行是工单编号：提醒附在原话后面，第一行仍是原话', async () => {
+    const s = setup()
+    await s.send('工单 #122：第一句')
+    fs.writeFileSync(path.join(s.dir, '我是谁.md'), '我是换过说明的甲员工。')
+    acceptGuard(s.place, '甲')
+    s.open()
+    await s.send('工单 #123：第二句')
+    const second = s.turns().at(-1)!
+    expect(second.startsWith('工单 #123：第二句')).toBe(true)
+    expect(second).toContain('说明有更新')
+  })
+
+  it('U7 什么都没改只重开两次不提醒；只往记忆里添一条也不提醒', async () => {
+    const s = setup()
+    await s.send('第一句')
+    s.open()
+    await s.send('第二句')
+    expect(s.turns().at(-1)).toBe('第二句')
+    addMemory(s.dir, '只改员工自己写的记忆')
+    s.open()
+    await s.send('第三句')
+    expect(s.turns().at(-1)).toBe('第三句')
+    expect(s.turns().every((t) => !t.includes('说明有更新'))).toBe(true)
+  })
+})

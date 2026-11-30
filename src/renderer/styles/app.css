@@ -212,7 +212,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .pop .switch .opts { display: flex; gap: 6px; flex-wrap: wrap; }
 .pop .picks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 6px; }
 .pop .picks label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.pop .picks select, .field select { font: inherit; color: var(--text); background: var(--bubble); border: 0; border-radius: 8px; padding: 5px 8px; max-width: 220px; }
+.pop .picks select, .field select { font: inherit; color: var(--text); background: var(--bubble); border: 0; border-radius: 8px; padding: 5px 8px; max-width: 100%; min-width: 0; }
 
 /* 没有员工时 */
 .center { flex: 1; display: grid; place-items: center; text-align: center; color: var(--text2); }
@@ -262,7 +262,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 
 /* ───── 0.8 第 2 件：输入框里的大脑那一行、资料、盖上来的面板、找员工 ───── */
 .brain-wrap { position: relative; min-width: 0; }
-.brain { font-size: 12.5px; color: var(--text2); padding: 4px 10px; border-radius: 999px; transition: background var(--fast); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brain { font-size: 12.5px; color: var(--text2); padding: 4px 10px; border-radius: 999px; transition: background var(--fast); max-width: 100%; text-align: left; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
 .brain:hover { background: var(--hover); }
 .pop.brain-pop { left: -4px; right: auto; top: auto; bottom: 40px; width: 360px; }
 .pop h4, .panel h4, .sheet h4 { margin: 0 0 8px; font-size: 12px; color: var(--text3); font-weight: 600; }
@@ -270,7 +270,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .seg button { flex: 1; padding: 5px 10px; border-radius: 8px; font-size: 13px; white-space: nowrap; transition: background var(--fast); }
 .seg button.on { background: var(--bg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); font-weight: 600; }
 .seg button:disabled { opacity: 0.45; }
-.field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 13px; }
+.field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; font-size: 13px; }
 .note { font-size: 12px; color: var(--text3); margin-top: 6px; }
 .note.pad { padding: 8px 10px; }
 .pop details.more { margin-top: 8px; font-size: 12.5px; color: var(--text2); }

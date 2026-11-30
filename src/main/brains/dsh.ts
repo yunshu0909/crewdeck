@@ -13,20 +13,49 @@ import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, 
 // 它的会话数据放 Crewdeck 自己的目录（不和你平时用的混）；钥匙它自己从它的凭据文件读，Crewdeck 只告诉它文件在哪、不打开。
 
 type Json = Record<string, unknown>
-type ConfigValue = { value?: string; options?: ConfigValue[] }
-type ConfigOption = { id?: string; currentValue?: string; options?: ConfigValue[] }
+type ConfigValue = { value?: string; name?: string; options?: ConfigValue[] }
+type ConfigGroup = { group?: string; name?: string; options?: ConfigValue[] }
+type ConfigOption = { id?: string; currentValue?: string; options?: Array<ConfigValue | ConfigGroup> }
 type ConfigState = { configOptions?: ConfigOption[] }
 const DSH_PROVIDER = 'deepseek-official'
+const QIANFAN_PROVIDER = 'baiduqianfan'
+const OFFICIAL_EFFORTS = ['off', 'low', 'high', 'max']
+const IMAGE_PROVIDERS = new Set([DSH_PROVIDER, QIANFAN_PROVIDER])
 const CONFIG_TIMEOUT_MS = 6000
 
-function vendorModel(value?: string): string | undefined {
+type Route = { provider: string; model: string }
+type ModelChoice = {
+  key: string
+  value: string
+  provider: string
+  providerName: string
+  model: string
+  name: string
+}
+
+function routeOf(value?: string): Route | undefined {
   if (!value) return undefined
   try {
     const route: unknown = JSON.parse(value)
-    if (Array.isArray(route) && route.length === 2 && route[0] === DSH_PROVIDER && DSH_MODELS.some((m) => m.id === route[1])) return route[1] as string
+    if (Array.isArray(route) && route.length === 2 && typeof route[0] === 'string' && route[0] && typeof route[1] === 'string' && route[1]) return { provider: route[0], model: route[1] }
   } catch {
-    // 非标准的 ACP 路线不是这里的 DeepSeek 官方选项。
+    // 不是 ACP 的 [供应商, 模型] 路线值。
   }
+}
+
+/** 内部模型键：官方已知模型沿用裸 id（旧设置不用迁），别家把两段各自编码再用 / 隔开，含 / 或 : 也不会撞。 */
+function modelKey(provider: string, model: string): string {
+  return provider === DSH_PROVIDER && DSH_MODELS.some((m) => m.id === model) ? model : `${encodeURIComponent(provider)}/${encodeURIComponent(model)}`
+}
+
+function friendlyName(provider: string, model: string): string | undefined {
+  return provider === DSH_PROVIDER ? DSH_MODELS.find((m) => m.id === model)?.名字 : undefined
+}
+
+function billingOf(provider?: string): BrainInfo['计费'] {
+  if (!provider || provider === DSH_PROVIDER) return '按量扣钱'
+  if (provider === QIANFAN_PROVIDER) return '订阅'
+  return '不知道'
 }
 
 export interface DshPaths {
@@ -36,6 +65,8 @@ export interface DshPaths {
   patch: string
   /** 它自己的凭据文件位置（只看在不在，不读）。 */
   credentials: string
+  /** 桌面版那层配置（只读底座，整层最后叠在它后面的是 Crewdeck 自己的覆盖层）。 */
+  desktopPatch?: string
 }
 
 /** 覆盖层：凭据文件在哪、模型用 flash、权限全开。不写钥匙。 */
@@ -83,11 +114,20 @@ export class DshBrain implements Brain {
   private infoCache?: BrainInfo
   private cwd = ''
   private resuming = false
-  private modelChoices?: Map<string, string>
+  private modelChoices?: Map<string, ModelChoice>
   private actualModel?: string
+  private actualKey?: string
+  private actualProvider?: string
+  private actualProviderName?: string
   private actualEffort?: string
   private efforts: string[] = []
   private lastPick?: BrainSetting
+  private probeSessionId?: string
+  private probeCwd?: string
+  private probePromise?: Promise<void>
+  private probeResume?: string
+  /** 上一次设值超时/没回完整：下一句不许凭旧缓存跳过设置。 */
+  private settingsUncertain = false
 
   constructor(
     private program: string,
@@ -143,7 +183,8 @@ export class DshBrain implements Brain {
     if (this.infoCache && this.proc) return this.infoCache
     fs.mkdirSync(this.paths.home, { recursive: true })
     const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
-    this.proc = spawn(this.program, ['--profile', 'acp', '--patch', this.paths.patch], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    const args = ['--profile', 'acp', ...(this.paths.desktopPatch ? ['--patch', this.paths.desktopPatch] : []), '--patch', this.paths.patch]
+    this.proc = spawn(this.program, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
     this.proc.stderr.on('data', () => undefined)
     this.proc.stdin.on('error', (err) => {
       this.onExit(null, err)
@@ -164,13 +205,71 @@ export class DshBrain implements Brain {
     this.canImage = init?.agentCapabilities?.promptCapabilities?.image === true
     // 钥匙：只看它自己的凭据文件在不在，不打开
     const 登录 = fs.existsSync(this.paths.credentials) ? 'DeepSeek 钥匙（它自己存的）' : '没登录'
-    this.infoCache = { 脑: 'dsh', 程序: this.program, 版本: await this.version(), 登录, 计费: '按量扣钱', ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 思考: DSH_EFFORTS })) }) }
+    this.modelChoices = new Map(DSH_MODELS.map((m) => [m.id, {
+      key: m.id,
+      value: JSON.stringify([DSH_PROVIDER, m.id]),
+      provider: DSH_PROVIDER,
+      providerName: 'DeepSeek',
+      model: m.id,
+      name: m.名字
+    }]))
+    this.infoCache = {
+      脑: 'dsh',
+      程序: this.program,
+      版本: await this.version(),
+      登录,
+      目录已加载: false,
+      计费: '按量扣钱',
+      ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 组: 'DeepSeek', 组id: DSH_PROVIDER, 思考: OFFICIAL_EFFORTS, 确认: true })) })
+    }
     return this.infoCache
   }
 
+  /** 不发话，先问一次供应商目录：有旧会话就接它，没有才开空会话。面板打开时就能选千帆。 */
+  probe(cwd: string, resume?: string): Promise<void> {
+    if (this.sessionId || this.probeSessionId === cwd || (resume !== undefined && this.probeResume === resume)) return Promise.resolve()
+    if (this.probePromise) return this.probePromise
+    this.probePromise = (async () => {
+      try {
+        if (!this.proc) await this.open()
+        let r: ConfigState
+        if (resume) {
+          try {
+            r = await this.call<ConfigState>('session/resume', { sessionId: resume, cwd, mcpServers: [] })
+            // 探测期间真实会话已经起来/接上了：这份回执是另一条会话的，不能覆盖当前状态
+            if (this.sessionId) return
+            this.probeResume = resume
+            this.applyConfigState(r)
+            return
+          } catch {
+            // 接不上就开空会话拿目录，真正发送时照旧会新开
+          }
+        }
+        const created = await this.call<ConfigState & { sessionId: string }>('session/new', { cwd, mcpServers: [] })
+        if (this.sessionId) return
+        this.probeSessionId = created.sessionId
+        this.probeCwd = cwd
+        this.applyConfigState(created)
+      } finally {
+        this.probePromise = undefined
+      }
+    })()
+    return this.probePromise
+  }
+
   async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
+    // 先把还在路上的探测会话等完：不然它晚到的回执会盖掉真正这一句的模型
+    if (this.probePromise) await this.probePromise.catch(() => undefined)
     if (!this.proc) await this.open()
     this.cwd = o.cwd
+    if (o.resume && this.probeResume === o.resume) {
+      // 选中员工时已经接回旧会话拿过目录：这一句直接用，不再接一次
+      this.sessionId = o.resume
+      this.prefix = o.handoffPending ? `${o.instructions}\n\n${o.handoffPending}` : o.instructions
+      this.lastPick = undefined
+      this.probeResume = undefined
+      return { sessionId: o.resume, resumed: true }
+    }
     if (o.resume) {
       this.resuming = true // 接会话期间它要是重放旧话、旧步骤，一律不翻译、不记
       try {
@@ -187,63 +286,118 @@ export class DshBrain implements Brain {
         this.resuming = false
       }
     }
+    const handoff = o.handoffPending ?? o.handoffIfNew
+    const prefix = handoff ? `${o.instructions}\n\n${handoff}` : o.instructions // 它没有会话级说明参数：放在第一句前面
+    // 选中员工时已经开过空会话：第一句直接用它，不另开
+    if (this.probeSessionId && this.probeCwd === o.cwd) {
+      this.sessionId = this.probeSessionId
+      this.probeSessionId = undefined
+      this.probeCwd = undefined
+      this.prefix = prefix
+      this.lastPick = {}
+      return { sessionId: this.sessionId, resumed: false }
+    }
     const r = await this.call<ConfigState & { sessionId: string }>('session/new', { cwd: o.cwd, mcpServers: [] })
     this.sessionId = r.sessionId
-    const handoff = o.handoffPending ?? o.handoffIfNew
-    this.prefix = handoff ? `${o.instructions}\n\n${handoff}` : o.instructions // 它没有会话级说明参数：放在第一句前面
+    this.prefix = prefix
     this.lastPick = {}
     this.applyConfigState(r)
     return { sessionId: r.sessionId, resumed: false }
   }
 
-  private applyConfigState(state: ConfigState): void {
-    if (!Array.isArray(state.configOptions)) return
+  /** 收下 DSH 报的模型目录；返回这次回执里有没有完整、可用的 model。 */
+  private applyConfigState(state: ConfigState): boolean {
+    if (!Array.isArray(state.configOptions)) return false
     const model = state.configOptions.find((o) => o.id === 'model')
-    if (!model) return
+    if (!model) return false
     const reasoning = state.configOptions.find((o) => o.id === 'reasoning_effort')
-    const options = (model.options ?? []).flatMap((entry) => entry.options ?? [entry])
-    const choices = new Map<string, string>()
-    for (const { value } of options) {
-      const id = vendorModel(value)
-      if (id && value) choices.set(id, value)
+    const choices = new Map<string, ModelChoice>()
+    for (const entry of model.options ?? []) {
+      const group = entry as ConfigGroup
+      const groupName = (group.name ?? '').trim() || group.group || ''
+      const values = Array.isArray(group.options) ? group.options : [entry as ConfigValue]
+      for (const option of values) {
+        const route = routeOf(option.value)
+        if (!route || !option.value) continue
+        const key = modelKey(route.provider, route.model)
+        const name = friendlyName(route.provider, route.model) ?? ((option.name ?? '').trim() || route.model)
+        choices.set(key, {
+          key,
+          value: option.value,
+          provider: route.provider,
+          providerName: groupName || route.provider,
+          model: route.model,
+          name
+        })
+      }
     }
+    if (!choices.size) return false
     this.modelChoices = choices
-    this.actualModel = vendorModel(model.currentValue)
+    const currentRoute = routeOf(model.currentValue)
+    const current = currentRoute ? choices.get(modelKey(currentRoute.provider, currentRoute.model)) : undefined
+    this.actualKey = current?.key
+    this.actualModel = current?.model ?? currentRoute?.model
+    this.actualProvider = current?.provider ?? currentRoute?.provider
+    this.actualProviderName = current?.providerName
     this.actualEffort = reasoning?.currentValue
-    this.efforts = (reasoning?.options ?? []).flatMap((x) => x.value && DSH_EFFORTS.includes(x.value) ? [x.value] : [])
-    if (!this.infoCache) return
+    this.efforts = (reasoning?.options ?? []).flatMap((x) => (x as ConfigValue).value && DSH_EFFORTS.includes((x as ConfigValue).value!) ? [(x as ConfigValue).value!] : [])
+    if (!this.infoCache) return true
+    const 可选模型 = [...choices.values()].map((choice) => ({
+      id: choice.key,
+      名字: choice.name,
+      组: choice.providerName,
+      组id: choice.provider,
+      ...(choice.key === DSH_DEFAULT_MODEL ? { 默认: true } : {}),
+      // 不是当前模型时 DSH 没报它的等级：官方两个照旧列已知的，别家先不列，等切过去拿到真实列表再选
+      思考: choice.key === this.actualKey ? this.efforts : choice.provider === DSH_PROVIDER ? OFFICIAL_EFFORTS : [],
+      确认: choice.key === this.actualKey
+    }))
+    const provider = this.actualProvider
     this.infoCache = {
-      ...this.infoCache,
-      模型: this.actualModel,
-      可选模型: DSH_MODELS.filter((m) => choices.has(m.id)).map((m) => ({
-        ...m, 思考: m.id === this.actualModel ? this.efforts : DSH_EFFORTS
-      }))
+      脑: 'dsh',
+      程序: this.infoCache.程序,
+      版本: this.infoCache.版本,
+      登录: this.infoCache.登录,
+      目录已加载: true,
+      计费: billingOf(provider),
+      ...(this.actualModel ? { 模型: this.actualModel } : {}),
+      // 显式写 undefined：relay 会把上一次的 info 和这次合并，不写就留着上一家的供应商
+      供应商: provider && provider !== DSH_PROVIDER && this.actualProviderName ? this.actualProviderName : undefined,
+      可选模型
     }
     this.emit({ t: 'info', info: this.infoCache })
+    return true
   }
 
   async setTurnSettings(pick: BrainSetting, stopped: () => boolean): Promise<void> {
     if (!this.modelChoices?.size) {
-      if (pick.模型 || pick.思考) throw new Error('DeepSeek 没有返回可用的官方模型，请在大脑面板清空选择后重试')
+      if (pick.模型 || pick.思考) throw new Error('DeepSeek 没有返回可用的模型，请在大脑面板清空选择后重试')
       return
     }
     const model = pick.模型 ?? DSH_DEFAULT_MODEL
-    const value = this.modelChoices.get(model)
-    if (!value) throw new Error(`这段 DeepSeek 对话用不了 ${model}，请在大脑面板改选`)
+    const choice = this.modelChoices.get(model)
+    if (!choice) throw new Error(`这段 DeepSeek 对话用不了 ${model}，请在大脑面板改选`)
     const update = async (configId: string, value: string) => {
-      const state = await this.call<ConfigState>('session/set_config_option', { sessionId: this.sessionId, configId, value }, CONFIG_TIMEOUT_MS)
-      this.applyConfigState(state)
+      try {
+        const state = await this.call<ConfigState>('session/set_config_option', { sessionId: this.sessionId, configId, value }, CONFIG_TIMEOUT_MS)
+        if (!this.applyConfigState(state)) throw new Error('DeepSeek 没有返回当前的模型设置，请重试')
+      } catch (e) {
+        // 超时后 DSH 可能已经照做：别拿旧缓存跳过下一句的设置
+        this.settingsUncertain = true
+        throw e
+      }
     }
     try {
       // 原生操作即使选回同一个型号，也会清掉之前的等级覆盖。
-      if (this.actualModel !== model || (!pick.思考 && (!this.lastPick || this.lastPick.思考))) await update('model', value)
+      if (this.settingsUncertain || this.actualKey !== model || (!pick.思考 && (!this.lastPick || this.lastPick.思考))) await update('model', choice.value)
       if (stopped()) return
-      if (this.actualModel !== model) throw new Error('DeepSeek 未确认已切换模型，请重试')
+      if (this.actualKey !== model) throw new Error('DeepSeek 未确认已切换模型，请重试')
       if (pick.思考 && !this.efforts.includes(pick.思考)) throw new Error(`这个 DeepSeek 模型用不了「${pick.思考}」，请在大脑面板改选`)
-      if (pick.思考 && this.actualEffort !== pick.思考) {
+      if (pick.思考 && (this.settingsUncertain || this.actualEffort !== pick.思考)) {
         await update('reasoning_effort', pick.思考)
         if (!stopped() && this.actualEffort !== pick.思考) throw new Error('DeepSeek 未确认已切换思考等级，请重试')
       }
+      this.settingsUncertain = false
       this.lastPick = pick
     } catch (e) {
       this.lastPick = undefined
@@ -258,8 +412,9 @@ export class DshBrain implements Brain {
     const prefix = this.prefix
     const said = composeText(text, files)
     const body = prefix ? `${prefix}\n\n---\n\n${said}` : said
-    // 它握手时声明支持图片才直接发图；不支持的、不是图的都已经写在那句话里
-    const pics = this.canImage && this.actualModel !== 'deepseek-v4-pro' ? inlineImages(files) : []
+    // 它握手时声明支持图片才直接发图；但那个声明是按官方 Flash 握手的。
+    // 官方和千帆这两条已知路线照发；别的供应商能力不知道，只交文件位置，免得整句被拒
+    const pics = this.canImage && IMAGE_PROVIDERS.has(this.actualProvider ?? '') && !(this.actualProvider === DSH_PROVIDER && this.actualModel === 'deepseek-v4-pro') ? inlineImages(files) : []
     this.prefix = undefined
     this.heard = false
     this.emit({ t: 'turn-start', turnId })

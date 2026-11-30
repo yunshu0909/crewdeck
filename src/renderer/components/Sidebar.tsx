@@ -56,6 +56,10 @@ export function Sidebar(props: {
   /** 找员工（⌘K）、设置。 */
   onFind?: () => void
   onSettings?: () => void
+  /** 没有总管时侧栏底下的「+ 总管」：点了照模板把总管叫回来。 */
+  onAddChief?: () => void
+  /** 正在叫回来：按钮先禁着，防止连点。 */
+  addingChief?: boolean
   drafts?: DraftSummary[]
   /** 有没看的新消息的员工：右边一个主色的点，点开就消失。 */
   unseen?: string[]
@@ -108,6 +112,11 @@ export function Sidebar(props: {
       </div>
       <div className="side-foot">
         <span className="foot-left">
+          {!chief && props.onAddChief && (
+            <button type="button" className="textbtn" onClick={props.onAddChief} disabled={props.addingChief} title="把总管叫回来">
+              + 总管
+            </button>
+          )}
           {props.onSettings && (
             <button type="button" className="textbtn" onClick={props.onSettings}>
               设置

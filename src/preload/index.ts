@@ -18,6 +18,7 @@ const api: CrewdeckApi = {
   thumb: (id, seq, i) => ipcRenderer.invoke('crewdeck:thumb', id, seq, i),
   setRoutine: (id, 任务, 开着) => ipcRenderer.invoke('crewdeck:set-routine', id, 任务, 开着),
   removeEmployee: (id) => ipcRenderer.invoke('crewdeck:remove', id),
+  restoreChief: () => ipcRenderer.invoke('crewdeck:restore-chief'),
   createDemo: () => ipcRenderer.invoke('crewdeck:create-demo'),
   rename: (id, name) => ipcRenderer.invoke('crewdeck:rename', id, name),
   listDrafts: () => ipcRenderer.invoke('crewdeck:drafts'),

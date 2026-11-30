@@ -6,7 +6,7 @@ import { LinkOwner, Markdown } from './Markdown'
 import { SentAttachments } from './Attachments'
 import { bareCommand, DeliveryCards, ErrorBlock, ResumeButton, StepsLine, Typing } from './Cards'
 export { bareCommand } from './Cards'
-import { turnOutcome, type TurnOutcome } from '../../shared/outcome'
+import { turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
 import { choiceState, withoutChoiceLines } from '../../shared/choice'
 
 // 对话一律当文字显示：React 只插文字，不插网页代码。员工的话按 Markdown 拆成元素排版（也不插网页代码）。
@@ -582,14 +582,19 @@ export function Timeline(props: {
       }
     }
     const showChoice = e.类 === '员工' && !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
-    const body = showChoice && typeof e.内容 === 'string' ? withoutChoiceLines(e.内容, e.选择!) : typeof e.内容 === 'string' ? e.内容 : ''
-    const shown = showChoice && typeof e.内容 === 'string' ? { ...e, 内容: body } : e
-    put(
-      side,
-      String(e.序号),
-      <Row key={e.序号} e={shown} name={name} cards={cards} pending={pending} answered={props.answered ?? {}} onAnswer={props.onAnswer} {...(props.onHandoff ? { onHandoff: props.onHandoff } : {})} />,
-      e.时间
-    )
+    const isEmpText = e.类 === '员工' && typeof e.内容 === 'string'
+    const raw = showChoice && typeof e.内容 === 'string' ? withoutChoiceLines(e.内容, e.选择!) : typeof e.内容 === 'string' ? e.内容 : ''
+    const body = isEmpText ? withoutProgressLines(raw) : raw // 进度句给过程清单和下面灰色那行，不在员工的气泡里再占一遍
+    const hide = isEmpText && !body.trim() // 员工只说了进度：不出空气泡（你只发附件、没打字的那种照常显示）
+    if (!hide) {
+      const shown = isEmpText ? { ...e, 内容: body } : e
+      put(
+        side,
+        String(e.序号),
+        <Row key={e.序号} e={shown} name={name} cards={cards} pending={pending} answered={props.answered ?? {}} onAnswer={props.onAnswer} {...(props.onHandoff ? { onHandoff: props.onHandoff } : {})} />,
+        e.时间
+      )
+    }
     if (showChoice) {
       const showTitle = e.选择!.length > 1 || !e.选择!.every((q) => body.includes(q.标题))
       put('side', `c${e.序号}`, <MessageChoices key={`c${e.序号}`} choices={e.选择!} showTitle={showTitle} disabled={false} error={pickErrors[e.序号]} onPick={async (answers) => {
@@ -607,11 +612,16 @@ export function Timeline(props: {
         }
       }} />, e.时间)
     }
+    // 交付卡照旧从原话找链接：正文气泡里藏掉的进度行、选项行里也可能是交付文件
     if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} onOpen={props.onOpen} />)
   })
   flushExtras()
+  // 等你确认时灰色那行收起了、过程清单要等这一轮结束才出：最新进度在这儿留一处
+  if (!props.working && pending.size > 0 && props.live?.进度) put('side', 'progress-now', <div className="marker progress-now">进度：{props.live.进度}</div>)
   for (const x of extras) put('side', x.key, <div key={x.key} className="extra">{x.node}</div>)
   const step = props.live?.steps.at(-1)
+  // 流式时只去掉灰色那行已经显示出来的同一句进度；还没归档的进度句先留在气泡里，别丢
+  const liveText = withoutProgressLines(props.live?.text ?? '', props.live?.进度 ?? null)
   return (
     <LinkOwner.Provider value={detail.概要.id}>
       <div className="log" aria-label="对话" ref={box} onScroll={onScroll}>
@@ -640,9 +650,9 @@ export function Timeline(props: {
         {props.working && (
           <>
             {(prev as Side) !== 'side' && who('live')}
-            {props.live?.text && (
+            {liveText && (
               <div className="say md live">
-                <Markdown text={props.live.text} />
+                <Markdown text={liveText} />
               </div>
             )}
             <Typing

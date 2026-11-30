@@ -12,12 +12,16 @@ export interface BrainInfo {
   /** 「ChatGPT 订阅（pro）」「钥匙」「没登录」「不知道」 */
   登录: string
   计费: '订阅' | '按量扣钱' | '不知道'
+  /** 实际在用的供应商显示名（官方不写）。 */
+  供应商?: string
+  /** DSH 的供应商目录回来了没有（没回来时先别报「用不了已选的设置」）。 */
+  目录已加载?: boolean
   /** 实际在用的模型（开会话后才知道；不知道就不写）。 */
   模型?: string
   /** 不给员工单独指定时，用哪个模型。 */
   默认模型?: string
   /** 能选的模型和各自的思考等级（Codex 从它自己那里列；别的家用固定名单，不写）。 */
-  可选模型?: Array<{ id: string; 名字: string; 思考: string[]; 默认?: boolean }>
+  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 确认?: boolean; 默认?: boolean }>
 }
 
 export interface AskQuestion {
@@ -90,6 +94,8 @@ export interface Brain {
   readonly pid?: number
   /** 起进程、握手、查登录方式（不花额度）。 */
   open(): Promise<BrainInfo>
+  /** 不发话先问一次它支持什么（DeepSeek Harness 用它拿供应商目录）；拿不到不影响准备。 */
+  probe?(cwd: string, resume?: string): Promise<void>
   /** 开一个会话或接上次的。 */
   start(opts: StartOptions): Promise<{ sessionId: string; resumed: boolean }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */

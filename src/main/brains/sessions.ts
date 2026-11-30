@@ -25,6 +25,8 @@ export interface SavedSession {
   设置?: string
   /** 开会话时那个员工文件夹的身份：同名换人后不接前任的会话。旧记录没有这一项时按旧版兼容。 */
   身份?: string
+  /** 这个会话上次拿到的说明指纹（按节）。旧记录没有这一项时，下次接会话把当前由 Crewdeck/老板定的节完整点名一次。 */
+  说明?: Record<string, string>
 }
 
 /** 旧会话记录比现在这个员工文件夹还早：多半是同路径换人前留下的，不能接。 */
@@ -38,13 +40,20 @@ export function sessionOlderThanFolder(state: string, dir: string): boolean {
 
 export function loadSession(state: string, dir: string): SavedSession | undefined {
   try {
-    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 设置?: unknown; 身份?: unknown }
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 设置?: unknown; 身份?: unknown; 说明?: unknown }
     if ((o.脑 === 'codex' || o.脑 === 'dsh' || o.脑 === 'claude') && typeof o.会话 === 'string' && o.会话)
-      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.设置 === 'string' ? { 设置: o.设置 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}) }
+      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.设置 === 'string' ? { 设置: o.设置 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}) }
   } catch {
     // 没有或坏了
   }
   return undefined
+}
+
+const 说明Of = (v: unknown): Record<string, string> | undefined => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (typeof x === 'string') out[k] = x
+  return Object.keys(out).length ? out : undefined
 }
 
 export function saveSession(state: string, dir: string, s: SavedSession): void {

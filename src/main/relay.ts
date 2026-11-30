@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { BrainId, LogEntry } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
-import { buildInstructions } from './brains/instructions'
+import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
 import { loadSession, saveSession } from './brains/sessions'
 import type { AskAnswer, Brain, BrainEvent, BrainInfo } from './brains/types'
 import { appendEntry, markInterruptedIfNeeded, readLog, readTail } from './conversation/log'
@@ -89,6 +89,10 @@ interface Runtime {
   handoffSent?: boolean
   /** 正在删除这位员工：不接新活。 */
   removing?: boolean
+  /** 接旧会话时算出的「说明有更新」：下一句话前带上，发成功才清。 */
+  说明更新?: string
+  /** 这次说明的按节指纹：接旧会话发成功后写进会话文件。 */
+  说明指纹?: Record<string, string>
 }
 
 const MEMORY_LINE = /^\s*记住[:：]\s*(.+?)\s*$/
@@ -148,6 +152,8 @@ export class Relay {
     if (r.info.登录 === '没登录') return undefined // 没登录的不留着：下次选中、回到窗口时重新看一眼（你可能刚在终端登录好）
     try {
       const rec = assertUsable(this.place, id)
+      // 同一个编号的文件夹已经换成别人（同名删了又建）：旧实例的信息不算，让 runtime 按身份清掉
+      if (r.身份 !== employeeIdentity(rec.dir)) return undefined
       if (this.effective(rec).脑 !== r.info.脑 || r.configKey !== this.configKey(rec)) return undefined // 大脑或设置换了：旧的信息不算，重看一眼
     } catch {
       return undefined
@@ -320,6 +326,16 @@ export class Relay {
     } catch {
       return undefined
     }
+    try {
+      // 不发话先问一次它支持什么：DeepSeek Harness 靠这个把桌面版接的供应商列进下拉。
+      // 有旧会话就顺手接回来问，面板显示的才是这段对话实际在用的供应商；问不到就仍用静态名单。
+      const work = this.workDir(rec)
+      const last = loadSession(this.place.state, rec.dir)
+      const resume = last?.脑 === this.effective(rec).脑 && (!last.工作目录 || last.工作目录 === work) ? last.会话 : undefined
+      if (r.brain?.probe) await r.brain.probe(work, resume)
+    } catch {
+      // 静态名单照用
+    }
     return r.info
   }
 
@@ -430,7 +446,10 @@ export class Relay {
       }
       // 首次开会话要再等一次：这期间原文件被挪走了也要提示（不把打不开的路径交给大脑）
       if (files !== undefined) checkAttachments(files)
-      const { turnId } = await brain.send(String(entry.内容), toBrain.length ? toBrain : undefined)
+      // 说明有更新：只在这一句前面说一遍；对话记录里仍是你原话
+      // 附在原话后面：项目若用 UserPromptSubmit 钩子检查第一行（例如工单编号），不能被提醒挡在门外
+      const toSend = r.说明更新 ? `${String(entry.内容)}\n\n${r.说明更新}` : String(entry.内容)
+      const { turnId } = await brain.send(toSend, toBrain.length ? toBrain : undefined)
       r.turnId = turnId
 
       if (r.stopping) await brain.interrupt() // 发出去的同时你点了停下：拿到轮号马上叫停
@@ -448,7 +467,7 @@ export class Relay {
 
   private async startSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, requireSession?: string): Promise<void> {
     const cfg = rec.config!
-    const instructions = buildInstructions({
+    const sections = instructionSections({
       名字: cfg.名字,
       头衔: cfg.头衔,
       我是谁: rec.whoami,
@@ -457,6 +476,8 @@ export class Relay {
       方法: userOnlyFiles(rec.dir).filter((f) => f.startsWith('方法/')),
       记忆: listMemory(rec.dir, 20).map((m) => m.一句话)
     })
+    const instructions = renderInstructions(sections)
+    const 指纹 = fingerprintsOfSections(sections)
     const eff = this.effective(rec)
     const last = loadSession(this.place.state, rec.dir)
     const 身份 = employeeIdentity(rec.dir)
@@ -486,14 +507,32 @@ export class Relay {
       ...pick
     })
     r.sessionId = s.sessionId
+    // 接上旧会话才提醒说明变了：新会话本来就把新说明完整交给它
+    const notice = s.resumed ? changedInstructionNotice(last?.说明, sections) : undefined
+    r.说明更新 = notice ? redact(notice) : undefined
+    r.说明指纹 = 指纹
     this.recordPid(id, r.brain!) // 有的大脑（Claude Code）开会话时才起进程：补记，强关后下次启动清得掉
-    saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: s.sessionId, 工作目录: work, 身份 })
+    // 新会话当场记下新指纹；接旧会话先留着上次的（发成功才换成新指纹，发失败下次再提醒）
+    const keep = s.resumed ? last?.说明 : 指纹
+    saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: s.sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}) })
     if (!s.resumed && handoff && !switched) {
       // 交接要点写成看得见的文件（换大脑那次换的时候已经写过了）
       const file = writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: eff.搬来的 ? '搬家' : '新开会话' })
       this.log(id, '标记', `${canResume ? '接不上上次的会话，' : ''}新开了一段 · 交接要点：交接/${file}`)
     } else if (canResume && !s.resumed) this.log(id, '标记', '接不上上次的会话，新开了一段')
     r.handoffSent = switched !== undefined // 第一句真发出去了才清掉待交接（停在半路的，重开后照样交）
+  }
+
+  /** 这一轮真把说明送到它手里了：才把新指纹写进会话文件、不再重复提醒。 */
+  private settleNotice(r: Runtime): void {
+    if (!r.说明更新 || !r.说明指纹) return
+    try {
+      const last = loadSession(this.place.state, r.dir)
+      if (last) saveSession(this.place.state, r.dir, { ...last, 说明: r.说明指纹 })
+    } catch {
+      // 指纹没写上：下次接会话再提醒一次，不影响这一轮
+    }
+    r.说明更新 = undefined
   }
 
   private onEvent(id: string, brain: Brain, e: BrainEvent): void {
@@ -535,6 +574,15 @@ export class Relay {
       // 新大脑真回了话（交接到了它手里）：清掉待交接；发出去后服务报错的，下一句照样带
       r.handoffSent = false
       clearPendingHandoff(this.place.state, r.dir)
+    }
+    // 真回了话、开始跑步骤、要确认、正常收尾：说明已经送到；只有送话回执不算（额度用完、登录失效时也会先收回执）
+    if (
+      ((e.t === 'delta' || e.t === 'say') && e.text.trim()) ||
+      e.t === 'step-start' ||
+      e.t === 'step-output' ||
+      e.t === 'ask'
+    ) {
+      this.settleNotice(r)
     }
     switch (e.t) {
       case 'info': {
@@ -982,8 +1030,18 @@ export class Relay {
         if (committed) this.onEvent(id, next, e)
         else if (e.t === 'exit') exited = true
       })
-      const info = await withTimeout(next.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
+      let info = await withTimeout(next.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
       if (info.登录 === '没登录') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
+      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
+      try {
+        // 换过去以后面板就能按它桌面版接的供应商列模型，不用先发一句
+        if (next.probe) {
+          await next.probe(this.workDir(rec))
+          info = await next.open()
+        }
+      } catch {
+        // 问不到就仍用握手时的静态名单
+      }
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
       try {
         this.recoverPartial(r) // 上一轮留着的半截先补进对话，交接要点才是全的
@@ -1046,11 +1104,18 @@ export class Relay {
     // 到点它还没停，就关掉它，记「被打断」
     r.stopTimer = setTimeout(() => {
       if (!r.turnOpen || r.brain !== brain || !r.stopping) return // 这一轮收尾时会清掉这个计时（endTurn），只有一个
+      // 文件夹被挪走或换成了新员工：旧进程照样关掉、状态照样清（不然放回来还一直「在干活」），只是不往档案里写
+      const stale = r.身份 !== employeeIdentity(r.dir)
       r.brain = undefined
       r.sessionId = undefined
       brain.close()
       const partial = { 话: [...r.partial.values()], 命令: [...r.running.values()] }
       this.endTurn(id, r, false, true, true) // 先放开状态；状态目录里的半截内容先留着
+      if (stale) {
+        this.rt.delete(id)
+        this.broker.expire((c) => c.员工 === id)
+        return
+      }
       try {
         for (const t of partial.话) if (t.trim()) this.log(id, '员工', `${t}（没说完）`)
         for (const c of partial.命令) this.log(id, '过程', { 种类: c.种类, 标题: c.标题, 结果: '没跑完' })
@@ -1270,6 +1335,21 @@ export class Relay {
       this.pushStatus(id)
       throw err
     }
+  }
+
+  /** 编号没变、文件夹已经换成新员工了（叫回来的总管是新建立的）：旧实例整个放掉，别让它的会话、卡片、半截接到新人身上。 */
+  discardStale(id: string): boolean {
+    const r = this.rt.get(id)
+    if (!r) return false
+    let dir: string
+    try {
+      dir = employeeDirOf(this.place, id)
+    } catch {
+      return false
+    }
+    if (r.身份 === employeeIdentity(dir)) return false
+    this.runtime(id, dir) // 按身份清：关旧大脑、清卡片和半截、把运行记录换掉
+    return true
   }
 
   /** 这个员工编号的运行实例整个放掉（入职一个同名的新员工前：旧员工的大脑、卡片、半截不能接到新员工身上）。 */

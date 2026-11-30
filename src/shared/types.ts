@@ -60,6 +60,8 @@ export interface EmployeeSummary {
   状态?: WorkStatus
   /** Crewdeck 默认建的总管（排在最前）。 */
   总管?: boolean
+  /** 总管文件夹的身份（同名换人时窗口据此认出不是同一位，旧草稿和附件不带给新的）。只有总管有。 */
+  身份?: string
   /** 头像外形：颜色 1～7、形状 1～4（记在 Crewdeck 自己的状态里；总管固定，没有这一项）。 */
   外形?: Look
   /** 侧栏那一句：最后一条员工说的或你说的（你说的前面带「你：」），去掉了 Markdown 记号。 */
@@ -84,10 +86,14 @@ export interface BrainBadge {
   计费: '订阅' | '按量扣钱' | '不知道'
   /** 实际在用的模型（知道才写）。 */
   模型?: string
+  /** 实际在用的供应商显示名（官方不写）。 */
+  供应商?: string
+  /** DSH 的供应商目录回来了没有（没回来时先别报「用不了已选的设置」）。 */
+  目录已加载?: boolean
   /** 该员工工作目录下 Codex 自己的默认模型。 */
   默认模型?: string
   /** 能选的模型和各自的思考等级（Codex 列得出；别的家用固定名单）。 */
-  可选模型?: Array<{ id: string; 名字: string; 思考: string[]; 默认?: boolean }>
+  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 确认?: boolean; 默认?: boolean }>
 }
 
 export interface Runtime {
@@ -247,6 +253,8 @@ export interface CrewdeckApi {
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>
   /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
   removeEmployee(id: string): Promise<EmployeeSummary[]>
+  /** 把删掉的总管照模板叫回来（没有总管时侧栏底下「+ 总管」用）；已经有「总管」文件夹就认它。新建返回 新建: true。 */
+  restoreChief(): Promise<{ 员工: EmployeeSummary[]; 新建: boolean }>
   /** 你在档案里给员工改名（不用再过目）。 */
   rename(id: string, 名字: string): Promise<EmployeeSummary[]>
   /** 总管桌面上的草稿。 */

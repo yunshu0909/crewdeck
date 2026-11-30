@@ -5,12 +5,13 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Not
 import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
 import { envFor } from './employees/extras'
-import { BRAIN_NAMES, type BrainId, type LogEntry, type TextResult } from '../shared/types'
+import { BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { attachmentPath } from './attachments'
 import { sniffImage } from './brains/attach'
 import { linkKind } from '../shared/markdown'
 import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
 import { CodexBrain } from './brains/codex'
+import { employeeIdentity } from './brains/current'
 import { DshBrain, dshPatch } from './brains/dsh'
 import { FIXED_CHOICES, readBrainSettings, writeBrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
@@ -94,10 +95,11 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
       const dir = path.join(place.state, 'dsh')
       const yourHome = (TEST && process.env.CREWDECK_DSH_HOME) || path.join(os.homedir(), '.dsh')
       const credentials = path.join(yourHome, '.credentials.yaml')
+      const desktopPatch = path.join(yourHome, 'profiles', 'desktop', 'cordis.patch.yml')
       const patch = path.join(dir, '覆盖层.yml')
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(patch, dshPatch(credentials))
-      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials })
+      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, ...(fs.existsSync(desktopPatch) ? { desktopPatch } : {}) })
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
@@ -355,7 +357,32 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
   }
 
   handle('crewdeck:boot', () => ({ 根: place.root, ...(bootError ? { 错误: bootError } : {}) }))
-  handle('crewdeck:list', () => service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
+  // 同一个编号的总管文件夹换了人（同名删了又建、从访达拷回一份新的）：旧例行任务/没看的点/会话不接给新的。
+  // 窗口每次重读名册都会经过这里；启动后第一次重读时，文件夹比「总管.json」还新也算换了人。
+  let lastChiefIdentity: string | undefined
+  const chiefFolderIsNewer = () => {
+    try {
+      return fs.statSync(employeeDirOf(place, '总管')).birthtimeMs > fs.statSync(path.join(place.state, '总管.json')).mtimeMs
+    } catch {
+      return false
+    }
+  }
+  const syncChief = (list: EmployeeSummary[]) => {
+    const now = list.find((e) => e.总管)?.身份
+    const changed = lastChiefIdentity !== undefined ? now !== lastChiefIdentity : now !== undefined && chiefFolderIsNewer()
+    if (changed) {
+      relay.discardStale('总管')
+      routines.forget('总管')
+      notifier.forget('总管')
+    }
+    lastChiefIdentity = now
+  }
+
+  handle('crewdeck:list', () => {
+    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+    syncChief(list)
+    return list
+  })
   handle('crewdeck:detail', (id) => service.detail(place, String(id)))
   handle('crewdeck:send', (id, text, files) => relay.send(String(id), text, files))
   // 对话里「你」那条的第几个附件的小图：主进程照记录里的附件读文件、缩小后给页面（页面本身不读你电脑上的文件）
@@ -444,9 +471,25 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
     notifier.forget(String(id)) // 它的没看的点不留
     return service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
   })
+  handle('crewdeck:restore-chief', () => {
+    const dir = path.join(rootDirs(place.root).employees, '总管') // 文件夹这会儿可能还没建，不能用 employeeDirOf
+    const 原本 = employeeIdentity(dir)
+    const 新建 = service.ensureChief(place, TEMPLATES, { restore: true })
+    const 换人 = employeeIdentity(dir) !== 原本 // 新文件夹（新建立、或你拷回来的是另一份）
+    if (换人) {
+      relay.discardStale('总管') // 旧总管还没退干净的会话、卡片、半截不能挂到新总管身上
+      routines.forget('总管') // 旧总管的例行任务停用/队列不接给新总管
+      notifier.forget('总管') // 以前那份没看的点不带过来
+    }
+    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+    syncChief(list)
+    return { 员工: list, 新建 }
+  })
   handle('crewdeck:rename', (id, name) => service.rename(place, String(id), name))
   handle('crewdeck:drafts', () => service.listDrafts(place, path.join(TEMPLATES, '空白员工')))
   handle('crewdeck:hire', (id, 凭据) => {
+    // 总管这一轮还在干（主进程这边的状态，不靠窗口先收到）：草稿可能还在改，不能先入职
+    if (relay.status('总管') !== '空闲') throw new Error('总管这一轮还在干（或在等你确认），等它停手再入职')
     relay.forget(String(id)) // 同名的旧员工（移走了）在这一回还起着：先放掉
     const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
     routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）

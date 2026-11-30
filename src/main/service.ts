@@ -13,7 +13,7 @@ import { listEmployees, readEmployee, type EmployeeRecord } from './employees/st
 import { readInside } from './employees/writer'
 import { localEntry } from './handoff/build'
 import { softwareStatus } from './employees/extras'
-import { allowedBrains, currentBrain } from './brains/current'
+import { allowedBrains, currentBrain, employeeIdentity } from './brains/current'
 import { noticeEmployee } from './employees/moved'
 import { createFromTemplate } from './employees/template'
 import { hire as hireDraft, listDrafts as draftList } from './employees/drafts'
@@ -66,7 +66,7 @@ function summarize(place: Place, rec: EmployeeRecord): EmployeeSummary {
     问题: problems,
     核对,
     ...(核对凭据 ? { 核对凭据 } : {}),
-    ...(chiefOf(place) === rec.id ? { 总管: true } : {}),
+    ...(chiefOf(place) === rec.id ? { 总管: true, 身份: employeeIdentity(rec.dir) } : {}),
     ...lastWords(rec)
   }
 }
@@ -87,14 +87,30 @@ function chiefMarks(place: Place): Record<string, string> {
   return {}
 }
 
-function chiefOf(place: Place): string | undefined {
+/** 状态里记的「总管是哪个文件夹」（不一定还在）。 */
+function chiefMark(place: Place): string | undefined {
   const marks = chiefMarks(place)
   return marks[rootKey(place)] ?? marks[path.resolve(place.root)]
 }
 
-/** 没建过总管就照模板建一个（在这台机器上新建的，不用过目）；本来就有叫「总管」的文件夹就认它。只建一次。 */
-export function ensureChief(place: Place, templatesDir: string): void {
-  if (chiefOf(place) !== undefined) return
+/** 名册里真正能用的总管：记录指到的那个位置得是员工文件夹（链接、普通文件都不算，门是给真文件夹开的）。 */
+function chiefOf(place: Place): string | undefined {
+  const id = chiefMark(place)
+  if (id === undefined) return undefined
+  try {
+    const st = fs.lstatSync(path.join(rootDirs(place.root).employees, id))
+    if (!st.isDirectory() || st.isSymbolicLink()) return undefined
+  } catch {
+    return undefined
+  }
+  return id
+}
+
+/** 没建过总管就照模板建一个（在这台机器上新建的，不用过目）；本来就有叫「总管」的文件夹就认它。只建一次。
+ *  restore：你点了「+ 总管」要把它叫回来——有记录也照样看位置，文件夹没了就照模板重建（平时启动不会这样）。 */
+export function ensureChief(place: Place, templatesDir: string, opts: { restore?: boolean } = {}): boolean {
+  // 这里有记录就说明建过了（哪怕文件夹被你删了、手改成链接了）：平时启动尊重删除，不再自动建
+  if (!opts.restore && chiefMark(place) !== undefined) return false
   ensureRoot(place)
   const folder = '总管'
   const target = path.join(rootDirs(place.root).employees, folder)
@@ -104,15 +120,22 @@ export function ensureChief(place: Place, templatesDir: string): void {
   } catch {
     st = undefined
   }
+  let created = false
   if (!st) {
     createFromTemplate(place, path.join(templatesDir, '总管'), folder)
     noticeEmployee(place.state, employeeDirOf(place, folder), false)
-  } else if (!st.isDirectory() || st.isSymbolicLink()) return // 同名的是普通文件或链接：不认、也不记，清掉以后下次再建
+    created = true
+  } else if (!st.isDirectory() || st.isSymbolicLink()) {
+    // 同名的是普通文件或链接：不认、也不记，清掉以后下次再建（平时启动静默跳过；叫回来要说清怎么办）
+    if (opts.restore) throw new Error('「总管」那个位置不是员工文件夹（是一个链接或普通文件）：先把它挪走再叫回来')
+    return false
+  }
   fs.mkdirSync(place.state, { recursive: true })
   const file = path.join(place.state, CHIEF_FILE)
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, JSON.stringify({ ...chiefMarks(place), [rootKey(place)]: folder }))
   fs.renameSync(tmp, file)
+  return created
 }
 
 /** 能不能删这位员工：总管不能删。 */

@@ -77,8 +77,17 @@ set('CFBundleShortVersionString', version)
 set('CFBundleVersion', version)
 set('CFBundleIconFile', 'crewdeck.icns')
 
-// 改了内容要重新签名（本机自签），不然系统不肯打开
-run('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app])
+// 改了内容要重新签名，不然系统不肯打开。
+// 钥匙串里有「Crewdeck Local Signing」这张本机代码签名证书（或 CREWDECK_SIGN_IDENTITY 指了别的名字）就用它签：
+// 系统按「这个名字 + 这张证书」认 Crewdeck，装新版后完全磁盘访问这些权限还在。没有就照旧临时签名（每次打包系统都当成新应用）。
+function signIdentity() {
+  const want = process.env.CREWDECK_SIGN_IDENTITY || 'Crewdeck Local Signing'
+  const r = spawnSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' })
+  return r.status === 0 && r.stdout.includes(`"${want}"`) ? want : '-'
+}
+const identity = signIdentity()
+run('/usr/bin/codesign', ['--force', '--deep', '--sign', identity, app])
+console.log(identity === '-' ? '· 用临时签名（钥匙串里没有「Crewdeck Local Signing」证书；装新版后要重新给磁盘权限）' : `· 用本机证书签名：${identity}`)
 
 /** 把打好的包换到目标位置：先放到目标旁边，再整个换名字顶替；旧的最后才删。 */
 function swapInto(target) {

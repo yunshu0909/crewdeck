@@ -34,7 +34,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await menu(page).click()
   const actual = panel(page)
   await expect(actual).toContainText('实际在用 deepseek-v4-pro')
-  expect(await actual.getByLabel('模型').locator('option').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value))).toEqual(['', 'deepseek-flash', 'deepseek-v4-pro'])
+  expect(await actual.getByLabel('模型').locator('option').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value))).toEqual(['', 'deepseek-flash', 'deepseek-v4-pro', 'other-vendor/other-model', 'baiduqianfan/deepseek-v4.1-flash-1017'])
   await pick(page, '思考等级', '')
   await reply(page, '恢复等级')
   await pick(page, '思考等级', 'low')

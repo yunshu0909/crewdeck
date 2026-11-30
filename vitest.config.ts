@@ -1,8 +1,13 @@
 import { defineConfig } from 'vitest/config'
+import { claimRunTmp } from './tests/run-tmp'
+
+// 这次测试的临时文件都放进自己的一个文件夹（跑完删掉），见 tests/run-tmp.ts
+claimRunTmp()
 
 export default defineConfig({
   test: {
     setupFiles: ['tests/unit/setup.ts'],
+    globalSetup: ['tests/run-tmp-teardown.ts'],
     include: ['tests/unit/**/*.test.ts'],
     environment: 'node',
     testTimeout: 20000,
