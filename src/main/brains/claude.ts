@@ -8,7 +8,7 @@ import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
-import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+import { MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 
 // Claude Code 接头：原样起你电脑上的 `claude`，用它官方的自动化入口（stream-json，开发工具包走的同一条路）。
 // 权限全开（--permission-mode bypassPermissions，和你在终端里一样）：什么事要停下问你，由员工自己的说明和插件定。
@@ -67,6 +67,9 @@ export class ClaudeBrain implements Brain {
   /** 这次是接上次的会话起的（两秒内没退出就当接上了）；起来后它还没认过这个会话。 */
   private resumedFrom?: string
   private seenInit = false
+  private confirmingResume = false
+  private resumeReply?: (error?: Error) => void
+  private resumeZeroTurns = false
   private stderrTail = ''
 
   constructor(
@@ -187,6 +190,7 @@ export class ClaudeBrain implements Brain {
         this.attach(p)
         this.resumed = true
         this.resumedFrom = o.resume
+        this.confirmingResume = !!o.confirmResume
         this.sessionId = o.resume
         return { sessionId: o.resume, resumed: true }
       }
@@ -307,6 +311,7 @@ export class ClaudeBrain implements Brain {
     } catch (e) {
       this.applied = undefined
       if (stopped()) return
+      if (this.confirmingResume && missingSession(this.stderrTail)) throw new MissingResume('Claude Code 找不到原会话')
       if (e instanceof Error && /unsupported control request/i.test(e.message)) throw new Error('这个版本的 Claude Code 不支持在原会话切换，请升级 Claude Code 后再试')
       throw e
     }
@@ -325,7 +330,25 @@ export class ClaudeBrain implements Brain {
     const content = pics.length
       ? [{ type: 'text', text: composeText(text, files) }, ...pics.map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.mime, data: p.data } }))]
       : composeText(text, files)
-    this.write({ type: 'user', message: { role: 'user', content } })
+    const message = { type: 'user', message: { role: 'user', content } }
+    if (this.confirmingResume && !this.seenInit) {
+      // system/init 可能要等首句才到。只有明确的会话缺失和零轮回执才允许原话再送。
+      await new Promise<void>((resolve, reject) => {
+        const finish = (error?: Error) => {
+          clearTimeout(timer)
+          this.resumeReply = undefined
+          if (error) reject(error)
+          else resolve()
+        }
+        const timer = setTimeout(() => finish(this.unconfirmedResume()), 30000)
+        this.resumeReply = finish
+        try {
+          this.write(message)
+        } catch (err) {
+          finish(err as Error)
+        }
+      })
+    } else this.write(message)
     return { turnId }
   }
 
@@ -377,6 +400,7 @@ export class ClaudeBrain implements Brain {
 
   close(): void {
     this.closed = true
+    this.resumeReply?.(this.unconfirmedResume())
     for (const finish of this.controls.values()) finish(new Error('Claude Code 关了'))
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Claude Code 关了' })
     this.asks.clear()
@@ -387,11 +411,19 @@ export class ClaudeBrain implements Brain {
     }
   }
 
+  private unconfirmedResume(): Error {
+    return new Error('Claude Code 没有确认是否收到这句，请先核对原会话再重试')
+  }
+
   private onExit(p: ChildProcessWithoutNullStreams, code: number | null): void {
     if (this.proc !== p || this.exited) return
     this.exited = true
     for (const finish of this.controls.values()) finish(new Error('Claude Code 退出了'))
     const lost = !!this.resumedFrom && !this.seenInit && missingSession(this.stderrTail)
+    if (this.confirmingResume) {
+      this.resumeReply?.(lost && this.resumeZeroTurns ? new MissingResume('Claude Code 找不到原会话') : this.unconfirmedResume())
+      return
+    }
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Claude Code 退出了' })
     this.asks.clear()
     if (this.turnId) this.endTurn(this.interrupting ? '被打断' : '失败', lost ? '接不上上次的会话：下一句会新开一段，带上交接要点' : 'Claude Code 退出了')
@@ -420,6 +452,8 @@ export class ClaudeBrain implements Brain {
     }
     if (type === 'system' && m.subtype === 'init') {
       this.seenInit = true
+      this.confirmingResume = false
+      this.resumeReply?.()
       // 起来了：之后它要问的（选择题、万一要确认的事）照常转给你。生效的权限模式照它报的，不拦（你的策略禁了全开，它就照策略问你）
       this.verified = true
       // 它报了实际在用的模型：记下、报给窗口
@@ -499,10 +533,15 @@ export class ClaudeBrain implements Brain {
       // 接上次会话起来后它才报找不到（你的启动器起得慢时会这样）：这一轮收成没做成，再告诉带话丢掉旧会话
       if (this.resumedFrom && !this.seenInit && m.is_error === true) {
         const turn = this.turnId
+        this.resumeZeroTurns = m.num_turns === 0
         // 结果帧可能先到。等 stderr 这一路的明确原因，零轮失败本身不能作废会话。
         const finish = () => {
           if (!turn || turn !== this.turnId) return
           const lost = missingSession(this.stderrTail)
+          if (this.confirmingResume) {
+            this.resumeReply?.(lost && this.resumeZeroTurns ? new MissingResume('Claude Code 找不到原会话') : this.unconfirmedResume())
+            return
+          }
           this.endTurn('失败', lost ? '接不上上次的会话：下一句会新开一段，带上交接要点' : String(m.result || sub || 'Claude Code 暂时没接上原会话'))
           if (lost) {
             this.resumedFrom = undefined

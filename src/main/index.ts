@@ -19,6 +19,7 @@ import { ClaudeBrain } from './brains/claude'
 import fs from 'node:fs'
 import os from 'node:os'
 import { locateProgram } from './brains/locate'
+import { BrainRefresh } from './brains/refresh'
 import type { Brain } from './brains/types'
 import { Relay } from './relay'
 import { readLog, readTail } from './conversation/log'
@@ -225,7 +226,7 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash })
+  }, { trash, refresh: new BrainRefresh() })
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟（CREWDECK_NOW 或 __crewdeckSetNow）、手动看一遍（__crewdeckTickRoutines）
   let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
@@ -299,6 +300,11 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
   }
   const inFront = () => !!mainWindow && !mainWindow.isDestroyed() && !windowHidden && (TEST ? testFront : mainWindow.isVisible() && mainWindow.isFocused())
   const tellViewing = () => notifier.setViewing(viewingId, inFront())
+  const checkBrainVersions = () => {
+    if (!quitting) relay.checkBrainVersions()
+  }
+  const versionTimer = setInterval(checkBrainVersions, 10 * 60 * 1000)
+  versionTimer.unref()
   app.on('before-quit', (ev) => {
     if (quitting) return
     // 照带话那边真在干的算（文件夹刚被挪走的也算）
@@ -322,6 +328,7 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
       }
     }
     quitting = true
+    clearInterval(versionTimer)
     relay.shutdown()
   })
   app.on('activate', () => showWindow())
@@ -759,6 +766,7 @@ const makeBrain = (employee: string, b: BrainId): Brain => {
     // 关窗口只是藏起来（员工接着干）；真退出（⌘Q、关机）时才关
     // 窗口到前面、到后面：主进程自己知道你在不在看
     for (const ev of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as 'focus', () => tellViewing())
+    mainWindow.on('focus', checkBrainVersions)
     mainWindow.on('close', (ev) => {
       if (quitting) return
       ev.preventDefault()

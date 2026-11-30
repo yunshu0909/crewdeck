@@ -77,6 +77,8 @@ export interface StartOptions {
   instructions: string
   /** 上次的会话号，接得上就接。 */
   resume?: string
+  /** 换新版后，明确确认接回原会话才算成功。 */
+  confirmResume?: boolean
   /** 你给这个员工选的模型、思考等级（不写就照它自己的设置）。 */
   模型?: string
   思考?: string
@@ -87,6 +89,9 @@ export interface StartOptions {
   /** 换大脑时写的、还没交到新大脑手里的交接：新开、接上旧会话都带。 */
   handoffPending?: string
 }
+
+/** 原会话明确缺失，待发的话还没执行。 */
+export class MissingResume extends Error {}
 
 export interface Brain {
   readonly id: BrainId

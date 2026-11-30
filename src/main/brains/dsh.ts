@@ -280,8 +280,12 @@ export class DshBrain implements Brain {
         this.lastPick = undefined
         this.applyConfigState(state)
         return { sessionId: o.resume, resumed: true }
-      } catch {
-        // 接不上就新开
+      } catch (err) {
+        if (o.confirmResume) {
+          const message = (err as Error).message.replace(/^Invalid params: /, '')
+          // Crewdeck 的存档号只来自本地的 ACP 主会话，子代理不会写进这里。
+          if (!/^session not found$/i.test(message) && message !== `session is not resumable: ${o.resume}`) throw err
+        }
       } finally {
         this.resuming = false
       }
