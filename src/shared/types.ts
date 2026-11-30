@@ -59,6 +59,7 @@ export interface EmployeeSummary {
   核对凭据?: string
   /** 员工这会儿在干什么。 */
   状态?: WorkStatus
+  等你回答?: boolean
   /** Crewdeck 默认建的总管（排在最前）。 */
   总管?: boolean
   /** 总管文件夹的身份（同名换人时窗口据此认出不是同一位，旧草稿和附件不带给新的）。只有总管有。 */
@@ -87,20 +88,24 @@ export interface BrainBadge {
   计费: '订阅' | '按量扣钱' | '不知道'
   /** 实际在用的模型（知道才写）。 */
   模型?: string
+  /** 实际在用的思考档位（知道才写）。 */
+  思考?: string
   /** 实际在用的供应商显示名（官方不写）。 */
   供应商?: string
   /** DSH 的供应商目录回来了没有（没回来时先别报「用不了已选的设置」）。 */
   目录已加载?: boolean
   /** 该员工工作目录下 Codex 自己的默认模型。 */
   默认模型?: string
-  /** 能选的模型和各自的思考等级（Codex 列得出；别的家用固定名单）。 */
-  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 确认?: boolean; 默认?: boolean }>
+  /** 能选的模型和各自的思考等级（Codex 列得出；别的家用固定名单）。
+   *  档位：问过 DeepSeek Harness 这个模型支持哪些档位没有（'有' / '无' / '没问到'）。 */
+  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
 }
 
 export interface Runtime {
   状态: WorkStatus
   /** 还在等你的卡编号：只有这些卡显示按钮。 */
   待答: string[]
+  队列?: QueuedMessage[]
   /** 回答已送给大脑、但记录没写进去的卡：卡编号 → 你的回答。 */
   已答?: Record<string, string>
   大脑?: BrainBadge
@@ -129,6 +134,7 @@ export type Live = { 员工: string } & (
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
   | { t: 'status'; 状态: WorkStatus }
+  | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | { t: 'unseen'; 名单: string[] }
@@ -169,7 +175,17 @@ export interface MessageChoice {
   选项: string[]
 }
 
+export interface QueuedMessage {
+  id: string
+  文字: string
+  附件: string[]
+  状态: '排队中' | '还没发'
+  原因?: string
+  可发: boolean
+}
+
 export interface LogEntry {
+  消息ID?: string
   序号: number
   时间: string
   类: EntryKind
@@ -245,6 +261,10 @@ export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   detail(id: string): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
+  /** 重试最后一句「你」：原话和附件再发一次，多记一条「你」。 */
+  submit(id: string, text: string, files?: SendFile[]): Promise<{ 已入队: true } | { 已送: LogEntry }>
+  queueAction(id: string, message: string, action: 'send' | 'withdraw'): Promise<void>
+  retry(id: string): Promise<LogEntry>
   /** 拖进来、选进来的文件在你电脑上的位置（粘贴的截图没有，给空）。 */
   pathOf(file: File): string
   /** 对话里「你」那条第几个附件的小图（图片才有；原文件找不到给空）。 */

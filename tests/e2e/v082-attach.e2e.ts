@@ -114,7 +114,7 @@ test('A3 拖进输入框：出小块；原文件发前被删了：发的时候�
   expect(fs.readdirSync(path.join(dirs['甲']!, '对话')).length === 0 || fs.readFileSync(path.join(dirs['甲']!, '对话', '0001.jsonl'), 'utf8').trim() === '').toBe(true)
 })
 
-test('A4 切到别的员工再回来，没发的附件还在；它在干活时附件留在框里、停下钮在、不能发', async () => {
+test('A4 没发的附件各留在自己的员工框里，忙时只有附件也能点发送', async () => {
   await open('codex', ['甲', '乙'])
   const { page } = L!
   const a = files()
@@ -126,33 +126,34 @@ test('A4 切到别的员工再回来，没发的附件还在；它在干活时�
   await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1)
   await send(page, '慢慢来')
   await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
-  // 等这一句真的发给 Codex（这一轮记下）再往下走，免得停下抢在发出去之前、测成「没发出去再放回」
   await expect.poll(() => L!.fake.read().filter((l) => l.类 === '一轮').length).toBe(1)
   await pick(page, [a.png])
-  await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1)
-  await expect(page.getByRole('button', { name: '发送' })).toHaveCount(0)
-  await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
-  await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1) // 附件还在，等它停了再发
+  await expect(page.getByRole('button', { name: '发送' })).toBeEnabled()
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByLabel('待发消息')).toContainText(path.basename(a.png))
+  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
 })
 
-test('A5 它在干活时按回车：带着附件也发不出去，停下后附件还在框里、假大脑只收到一轮', async () => {
+test('A5 忙时回车把字和附件入队，⌘. 只停当前轮并留下待发条目和草稿', async () => {
   await open('codex')
   const { page } = L!
   const a = files()
   await send(page, '慢慢来')
-  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
-  await page.waitForTimeout(400) // 等第一句发完
+  await expect.poll(() => L!.fake.read().filter((l) => l.类 === '一轮').length).toBe(1)
   await pick(page, [a.png])
-  await page.getByLabel('输入框').fill('下一句')
-  await page.getByLabel('输入框').press('Enter')
-  await expect(page.locator('.input-note.bad')).toContainText('还在干活')
-  await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
-  await page.waitForTimeout(500)
+  const box = page.getByLabel('输入框')
+  await box.fill('下一句')
+  await box.press('Enter')
+  const queue = page.getByLabel('待发消息')
+  await expect(queue).toContainText('排队中')
+  await expect(queue).toContainText(path.basename(a.png))
+  await expect(page.getByLabel('要发的附件')).toHaveCount(0)
+  await box.fill('输入框里的新草稿')
+  await box.press('Meta+.')
+  await expect(queue).toContainText('还没发')
+  await expect(queue).toContainText('下一句')
+  await expect(box).toHaveValue('输入框里的新草稿')
   expect(L!.fake.read().filter((l) => l.类 === '一轮')).toHaveLength(1)
-  await expect(page.getByLabel('要发的附件').locator('.att-chip')).toHaveCount(1)
-  await expect(page.getByLabel('输入框')).toHaveValue('下一句')
 })
 
 test('A6 对话里的小图：原文件删了、切走再回来显示「原文件已找不到」；GIF 这类系统读不出缩略图的也照样显示小图', async () => {

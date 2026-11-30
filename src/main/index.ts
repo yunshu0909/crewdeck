@@ -13,7 +13,7 @@ import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from 
 import { CodexBrain } from './brains/codex'
 import { employeeIdentity } from './brains/current'
 import { DshBrain, dshPatch } from './brains/dsh'
-import { FIXED_CHOICES, readBrainSettings, writeBrainSetting } from './employees/brain-settings'
+import { FIXED_CHOICES, readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
 import { ClaudeBrain } from './brains/claude'
 import { ZCodeBrain } from './brains/zcode'
@@ -32,7 +32,6 @@ import { Notifier, type Shown } from './notify'
 import { hiredList } from './employees/hired'
 import { Routines } from './routines/scheduler'
 import { listEmployees } from './employees/store'
-import { turnOutcome } from '../shared/outcome'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -107,7 +106,7 @@ function start(): void {
     }
     const program = locateProgram('zcode')
     if (!program) throw new Error('找不到 ZCode（zcode）：请先在终端装好并配好模型')
-    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'))
+    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'), employee)
   }
   const send = (msg: object) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
@@ -234,14 +233,6 @@ function start(): void {
   ;(globalThis as unknown as { __crewdeckSetNow: (iso: string | null) => void }).__crewdeckSetNow = (iso) => {
     nowOverride = iso ? new Date(iso).getTime() : undefined
   }
-  const lastRoutineEntry = (id: string) => {
-    const tail = readTail(employeeDirOf(place, id))
-    let at = -1
-    tail.forEach((e, i) => {
-      if (e.类 === '你' && e.例行任务) at = i
-    })
-    return { tail, at }
-  }
   const routines = new Routines({
     place,
     now: clock,
@@ -255,16 +246,7 @@ function start(): void {
       }
     },
     status: (id) => (relay.isRemoving(id) ? '删除中' : relay.status(id)),
-    // 上一次例行任务那一轮问了你、你还没回答：不接着发下一条
-    waiting: (id) => {
-      try {
-        const { tail, at } = lastRoutineEntry(id)
-        const lastMine = tail.map((e) => e.类 === '你').lastIndexOf(true)
-        return at >= 0 && at === lastMine && turnOutcome(tail)?.结果 === '问了你'
-      } catch {
-        return false
-      }
-    },
+    waiting: (id) => relay.routineWaiting(id),
     send: async (id, text, meta) => {
       await relay.send(id, text, undefined, meta)
     },
@@ -386,12 +368,15 @@ function start(): void {
   }
 
   handle('crewdeck:list', () => {
-    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) }))
+    const list = service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答 }))
     syncChief(list)
     return list
   })
   handle('crewdeck:detail', (id) => service.detail(place, String(id)))
   handle('crewdeck:send', (id, text, files) => relay.send(String(id), text, files))
+  handle('crewdeck:submit', (id, text, files) => relay.submit(String(id), text, files))
+  handle('crewdeck:queue-action', (id, key, action) => relay.queueAction(String(id), key, action))
+  handle('crewdeck:retry', (id) => relay.retryLast(String(id)))
   // 对话里「你」那条的第几个附件的小图：主进程照记录里的附件读文件、缩小后给页面（页面本身不读你电脑上的文件）
   handle('crewdeck:thumb', (id, seq, i): { 图?: string; 没了?: boolean } => {
     if (typeof seq !== 'number' || typeof i !== 'number') return {}
@@ -426,18 +411,27 @@ function start(): void {
   handle('crewdeck:runtime', async (id) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
     let eff: ReturnType<Relay['effective']> | undefined
+    let chosen: BrainSetting = {}
     try {
-      eff = relay.effective(service.assertUsable(place, String(id)))
+      const rec = service.assertUsable(place, String(id))
+      eff = relay.effective(rec)
+      chosen = readBrainSettings(rec.dir)[eff.脑] ?? {}
     } catch {
       eff = undefined
+    }
+    // DSH 已选第三方模型但这一项还没问过档位：打开面板时补问一次（员工设置里旧存的模型也能补上），不挡返回
+    if (eff?.脑 === 'dsh' && chosen.模型) {
+      const item = info?.可选模型?.find((m) => m.id === chosen.模型)
+      if (item && item.档位 === undefined) void relay.effortsFor(String(id), chosen.模型)
     }
     return {
       状态: relay.status(String(id)),
       待答: relay.pendingCards(String(id)),
+      队列: relay.queueState(String(id)).队列,
       已答: relay.unloggedAnswers(String(id)),
       ...(info ? { 大脑: info } : {}),
       ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: [...BRAIN_IDS] } : {}),
-      ...(eff ? { 选的: readBrainSettings(service.assertUsable(place, String(id)).dir)[eff.脑] ?? {} } : {}),
+      ...(eff ? { 选的: chosen } : {}),
       ...(eff?.脑 === 'claude' ? { 能选: FIXED_CHOICES.claude } : {})
     }
   })
@@ -446,7 +440,10 @@ function start(): void {
     if (!isBrain(brain)) throw new Error('不认识这个大脑')
     const o = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
     const pick = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
-    writeBrainSetting(service.assertUsable(place, String(id)).dir, brain, { 模型: pick(o.模型), 思考: pick(o.思考) })
+    const 模型 = pick(o.模型)
+    writeBrainSetting(service.assertUsable(place, String(id)).dir, brain, { 模型, 思考: pick(o.思考) })
+    // 选了别家模型：不等发话，后台问一次它支持哪些思考档位；问到的信息经 info 事件当场刷到面板
+    if (brain === 'dsh' && 模型) void relay.effortsFor(String(id), 模型)
   })
   handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
   handle('crewdeck:settings', () => readNotify(place.state))

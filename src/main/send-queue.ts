@@ -1,0 +1,234 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { LogEntry, QueuedMessage, SendFile } from '../shared/types'
+import { turnOutcome } from '../shared/outcome'
+import type { Checked } from './attachments'
+import { readLog } from './conversation/log'
+import { redact } from './conversation/redact'
+
+const UNKNOWN = '送达未确认'
+const REOPENED = '重开过，请确认后发出'
+const MESSAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
+
+type StoredFile = { 名字: string; 路径?: string }
+export interface QueueItem {
+  id: string
+  text: string
+  after: number
+  files: StoredFile[]
+  intent?: true
+  reason?: string
+}
+interface Saved {
+  items: QueueItem[]
+  question?: number
+}
+
+export function messageText(raw: unknown): string {
+  if (typeof raw !== 'string') throw new Error('消息不对')
+  const text = raw.replace(/\s+$/u, '')
+  if (text.length > 20000) throw new Error('消息太长，最多 20000 个字')
+  return text
+}
+
+/** 旧档案只在第一次读取时补待答位。例行任务和写在「开始」之前却没发成的文字不会清掉它。 */
+function previousQuestion(entries: LogEntry[]): number | undefined {
+  let end = entries.length - 1
+  let question: number | undefined
+  let sent = false
+  for (let i = end; i >= 0; i--) {
+    const entry = entries[i]!
+    if (entry.类 === '标记' && entry.内容 === '开始') {
+      const result = turnOutcome(entries.slice(i, end + 1), (seq) => { question = seq })
+      if (result?.结果 === '问了你') return question
+      sent = result?.结果 === '做完了' || entries.slice(i + 1, end + 1).some((e) => e.类 === '员工')
+      end = i - 1
+    }
+    if (entry.类 === '你' && !entry.例行任务 && typeof entry.内容 === 'string' && entry.内容.trim()) {
+      if (entry.消息ID || sent || (entry.答题 !== undefined && entries.some((e) => e.内容 === `答了题 #${entry.答题}`))) return undefined
+      sent = false
+    }
+  }
+  return undefined
+}
+
+/** 每个员工目录身份一份队列，由主进程串行写入。 */
+export class SendQueue {
+  private readonly folder: string
+  private data: Saved
+
+  constructor(state: string, dir: string, identity: string) {
+    const key = crypto.createHash('sha256').update(identity).digest('hex')
+    this.folder = path.join(state, '待发消息', key)
+    let saved: Saved
+    try {
+      saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      const question = previousQuestion(readLog(dir).entries)
+      this.data = { items: [], question }
+      if (question !== undefined) this.restore(this.data)
+      return
+    }
+
+    if (!Array.isArray(saved.items) || saved.items.some((item) => !MESSAGE_ID.test(item.id))) throw new Error('待发消息文件读不出')
+    this.data = saved
+    const confirmed = saved.items.some((item) => item.intent)
+      ? new Map(readLog(dir).entries.filter((e) => e.类 === '你' && e.消息ID).map((e) => [e.消息ID!, e.序号]))
+      : new Map<string, number>()
+    const items = saved.items.flatMap((item) => {
+      if (confirmed.has(item.id)) return []
+      return [{ ...item, reason: item.intent ? UNKNOWN : item.reason ?? REOPENED }]
+    })
+    const question = saved.question
+    const answered = question !== undefined && saved.items.some((item) => item.text.trim() && (confirmed.get(item.id) ?? 0) > question)
+    if (saved.items.length) {
+      this.restore({ items, question: answered ? undefined : question })
+      for (const id of confirmed.keys()) if (MESSAGE_ID.test(id)) this.cleanup(id)
+    }
+  }
+
+  private restore(data: Saved): void {
+    try {
+      this.save(data, true)
+    } catch {
+      // 这次先用对账后的状态；原文件还在，下次仍可对账。
+    }
+  }
+
+  private get file(): string {
+    return path.join(this.folder, '队列.json')
+  }
+
+  private save(data: Saved, live = false): void {
+    // 回执和收尾即使写不进盘也先保留在内存，重开再按对话中的消息编号对账。
+    if (live) this.data = data
+    fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 })
+    const temp = `${this.file}.tmp`
+    fs.writeFileSync(temp, JSON.stringify(data), { mode: 0o600 })
+    fs.renameSync(temp, this.file)
+    this.data = data
+  }
+
+  private pastePath(id: string, index: number): string {
+    return path.join(this.folder, id, String(index))
+  }
+
+  private cleanup(id: string): void {
+    try {
+      fs.rmSync(path.join(this.folder, id), { recursive: true, force: true })
+    } catch {
+      // 队列已结算，暂存清理失败不影响送达。
+    }
+  }
+
+  get waiting(): boolean {
+    return this.data.question !== undefined
+  }
+
+  get length(): number {
+    return this.data.items.length
+  }
+
+  snapshot(): QueuedMessage[] {
+    return this.data.items.map(({ id, text, files, reason }) => ({
+      id, 文字: text, 附件: files.map((file) => redact(file.名字)),
+      状态: reason ? '还没发' : '排队中',
+      ...(reason ? { 原因: reason } : {}),
+      可发: !!reason && reason !== UNKNOWN
+    }))
+  }
+
+  enqueue(text: string, files: Checked[], after: number): void {
+    if (!text.trim() && !files.length) throw new Error('消息是空的')
+    const id = crypto.randomUUID()
+    try {
+      const stored = files.map((file, i): StoredFile => {
+        if (file.来 === 'path') return { 名字: file.记.名字, 路径: file.给.路径 }
+        const dest = this.pastePath(id, i)
+        fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(dest, Buffer.from(file.数据, 'base64'), { mode: 0o600 })
+        return { 名字: file.名字 }
+      })
+      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after }] })
+    } catch (err) {
+      this.cleanup(id)
+      throw err
+    }
+  }
+
+  next(): QueueItem | undefined {
+    return this.data.items.find((item) => !item.reason && !item.intent)
+  }
+
+  get(id: string): QueueItem {
+    const item = this.data.items.find((row) => row.id === id)
+    if (!item) throw new Error('这条待发消息已经处理了')
+    return item
+  }
+
+  files(item: QueueItem): SendFile[] {
+    return item.files.map((file, i) => {
+      if (file.路径) return { 路径: file.路径 }
+      try {
+        return { 名字: file.名字, 数据: fs.readFileSync(this.pastePath(item.id, i)).toString('base64') }
+      } catch {
+        throw new Error(`附件「${file.名字}」找不到了，撤回后重新选一下`)
+      }
+    })
+  }
+
+  private replace(item: QueueItem, changes: Partial<QueueItem>, live = false): void {
+    this.save({ ...this.data, items: this.data.items.map((old) => old.id === item.id ? { ...old, ...changes } : old) }, live)
+  }
+
+  begin(item: QueueItem): void {
+    this.replace(item, { intent: true, reason: undefined })
+  }
+
+  failed(item: QueueItem, reason: string, unknown: boolean): void {
+    this.replace(item, { intent: unknown ? true : undefined, reason: unknown ? UNKNOWN : redact(reason) }, true)
+  }
+
+  remove(id: string, live = false): void {
+    this.save({ ...this.data, items: this.data.items.filter((item) => item.id !== id) }, live)
+    this.cleanup(id)
+  }
+
+  delivered(id: string, seq: number): void {
+    const item = this.get(id)
+    const question = this.data.question
+    this.save({
+      items: this.data.items.filter((row) => row.id !== id),
+      question: item.text.trim() && question !== undefined && question < seq ? undefined : question
+    }, true)
+    this.cleanup(id)
+  }
+
+  forget(): void {
+    fs.rmSync(this.folder, { recursive: true, force: true })
+  }
+
+  /** 只冻结引起本轮结果的记录之前入队的条目。 */
+  private settle(anchor: number, reason: string, question?: number): void {
+    const items = this.data.items.map((item) => !item.reason && !item.intent && item.after < anchor ? { ...item, reason } : item)
+    if (question !== this.data.question || items.some((item, i) => item !== this.data.items[i])) this.save({ items, question }, true)
+  }
+
+  questionEnded(seq: number): void {
+    this.settle(seq, '有新问题等你回答', seq)
+  }
+
+  asked(seq: number): void {
+    if (this.data.question === undefined || this.data.question < seq) this.save({ ...this.data, question: seq }, true)
+  }
+
+  sent(seq: number): void {
+    if (this.data.question !== undefined && this.data.question < seq) this.save({ ...this.data, question: undefined }, true)
+  }
+
+  freeze(anchor: number, reason: string): void {
+    this.settle(anchor, reason, this.data.question)
+  }
+}

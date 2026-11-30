@@ -14,15 +14,62 @@ const prompt = args.find((arg) => arg.startsWith('--prompt='))?.slice('--prompt=
 const text = prompt.split('\n')[prompt.startsWith('老板发来这句话：') ? 1 : 0]
 const resume = args.includes('--resume') ? flag('--resume') : undefined
 const data = process.env.ZCODE_DATA_BASE_DIR
+// 照 ZCode 真实的一键模式：读 provider 配置里第一个有 personalModelIds 的供应商，新会话用它的第一个模型。
+// 没有配置或读不到时用原来的默认，旧用例不受影响。
+const configured = (() => {
+  try {
+    const file = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
+    if (!file) return undefined
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'))?.config
+    const rules = config?.providerConfigRules?.providerRules
+    if (!Array.isArray(rules)) return undefined
+    const byId = new Map(rules.filter((r) => r && typeof r.providerId === 'string').map((r) => [r.providerId, r]))
+    // 照 ZCode 新会话的选择顺序：供应商顺序 → 供应商里的模型顺序（modelOrder 优先于 personalModelIds）
+    const order = [...(Array.isArray(config.providerOrder) ? config.providerOrder : []), ...byId.keys()]
+    for (const id of order) {
+      const rule = byId.get(id)
+      if (!rule || rule.enabled === false || rule.config?.visibility === 'hidden') continue
+      const ordered = Array.isArray(rule.config?.modelOrder) ? rule.config.modelOrder.filter((x) => typeof x === 'string' && x) : []
+      const ids = Array.isArray(rule.config?.personalModelIds) ? rule.config.personalModelIds.filter((x) => typeof x === 'string' && x) : []
+      const modelId = ordered[0] ?? ids[0]
+      if (modelId) return { providerId: id, modelId }
+    }
+  } catch {
+    // 读不到就当没有
+  }
+  return undefined
+})()
 const sessionId = resume ?? randomUUID()
 const turnId = randomUUID()
 const out = (type, payload, extra) => console.log(JSON.stringify({ type, sessionId, turnId, payload, ...extra }))
 const tool = (kind, extra) => out('tool.updated', { kind, toolCallId: 'tool-1', ...extra })
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// 「试写配置」：试着往这一轮拿到的 provider 配置和用户原配置各追加一个换行，用来看沙盒有没有拦住
+let wroteProvider
+let wroteOriginal
+if (text === '试写配置') {
+  try {
+    fs.appendFileSync(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, '\n')
+    wroteProvider = true
+  } catch {
+    wroteProvider = false
+  }
+  if (process.env.FAKE_ORIGINAL_PROVIDER) {
+    try {
+      fs.appendFileSync(fs.realpathSync(process.env.FAKE_ORIGINAL_PROVIDER), '\n')
+      wroteOriginal = true
+    } catch {
+      wroteOriginal = false
+    }
+  }
+}
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({
   类: 'ZCode', args, cwd: process.cwd(), data, provider: process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE,
   db: process.env.ZCODE_SESSION_DB_PATH, databaseAlias: process.env.ZCODE_SESSION_DB,
-  pid: process.pid, sessionId, resume, text, prompt
+  pid: process.pid, sessionId, resume, text, prompt,
+  modelId: configured?.modelId ?? 'deepseek-v4.1-flash-1017', providerId: configured?.providerId ?? 'baiduqianfan',
+  ...(wroteProvider === undefined ? {} : { wroteProvider }),
+  ...(wroteOriginal === undefined ? {} : { wroteOriginal })
 }) + '\n')
 if (text === '没选模型') {
   console.error('Error: Select a model before sending a message (traceId: synthetic)')
@@ -49,7 +96,7 @@ fs.mkdirSync(data, { recursive: true })
 fs.writeFileSync(file, '')
 out('turn.started', { messageId: '用户1' })
 out('unknown.event', { headers: { authorization: 'fake-secret-should-never-appear' } })
-if (text !== '无模型') out('session.updated', { type: 'model_request_started', providerId: 'baiduqianfan', modelId: 'deepseek-v4.1-flash-1017' })
+if (text !== '无模型') out('session.updated', { type: 'model_request_started', providerId: configured?.providerId ?? 'baiduqianfan', modelId: configured?.modelId ?? 'deepseek-v4.1-flash-1017' })
 out('model.streaming', { kind: 'reasoning_delta', assistantMessageId: 'assistant-1', delta: '这段不显示' })
 const delta = (value, messageId = 'assistant-1', id = turnId) => ({ type: 'model.streaming', sessionId, turnId: id, payload: { kind: 'text_delta', assistantMessageId: messageId, delta: value } })
 const split = JSON.stringify(delta('收到：'))

@@ -16,13 +16,15 @@ export const MAX_PASTE_TOTAL = 40 * 1024 * 1024
 
 export type Checked = { 来: 'path'; 记: Attachment; 给: AttachFile } | { 来: 'paste'; 名字: string; 数据: string }
 
-/** 发之前能查的都查：不行就报原因（说清哪一个、为什么），什么都不动。 */
-export function checkAttachments(files: unknown): Checked[] {
+/** 发之前能查的都查：不行就报原因（说清哪一个、为什么），什么都不动。
+ *  records 是重试时带上的原记录（和 files 一一对应）：粘贴进员工文件夹的截图保留相对路径和「在文件夹里」，
+ *  交给大脑的仍是解析后的实际位置。 */
+export function checkAttachments(files: unknown, records?: Attachment[]): Checked[] {
   if (files === undefined || files === null) return []
   if (!Array.isArray(files)) throw new Error('附件不对')
   if (files.length > MAX_FILES) throw new Error(`一次最多发 ${MAX_FILES} 个附件`)
   let pasted = 0
-  return files.map((raw: unknown) => {
+  return files.map((raw: unknown, i: number) => {
     const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
     if (typeof o.路径 === 'string') {
       const p = o.路径
@@ -37,8 +39,10 @@ export function checkAttachments(files: unknown): Checked[] {
       if (st.isDirectory()) throw new Error(`「${name}」是个文件夹，不能当附件发（把里面的文件发过去，或把位置写在话里）`)
       if (!st.isFile()) throw new Error(`「${name}」不是普通文件，不能当附件发`)
       if (st.size > MAX_FILE_BYTES) throw new Error(`附件「${name}」太大了（最多 ${MAX_FILE_BYTES / 1024 / 1024}MB）`)
-      const 种类 = isRealImage(p) ? ('图片' as const) : ('文件' as const) // 照文件内容认，不看名字
-      return { 来: 'path' as const, 记: { 名字: name, 路径: p, 种类, 大小: st.size }, 给: { 名字: name, 路径: p, 种类, 大小: st.size } }
+      const kept = records?.[i]
+      const 种类 = kept?.种类 ?? (isRealImage(p) ? ('图片' as const) : ('文件' as const)) // 照文件内容认，不看名字
+      const 记 = kept ? { ...kept, 大小: st.size } : { 名字: name, 路径: p, 种类, 大小: st.size }
+      return { 来: 'path' as const, 记, 给: { 名字: kept?.名字 ?? name, 路径: p, 种类, 大小: st.size } }
     }
     if (typeof o.名字 === 'string' && typeof o.数据 === 'string') {
       const pad = o.数据.endsWith('==') ? 2 : o.数据.endsWith('=') ? 1 : 0

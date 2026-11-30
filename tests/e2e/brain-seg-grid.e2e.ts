@@ -20,10 +20,14 @@ test('G1 四家大脑的按钮都在面板里，不超出框', async () => {
   acceptGuard({ root, state }, '甲')
   L = await launch({ root, state })
   const { page } = L
+  // 边界是分次读的，固定在弹层完全展开后的尺寸。
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.comp').getByRole('button', { name: '大脑' }).click()
   const pop = page.getByRole('dialog', { name: '大脑详情' })
   await expect(pop).toBeVisible()
+  // 面板有弹出动画（0.97 → 1）：等它停下再量，不然先量的外框和后量的按钮会差零点几像素，机器一忙就误报露到框外
+  await pop.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
   const group = pop.getByRole('group', { name: '用哪个大脑' })
   const box = (await group.boundingBox())!
   const popBox = (await pop.boundingBox())!

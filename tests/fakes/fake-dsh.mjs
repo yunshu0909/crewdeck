@@ -30,25 +30,53 @@ const catalog = [
   { provider: 'baiduqianfan', name: '百度千帆', models: [{ id: 'deepseek-v4.1-flash-1017', name: ' DeepSeek-V4.1-Flash-1017' }] }
 ]
 const choices = catalog.flatMap((group) => group.models.map((entry) => ({ provider: group.provider, model: entry.id, value: route(group.provider, entry.id) })))
-let model = flash
-let effort = 'high'
+const DEFAULT_MODEL = flash
+const DEFAULT_EFFORT = 'high'
+// 每条会话各记各的模型、等级：Crewdeck 问档位用的是另一条临时会话，不能把正在聊的那条带歪
+const sessionState = new Map()
+const stateOf = (sessionId) => {
+  let s = sessionState.get(sessionId)
+  if (!s) {
+    s = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT }
+    sessionState.set(sessionId, s)
+  }
+  return s
+}
 let newDelay = Number(process.env.FAKE_DSH_NEW_DELAY) || 0
 let controlDelay = Number(process.env.FAKE_DSH_CONTROL_DELAY) || 0
 const effortsFor = (value) => {
   try {
-    return JSON.parse(value)[0] === 'baiduqianfan' ? ['off', 'low', 'medium', 'high'] : ['off', 'low', 'high', 'max']
+    const provider = JSON.parse(value)[0]
+    if (provider === 'baiduqianfan') return ['off', 'low', 'medium', 'high']
+    if (provider === 'deepseek-official') return ['off', 'low', 'high', 'max']
+    return [] // 报不出档位的供应商
   } catch {
     return ['off', 'low', 'high', 'max']
   }
 }
-const configOptions = () => [
-  { id: 'model', currentValue: model, options: catalog.map((group) => ({
-    group: group.provider,
-    name: group.name,
-    options: group.models.map((entry) => ({ value: route(group.provider, entry.id), name: entry.name }))
-  })) },
-  { id: 'reasoning_effort', currentValue: effort, options: effortsFor(model).map((value) => ({ value, name: value })) }
-]
+// FAKE_DSH_EFFORT_ERROR=供应商/模型：切到这个模型时报错（用来模拟问档位失败，和「它确实没有档位」区分开）
+const routeMatches = (value, want) => {
+  if (!want) return false
+  try {
+    const [provider, model] = JSON.parse(value)
+    return want === `${provider}/${model}` || want === value
+  } catch {
+    return false
+  }
+}
+const configOptions = (sessionId) => {
+  const st = stateOf(sessionId)
+  const efforts = effortsFor(st.model)
+  return [
+    { id: 'model', currentValue: st.model, options: catalog.map((group) => ({
+      group: group.provider,
+      name: group.name,
+      options: group.models.map((entry) => ({ value: route(group.provider, entry.id), name: entry.name }))
+    })) },
+    // 真实的 DeepSeek Harness 对确实没有档位的模型干脆不报这一项
+    ...(efforts.length ? [{ id: 'reasoning_effort', currentValue: st.effort, options: efforts.map((value) => ({ value, name: value })) }] : [])
+  ]
+}
 
 const update = (sessionId, u) => out({ method: 'session/update', params: { sessionId, update: u } })
 const ask = (method, params, then) => {
@@ -212,7 +240,9 @@ rl.on('line', (line) => {
       return out({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' }, agentCapabilities: { ...(process.env.FAKE_DSH_IMAGE ? { promptCapabilities: { image: true } } : {}), sessionCapabilities: { resume: {}, close: {}, list: {} } }, authMethods: [] } })
     case 'session/new': {
       log({ 类: '开会话', 参数: m.params })
-      const result = { sessionId: `s-${++sessions}-${Date.now()}`, configOptions: configOptions() }
+      const sessionId = `s-${++sessions}-${Date.now()}`
+      stateOf(sessionId)
+      const result = { sessionId, configOptions: configOptions(sessionId) }
       if (newDelay > 0) {
         const ms = newDelay
         newDelay = 0
@@ -224,30 +254,35 @@ rl.on('line', (line) => {
     case 'session/resume': {
       log({ 类: '接会话', 参数: m.params })
       if (m.params.sessionId === 'bad') return out({ id: m.id, error: { code: -32000, message: 'session not found' } })
-      return out({ id: m.id, result: { configOptions: configOptions() } })
+      stateOf(m.params.sessionId)
+      return out({ id: m.id, result: { configOptions: configOptions(m.params.sessionId) } })
     }
-    case 'session/set_config_option':
+    case 'session/set_config_option': {
       log({ 类: '设选项', 参数: m.params })
+      const st = stateOf(m.params.sessionId)
       if (m.params.configId === 'model') {
+        if (routeMatches(m.params.value, process.env.FAKE_DSH_EFFORT_ERROR)) return out({ id: m.id, error: { code: -32000, message: 'fake: probe failed' } })
         if (!choices.some((entry) => entry.value === m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown model route' } })
-        model = m.params.value
-        effort = effortsFor(model).includes('high') ? 'high' : effortsFor(model)[0]
+        st.model = m.params.value
+        st.effort = effortsFor(st.model).includes('high') ? 'high' : effortsFor(st.model)[0]
       }
       if (m.params.configId === 'reasoning_effort') {
         if (m.params.value === process.env.FAKE_DSH_REJECT_EFFORT) return out({ id: m.id, error: { code: -32602, message: 'fake: effort rejected' } })
-        if (!effortsFor(model).includes(m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'fake: effort not available for this model' } })
-        effort = m.params.value
+        if (!effortsFor(st.model).includes(m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'fake: effort not available for this model' } })
+        st.effort = m.params.value
       }
-      const ack = () => out({ id: m.id, result: { configOptions: configOptions() } })
+      const ack = () => out({ id: m.id, result: { configOptions: configOptions(m.params.sessionId) } })
       if (controlDelay > 0) {
         const ms = controlDelay
         if (process.env.FAKE_DSH_CONTROL_DELAY_ONCE) controlDelay = 0
         setTimeout(ack, ms)
       } else ack()
       return
+    }
     case 'session/prompt': {
       const text = (m.params.prompt ?? []).map((p) => p.text ?? '').join('')
-      log({ 类: '一轮', 内容: text, 会话: m.params.sessionId, 供应商: JSON.parse(model)[0], 模型: JSON.parse(model)[1], 思考: effort, 块: (m.params.prompt ?? []).map((p) => ({ type: p.type, mimeType: p.mimeType, 数据长度: p.data?.length })) })
+      const st = stateOf(m.params.sessionId)
+      log({ 类: '一轮', 内容: text, 会话: m.params.sessionId, 供应商: JSON.parse(st.model)[0], 模型: JSON.parse(st.model)[1], 思考: st.effort, 块: (m.params.prompt ?? []).map((p) => ({ type: p.type, mimeType: p.mimeType, 数据长度: p.data?.length })) })
       // 服务报错（比如钥匙失效）：一个字都没回就报错
       const said = text.split('\n---\n').at(-1).trim()
       if (said.includes('报错') && !said.includes('想完报错') && !said.includes('空白报错')) return out({ id: m.id, error: { code: -32000, message: 'fake: unauthorized' } })

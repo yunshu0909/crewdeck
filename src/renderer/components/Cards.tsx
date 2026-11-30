@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { DraftSummary, GuardState, LogEntry } from '../../shared/types'
 import { linkKind, parseMarkdown, type Block, type Inline } from '../../shared/markdown'
+import { codexWriterLock } from '../../shared/outcome'
 
 // 对话里的几样东西（设计规范 7.2）：过程行、交付卡、出错块、起草的员工、设定被改了、在干活的小块。
 
@@ -406,8 +407,8 @@ export function DeliveryCards(props: { text: string; onOpen: (href: string) => v
   )
 }
 
-/** 出错块：红底，说清停在哪；只写查得到的（改过几个文件、跑过几条命令）。最后一轮才有「接着做」。 */
-export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?: () => Promise<void> }) {
+/** 出错块：红底，说清停在哪；只写查得到的（改过几个文件、跑过几条命令）。最后一轮才有按钮。 */
+export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?: () => Promise<void>; onRetry?: () => Promise<void>; onSwitchBrain?: () => void }) {
   const real = realSteps(props.steps)
   // 只数真发生了的：改文件要改成了；命令要真跑了（做完、失败、没跑完都算跑过；你拒绝了、作废了的没跑）
   const ok = (e: LogEntry) => /^做完了/.test((e.内容 as StepContent).结果 ?? '')
@@ -415,6 +416,13 @@ export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?
   const files = new Set(real.flatMap((e) => ((e.内容 as StepContent).种类 === '改文件' && ok(e) ? ((e.内容 as StepContent).文件 ?? []) : []))) // 只认报了改哪些文件的
   const cmds = real.filter((e) => (e.内容 as StepContent).种类 === '命令' && ran(e)).length
   const did = [files.size ? `改过 ${files.size} 个文件` : '', cmds ? `跑过 ${cmds} 条命令` : ''].filter(Boolean).join('、')
+  // 写锁：这个对话被另一个 Codex 程序占着，给「重试 / 换大脑」，不再出「接着做」
+  const locked = codexWriterLock(props.reason)
+  const switchBtn = props.onSwitchBrain && (
+    <button type="button" className="btn" onClick={props.onSwitchBrain}>
+      换大脑
+    </button>
+  )
   return (
     <>
       <div className="err" role="group" aria-label="出错停住了">
@@ -422,13 +430,17 @@ export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?
         {props.reason}
         {did ? `\n这一轮${did}。` : ''}
       </div>
-      {props.onResume && <ResumeButton onResume={props.onResume} />}
+      {locked
+        ? props.onRetry
+          ? <ResumeButton label="重试" onResume={props.onRetry} extra={switchBtn} />
+          : switchBtn && <div className="opts">{switchBtn}</div>
+        : props.onResume && <ResumeButton onResume={props.onResume} />}
     </>
   )
 }
 
-/** 「接着做」：替你说一句「先看看刚才做到哪了、哪些已经做完，再接着做」。 */
-export function ResumeButton(props: { onResume: () => Promise<void> }) {
+/** 「接着做」：替你说一句「先看看刚才做到哪了、哪些已经做完，再接着做」；写锁时也叫「重试」。 */
+export function ResumeButton(props: { onResume: () => Promise<void>; label?: string; extra?: ReactNode }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
   return (
@@ -446,8 +458,9 @@ export function ResumeButton(props: { onResume: () => Promise<void> }) {
           })
         }}
       >
-        接着做
+        {props.label ?? '接着做'}
       </button>
+      {props.extra}
       {err && <span className="bad-text">{err}</span>}
     </div>
   )

@@ -18,7 +18,9 @@ export interface HandoffOptions {
   从?: BrainId
   到: BrainId
   now?: Date
-  原因: '换大脑' | '新开会话' | '搬家'
+  原因: '换大脑' | '新开会话' | '搬家' | '换模型'
+  /** 换模型时的模型名（只写名字，不写内部键）。 */
+  模型?: string
   /** 只看对话里的前这么多条（新开会话时，你刚说的这句和「开始」不算进交接）。 */
   upTo?: number
 }
@@ -136,9 +138,13 @@ export function buildHandoff(o: HandoffOptions): string {
   const why =
     o.原因 === '换大脑'
       ? `你是接手的：上一段是 ${from ?? '另一个大脑'} 在干，老板把大脑换成了你。`
-      : o.原因 === '搬家'
-        ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
-        : '之前的会话接不上了，你新开了一段，从这里接着干。'
+      : o.原因 === '换模型'
+        ? o.模型
+          ? `老板把 ZCode 的模型换成了 ${o.模型}，你新开了一段，从这里接着干。`
+          : '老板把 ZCode 的模型换回了它自己的设置，你新开了一段，从这里接着干。'
+        : o.原因 === '搬家'
+          ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
+          : '之前的会话接不上了，你新开了一段，从这里接着干。'
   const fixed = [
     head,
     '',
@@ -214,8 +220,12 @@ export function writeHandoff(dir: string, body: string, o: HandoffOptions): stri
   } catch {
     n = 1
   }
-  const tag = o.原因 === '换大脑' ? `从${o.从 ? BRAIN_NAMES[o.从] : '旧大脑'}到${BRAIN_NAMES[o.到]}` : o.原因
-  let name = `${String(n).padStart(4, '0')}-${tag}.md`.replace(/\s+/g, '')
+  // 文件名只放安全字符：模型 ID 里有 / 或别的符号也不能把交接写到子目录里
+  const safe = (s: string) => s.replace(/[\s/\\:*?"<>|]+/g, '-')
+  const tag = o.原因 === '换大脑'
+    ? `从${o.从 ? BRAIN_NAMES[o.从] : '旧大脑'}到${BRAIN_NAMES[o.到]}`
+    : o.原因 === '换模型' ? `换模型到${safe(o.模型 ?? '它自己的设置')}` : o.原因
+  let name = `${String(n).padStart(4, '0')}-${safe(tag)}.md`
   for (let i = 2; fs.existsSync(path.join(dir, '交接', name)); i++) name = name.replace(/\.md$/, `-${i}.md`)
   createInside(dir, path.join('交接', name), body)
   return name

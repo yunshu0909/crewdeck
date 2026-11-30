@@ -8,6 +8,9 @@ const api: CrewdeckApi = {
   list: () => ipcRenderer.invoke('crewdeck:list'),
   detail: (id) => ipcRenderer.invoke('crewdeck:detail', id),
   send: (id, text, files) => ipcRenderer.invoke('crewdeck:send', id, text, files),
+  submit: (id, text, files) => ipcRenderer.invoke('crewdeck:submit', id, text, files),
+  queueAction: (id, key, action) => ipcRenderer.invoke('crewdeck:queue-action', id, key, action),
+  retry: (id) => ipcRenderer.invoke('crewdeck:retry', id),
   pathOf: (file) => {
     try {
       return webUtils.getPathForFile(file) || ''

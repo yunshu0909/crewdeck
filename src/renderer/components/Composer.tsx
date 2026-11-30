@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { PendingRow, type PendingFile } from './Attachments'
 
 // 回车发送，Shift+回车换行；输入中文时按回车选字不会发送。
@@ -19,6 +19,8 @@ export function Composer(props: {
   errText: (e: unknown) => string
   /** 输入框下面一行左边的东西（第 2 件放大脑那一行）。 */
   tools?: ReactNode
+  /** 换一个数就清掉上一次「没存下」：重试成功后这句其实已经发出去了（不碰草稿和附件）。 */
+  hintReset?: number
 }) {
   const text = props.draft
   const setText = props.onDraft
@@ -43,6 +45,10 @@ export function Composer(props: {
     el.style.height = `${el.scrollHeight}px`
   }, [text])
   const [err, setErr] = useState<string>()
+  // 重试成功：那次失败留下的「没存下」不再挂着
+  useEffect(() => {
+    setErr(undefined)
+  }, [props.hintReset])
 
   const send = async () => {
     if (props.blocked || props.sending || (!text.trim() && !props.files.length)) return
@@ -120,7 +126,7 @@ export function Composer(props: {
           />
           {props.tools}
           <span className="sp" />
-          {props.working ? (
+          {props.working && !text.trim() && !props.files.length ? (
             <button type="button" className="send stop" onClick={props.onStop} aria-label="停下" title="让它停下  ⌘.">
               <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
                 <rect width="12" height="12" rx="2.5" fill="currentColor" />

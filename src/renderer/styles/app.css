@@ -157,6 +157,20 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .card-ask .own { border: 0; border-radius: 10px; padding: 6px 10px; font: inherit; background: var(--bubble); color: var(--text); user-select: text; }
 .card-ask .path { font-family: var(--mono); font-size: 12px; }
 
+/* 等着交给员工的话，在输入框上方。 */
+.send-queue {
+  flex: none; list-style: none; margin: 0 20px 10px; padding: 0; max-height: 26vh; overflow: auto;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg); font-size: 12.5px;
+}
+.send-queue li { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 12px; }
+.send-queue li + li { border-top: 1px solid var(--border); }
+.queued-content { display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; flex-wrap: wrap; }
+.queued-content b { color: var(--text2); }
+.queued-content span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued-content small { color: var(--text2); overflow-wrap: anywhere; }
+.send-queue button { flex: none; }
+.send-queue button:disabled { opacity: 0.5; }
+
 /* 输入框：浮在对话卡底部 */
 .comp-wrap { flex: none; display: flex; flex-direction: column; }
 .comp {

@@ -109,6 +109,8 @@ export function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   // 每个员工等着发的附件，也是切走再回来还在
   const [attach, setAttach] = useState<Record<string, PendingFile[]>>({})
+  // 每个员工「没存下」提示的代数：重试成功后 +1，清掉那次失败留下的旧提示（不碰草稿和附件）
+  const [hintResets, setHintResets] = useState<Record<string, number>>({})
   const addFiles = (id: string, files: File[]) => {
     if (!files.length) return
     const add = files.map((f) => toPending(f, (x) => api.pathOf(x)))
@@ -280,6 +282,9 @@ export function App() {
           }
         }
         api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
+      } else if (l.t === 'queue') {
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 等你回答: l.等你回答 } : e)))
+        setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 队列: l.队列 } }))
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
       } else if (l.t === 'go') {
@@ -650,6 +655,16 @@ export function App() {
                       const id = summary.id
                       onSent(id, await api.send(id, '先看看刚才做到哪了、哪些已经做完，再接着做'))
                     }}
+                    onRetry={async () => {
+                      // 只把记录里那句原话（连原附件、原来源）再发一遍；输入框里的草稿和附件一点不碰
+                      const id = summary.id
+                      const entry = await api.retry(id)
+                      setError(undefined)
+                      onSent(id, entry)
+                      // 真发出去了：框底下那次失败留下的「没存下」不再挂着（草稿和附件照旧留着）
+                      if (!entry.未发出) setHintResets((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))
+                    }}
+                    onSwitchBrain={() => setOverlay('brain')}
                     onOlder={async () => {
                       const id = summary.id
                       const first = detail.对话[0]?.序号
@@ -719,12 +734,33 @@ export function App() {
                     }
                   />
                 </Boundary>
+                {!!rt?.队列?.length && (
+                  <ul className="send-queue" aria-label="待发消息">
+                    {rt.队列.map((item) => (
+                      <li key={item.id}>
+                        <div className="queued-content">
+                          <b>{item.状态}</b>
+                          <span title={item.文字}>{item.文字}</span>
+                          {!!item.附件.length && <small>{item.附件.join('、')}</small>}
+                          {item.原因 && <small>{item.原因}</small>}
+                        </div>
+                        {item.可发 && (
+                          <button type="button" className="textbtn" disabled={work !== '空闲' || !!blocked || !!loginBlock}
+                            onClick={() => void api.queueAction(summary.id, item.id, 'send').catch((e) => setError(errText(e)))}>发出去</button>
+                        )}
+                        <button type="button" className="textbtn"
+                          onClick={() => void api.queueAction(summary.id, item.id, 'withdraw').catch((e) => setError(errText(e)))}>撤回</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <Composer
                   key={summary.id}
                   name={summary.名字}
                   {...((blocked ?? loginBlock) ? { blocked: (blocked ?? loginBlock)! } : {})}
                   draft={drafts[summary.id] ?? ''}
                   onDraft={(t) => setDrafts((d) => ({ ...d, [summary.id]: t }))}
+                  hintReset={hintResets[summary.id] ?? 0}
                   sending={!!sending[summary.id]}
                   working={work !== '空闲'}
                   onStop={() => void api.stop(summary.id)}
@@ -733,10 +769,12 @@ export function App() {
                   onRemoveFile={(k) => removeFile(summary.id, k)}
                   onSend={async (text) => {
                     const id = summary.id
+                    setError(undefined) // 又发了一句：上一次没发出去的提示不再挡着
                     setSending((s) => ({ ...s, [id]: true }))
                     const pending = attach[id] ?? []
                     const seq = boxSeq.current.get(id) ?? 0
                     clearBoxNow(id, text, pending)
+                    let submitted = false
                     try {
                       // 它正式问了一道题、卡还挂着：打的字就是回答这张卡，不当新的一句发
                       const ask = choiceCard
@@ -747,14 +785,17 @@ export function App() {
                         setRuntimes((m) => ({ ...m, [id]: r }))
                         return
                       }
-                      // 它还在干活：先拦下（不去读附件，免得读完时它刚好停了、没点发送的附件就自己发出去）
-                      if ((runtimes[id]?.状态 ?? emps.find((x) => x.id === id)?.状态 ?? '空闲') !== '空闲') throw new Error('它还在干活，先停下或等它做完')
                       const sendFiles: SendFile[] = []
                       for (const p of pending) sendFiles.push(p.路径 ? { 路径: p.路径 } : { 名字: p.名字, 数据: await readBase64(p.file) })
                       await pendingBrainSettings.current.get(id)
-                      const sentEntry = await api.send(id, text, sendFiles)
-                      onSent(id, sentEntry)
-                      if (sentEntry.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
+                      const submittedMessage = api.submit(id, text, sendFiles)
+                      submitted = true
+                      setSending((s) => ({ ...s, [id]: false }))
+                      const result = await submittedMessage
+                      if ('已送' in result) {
+                        onSent(id, result.已送)
+                        if (result.已送.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
+                      }
                       // 发出去了：这几个附件的预览到这时才收；框里早就是空的，发出去之后新加的不动
                       pending.forEach(dropPreview)
                     } catch (e) {
@@ -763,7 +804,7 @@ export function App() {
                       await refreshList()
                       throw e
                     } finally {
-                      setSending((s) => ({ ...s, [id]: false }))
+                      if (!submitted) setSending((s) => ({ ...s, [id]: false }))
                     }
                   }}
                   errText={errText}
@@ -788,6 +829,12 @@ export function App() {
                         onOpen={(v) => {
                           // 换完大脑时你已经切去别的员工：不关那位员工的面板
                           if (!v && selNow.current !== summary.id) return
+                          // 打开 ZCode 面板时问一次最新的运行信息：ZCode 配置改过（mtime 变了）就重开接头读新模型
+                          if (v && (rt?.现在 ?? summary.当前大脑 ?? summary.主脑) === 'zcode') {
+                            void api.runtime(summary.id).then((r) => {
+                              if (selNow.current === summary.id) setRuntimes((m) => ({ ...m, [summary.id]: r }))
+                            }).catch(() => undefined)
+                          }
                           setOverlay((o) => (v ? 'brain' : o === 'brain' ? undefined : o))
                         }}
                         onPick={async (s) => {

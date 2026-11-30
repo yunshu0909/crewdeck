@@ -18,10 +18,13 @@ export interface BrainInfo {
   目录已加载?: boolean
   /** 实际在用的模型（开会话后才知道；不知道就不写）。 */
   模型?: string
+  /** 实际在用的思考档位（开会话后才知道；不知道就不写）。 */
+  思考?: string
   /** 不给员工单独指定时，用哪个模型。 */
   默认模型?: string
-  /** 能选的模型和各自的思考等级（Codex 从它自己那里列；别的家用固定名单，不写）。 */
-  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 确认?: boolean; 默认?: boolean }>
+  /** 能选的模型和各自的思考等级（Codex 从它自己那里列；别的家用固定名单，不写）。
+   *  档位：问过 DSH 这个模型支持哪些档位没有——'有' 列得出、'无' 它说没有、'没问到' 问失败；不问的家不写。 */
+  可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
 }
 
 export interface AskQuestion {
@@ -95,6 +98,14 @@ export interface StartOptions {
 /** 原会话明确缺失，待发的话还没执行。 */
 export class MissingResume extends Error {}
 
+/** 接头已确认未送达，可由用户重新发出。 */
+export class SendRejected extends Error {}
+
+export interface SendReceipt {
+  turnId: string
+  送达未确认?: true
+}
+
 export interface Brain {
   readonly id: BrainId
   /** 起着的进程号（强行关掉 Crewdeck 后，下次启动据此清掉留下的旧进程）。 */
@@ -103,12 +114,14 @@ export interface Brain {
   open(): Promise<BrainInfo>
   /** 不发话先问一次它支持什么（DeepSeek Harness 用它拿供应商目录）；拿不到不影响准备。 */
   probe?(cwd: string, resume?: string): Promise<void>
+  /** 问这个模型支持哪些思考档位（DeepSeek Harness 用临时会话问，不碰正在聊的那条）；问不到返回 undefined。 */
+  effortsFor?(model: string, cwd?: string): Promise<string[] | undefined>
   /** 开一个会话或接上次的。逐句接头等真开始后通过 turn-start 确认会话号。 */
   start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */
   setTurnSettings?(settings: BrainSetting, stopped: () => boolean): Promise<void> | void
   /** 说一句；files 是你附的图片和文件（大脑能直接看图的交图，其余把位置写进话里）。 */
-  send(text: string, files?: AttachFile[]): Promise<{ turnId: string }>
+  send(text: string, files?: AttachFile[]): Promise<SendReceipt>
   interrupt(): Promise<void>
   /** 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。 */
   steer?(text: string): Promise<void>

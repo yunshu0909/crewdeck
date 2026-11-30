@@ -6,12 +6,18 @@ import { LinkOwner, Markdown } from './Markdown'
 import { SentAttachments } from './Attachments'
 import { bareCommand, DeliveryCards, ErrorBlock, ResumeButton, StepsLine, Typing } from './Cards'
 export { bareCommand } from './Cards'
-import { turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
+import { friendlyBrainError, turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
 import { choiceState, withoutChoiceLines } from '../../shared/choice'
 
 // 对话一律当文字显示：React 只插文字，不插网页代码。员工的话按 Markdown 拆成元素排版（也不插网页代码）。
 
 const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
+
+/** 旧记录里例行任务没跑成的小字：原因那段也照写锁翻成人话（前缀不动）。 */
+const shownMark = (text: string): string => {
+  const m = /^(例行任务「.*?」没跑成[:：]\s*)(.+)$/s.exec(text)
+  return m ? `${m[1]}${friendlyBrainError(m[2]!.trim())}` : text
+}
 
 /** 跑了多久：「45 秒」「3 分钟」「1 小时 5 分」。 */
 export function since(ms: number): string {
@@ -158,7 +164,7 @@ function Row(props: {
             </div>
           )
       }
-      return <div className="marker" data-seq={e.序号}>{asText(e.内容)}</div>
+      return <div className="marker" data-seq={e.序号}>{shownMark(asText(e.内容))}</div>
     default:
       return (
         <div className="marker" data-seq={e.序号}>
@@ -421,6 +427,10 @@ export function Timeline(props: {
   onRaw?: (steps: LogEntry[]) => void
   /** 「接着做」（只给最后一轮出错停住的）。 */
   onResume?: () => Promise<void>
+  /** 写锁时「重试」最后一句（只给最后一轮出错停住的）。 */
+  onRetry?: () => Promise<void>
+  /** 写锁时「换大脑」：打开大脑面板（只给最后一轮出错停住的）。 */
+  onSwitchBrain?: () => void
   /** 往上翻到顶：再往前取一段。 */
   onOlder?: () => Promise<void>
   /** 总管对话里的卡（起草的、已入职的）：按时间排进对话；时间是空的排最后。 */
@@ -552,6 +562,8 @@ export function Timeline(props: {
               reason={turn.outcome!.一句 ?? ''}
               steps={turn.steps}
               {...(turn === lastTurn && !props.working && props.onResume ? { onResume: props.onResume } : {})}
+              {...(turn === lastTurn && !props.working && props.onRetry ? { onRetry: props.onRetry } : {})}
+              {...(turn === lastTurn && !props.working && props.onSwitchBrain ? { onSwitchBrain: props.onSwitchBrain } : {})}
             />,
             e.时间
           )

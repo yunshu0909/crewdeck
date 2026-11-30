@@ -126,6 +126,14 @@ export class DshBrain implements Brain {
   private probeCwd?: string
   private probePromise?: Promise<void>
   private probeResume?: string
+  /** 问过的第三方模型档位（空数组＝它说没有）；没这个键＝还没问。 */
+  private effortCache = new Map<string, string[]>()
+  /** 问失败的模型：记住，不再反复起会话。 */
+  private effortFailed = new Set<string>()
+  /** 正问着的模型：同一个只问一次。 */
+  private effortPending = new Map<string, Promise<string[] | undefined>>()
+  /** 问档位用的临时会话：不碰正在聊的那一条。 */
+  private effortSessionId?: string
   /** 上一次设值超时/没回完整：下一句不许凭旧缓存跳过设置。 */
   private settingsUncertain = false
 
@@ -220,7 +228,7 @@ export class DshBrain implements Brain {
       登录,
       目录已加载: false,
       计费: '按量扣钱',
-      ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 组: 'DeepSeek', 组id: DSH_PROVIDER, 思考: OFFICIAL_EFFORTS, 确认: true })) })
+      ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 组: 'DeepSeek', 组id: DSH_PROVIDER, 思考: OFFICIAL_EFFORTS, 档位: '有' as const, 确认: true })) })
     }
     return this.infoCache
   }
@@ -255,6 +263,83 @@ export class DshBrain implements Brain {
       }
     })()
     return this.probePromise
+  }
+
+  /** 问这个第三方模型支持哪些思考档位：用一条单独的临时会话把模型切过去，只读它回执里的 reasoning_effort。
+   *  不碰 this.sessionId、this.actual*、this.efforts——正在聊的会话不被切走。同一个模型只问一次，失败也记住。 */
+  async effortsFor(model: string, cwd?: string): Promise<string[] | undefined> {
+    const choice = this.modelChoices?.get(model)
+    if (!choice) return undefined
+    // 官方沿用它自己的四个，不多问一次
+    if (choice.provider === DSH_PROVIDER) return OFFICIAL_EFFORTS
+    if (this.effortCache.has(model)) {
+      const list = this.effortCache.get(model)!
+      this.publishEfforts(model, list, list.length ? '有' : '无')
+      return list
+    }
+    if (this.effortFailed.has(model)) {
+      this.publishEfforts(model, [], '没问到')
+      return undefined
+    }
+    const running = this.effortPending.get(model)
+    if (running) return running
+    const p = this.probeEffort(choice, cwd).finally(() => this.effortPending.delete(model))
+    this.effortPending.set(model, p)
+    return p
+  }
+
+  private async probeEffort(choice: ModelChoice, cwd?: string): Promise<string[] | undefined> {
+    let list: string[] = []
+    let failed = false
+    try {
+      if (!this.proc) await this.open()
+      if (!this.effortSessionId) {
+        const dir = cwd ?? this.cwd ?? this.probeCwd
+        if (!dir) return undefined
+        const created = await this.call<ConfigState & { sessionId: string }>('session/new', { cwd: dir, mcpServers: [] })
+        this.effortSessionId = created.sessionId
+      }
+      const state = await this.call<ConfigState>('session/set_config_option', { sessionId: this.effortSessionId, configId: 'model', value: choice.value }, CONFIG_TIMEOUT_MS)
+      const opts = Array.isArray(state.configOptions) ? state.configOptions : []
+      // 回执确认切到了目标模型，才敢把「没有 reasoning_effort 这一项」当成它确实没有档位；
+      // 回执对不上（或根本没回模型）说明这次没问成，不能报「暂不支持」
+      if (opts.find((o) => o.id === 'model')?.currentValue !== choice.value) failed = true
+      else {
+        const reasoning = opts.find((o) => o.id === 'reasoning_effort')
+        list = (reasoning?.options ?? []).flatMap((x) => {
+          const v = (x as ConfigValue).value
+          return v && DSH_EFFORTS.includes(v) ? [v] : []
+        })
+      }
+    } catch {
+      failed = true
+    }
+    if (failed) {
+      this.effortFailed.add(choice.key)
+      this.publishEfforts(choice.key, [], '没问到')
+      return undefined
+    }
+    this.effortCache.set(choice.key, list)
+    this.publishEfforts(choice.key, list, list.length ? '有' : '无')
+    return list
+  }
+
+  /** 把问到的档位写回面板的模型项，并推一次 info 让它当场刷新；没变化就不推。 */
+  private publishEfforts(key: string, list: string[], 档位: '有' | '无' | '没问到'): void {
+    // 正在聊的那条会话报的才作准：临时会话晚到的结果不许盖掉它
+    if (key === this.actualKey) return
+    const models = this.infoCache?.可选模型
+    if (!models?.length) return
+    let changed = false
+    const 可选模型 = models.map((m) => {
+      if (m.id !== key) return m
+      if (m.档位 === 档位 && m.思考.length === list.length && m.思考.every((x, i) => x === list[i])) return m
+      changed = true
+      return { ...m, 思考: list, 档位 }
+    })
+    if (!changed) return
+    this.infoCache = { ...this.infoCache!, 可选模型 }
+    this.emit({ t: 'info', info: this.infoCache })
   }
 
   async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
@@ -346,16 +431,28 @@ export class DshBrain implements Brain {
     this.actualEffort = reasoning?.currentValue
     this.efforts = (reasoning?.options ?? []).flatMap((x) => (x as ConfigValue).value && DSH_EFFORTS.includes((x as ConfigValue).value!) ? [(x as ConfigValue).value!] : [])
     if (!this.infoCache) return true
-    const 可选模型 = [...choices.values()].map((choice) => ({
-      id: choice.key,
-      名字: choice.name,
-      组: choice.providerName,
-      组id: choice.provider,
-      ...(choice.key === DSH_DEFAULT_MODEL ? { 默认: true } : {}),
-      // 不是当前模型时 DSH 没报它的等级：官方两个照旧列已知的，别家先不列，等切过去拿到真实列表再选
-      思考: choice.key === this.actualKey ? this.efforts : choice.provider === DSH_PROVIDER ? OFFICIAL_EFFORTS : [],
-      确认: choice.key === this.actualKey
-    }))
+    const 可选模型 = [...choices.values()].map((choice) => {
+      // 不是当前模型时 DSH 没报它的等级：官方两个照旧列已知的；别家用之前专门问过的结果，没问过就先空着
+      const asked = this.effortCache.get(choice.key)
+      const list = choice.key === this.actualKey ? this.efforts : choice.provider === DSH_PROVIDER ? OFFICIAL_EFFORTS : asked ?? []
+      const 档位: '有' | '无' | '没问到' | undefined = choice.key === this.actualKey
+        ? list.length ? '有' : '无'
+        : choice.provider === DSH_PROVIDER
+          ? '有'
+          : asked
+            ? asked.length ? '有' : '无'
+            : this.effortFailed.has(choice.key) ? '没问到' : undefined
+      return {
+        id: choice.key,
+        名字: choice.name,
+        组: choice.providerName,
+        组id: choice.provider,
+        ...(choice.key === DSH_DEFAULT_MODEL ? { 默认: true } : {}),
+        思考: list,
+        档位,
+        确认: choice.key === this.actualKey
+      }
+    })
     const provider = this.actualProvider
     this.infoCache = {
       脑: 'dsh',
@@ -365,6 +462,8 @@ export class DshBrain implements Brain {
       目录已加载: true,
       计费: billingOf(provider),
       ...(this.actualModel ? { 模型: this.actualModel } : {}),
+      // 实际在用这一档（还没开会话时不知道）；显式写 undefined 让 relay 合并时清掉旧的
+      思考: this.actualEffort,
       // 显式写 undefined：relay 会把上一次的 info 和这次合并，不写就留着上一家的供应商
       供应商: provider && provider !== DSH_PROVIDER && this.actualProviderName ? this.actualProviderName : undefined,
       可选模型

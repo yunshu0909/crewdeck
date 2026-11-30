@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { version as crewdeckVersion } from '../../../package.json'
-import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+import { SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import { composeText, isRealImage, type AttachFile } from './attach'
@@ -28,7 +28,7 @@ export class CodexBrain implements Brain {
   readonly id = 'codex' as const
   private proc?: ChildProcessWithoutNullStreams
   private seq = 0
-  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
+  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void; rejected: new (message: string) => Error }>()
   private listeners: Array<(e: BrainEvent) => void> = []
   private asks = new Map<string, { id: number | string; method: string }>()
   private fileChanges = new Map<string, Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }>>()
@@ -71,7 +71,7 @@ export class CodexBrain implements Brain {
   private call<T = Json>(method: string, params: unknown): Promise<T> {
     const id = ++this.seq
     return new Promise<T>((ok, fail) => {
-      this.calls.set(id, { ok: ok as (v: unknown) => void, fail })
+      this.calls.set(id, { ok: ok as (v: unknown) => void, fail, rejected: method === 'turn/start' ? SendRejected : Error })
       try {
         this.write({ id, method, params })
       } catch (err) {
@@ -312,7 +312,7 @@ export class CodexBrain implements Brain {
       const c = this.calls.get(id as number)
       if (!c) return
       this.calls.delete(id as number)
-      if (m.error) c.fail(new Error(String((m.error as Json).message ?? 'Codex 报错')))
+      if (m.error) c.fail(new c.rejected(String((m.error as Json).message ?? 'Codex 报错')))
       else c.ok(m.result)
       return
     }

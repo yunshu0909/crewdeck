@@ -22,7 +22,7 @@ export function rowStatus(e: EmployeeSummary, doing: DoingParts | undefined, dra
   if (e.核对.状态 === '新来的') return { st: '等你看一眼', text: e.头衔, av: 'asking' }
   if (e.核对.状态 === '改过') return { st: '设定被改了', text: e.核对.变化.map((c) => c.文件).join('、'), av: 'asking' }
   if (e.状态 === '在干活') return { st: doing?.st ?? '正在干活', text: doing?.what ?? '', ...(doing?.tail ? { tail: doing.tail } : {}), av: 'working' }
-  if (e.状态 === '等你确认' || e.结果?.结果 === '问了你') return { st: '等你回答', text: last, av: 'asking' }
+  if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { st: '等你回答', text: last, av: 'asking' }
   if (e.结果?.结果 === '出错停住') return { st: '出错了', text: e.结果.一句 ?? '', bad: true, av: 'error' }
   const ready = e.总管 ? drafts.filter((d) => !d.问题.length) : []
   if (ready.length) return { st: '等你入职', text: ready.map((d) => d.名字).join('、'), av: 'asking' }

@@ -17,6 +17,21 @@ export interface TurnOutcome {
 const FAILED = [/^这一轮没做成[:：]\s*(.+)$/s, /^大脑没接上[:：]\s*(.+)$/s]
 const CUT = '这一轮被打断了，没有自动接着做'
 
+/** Codex 的一个对话同一时间只许一个写入者：另一个 Codex 程序（比如 ChatGPT App）拿着锁时它这么回。 */
+export const CODEX_WRITER_LOCK_ZH = '这个对话正被另一个 Codex 程序（比如 ChatGPT App）占着，退出它或换个大脑'
+const WRITER_LOCK = /already has an active writer/i
+const WRITER_LOCK_ZH = /这个对话正被另一个 Codex 程序（比如 ChatGPT App）占着/
+
+/** 这句报错是不是「这个 Codex 对话被别的程序占着」。英文原文和译好的中文都认。 */
+export function codexWriterLock(text: string): boolean {
+  return WRITER_LOCK.test(text) || WRITER_LOCK_ZH.test(text)
+}
+
+/** 只把写锁这一句换成人话；别的原因原样。 */
+export function friendlyBrainError(message: string): string {
+  return codexWriterLock(message) ? CODEX_WRITER_LOCK_ZH : message
+}
+
 /** 末尾不算的记号：引号、括号（中英文、方括号）、Markdown 的粗体斜体代码记号、空白。 */
 const TAIL = /[\s"'”’」』）)\]】］〕*_`~]+$/u
 /** 「记住：」「进度：」行不算说的话。 */
@@ -52,7 +67,7 @@ const isStart = (e: LogEntry) => e.类 === '标记' && e.内容 === '开始'
  * 它之后又「开始」了（还在干）就没有结果；再往前到这一轮的「开始」（截里没有就到上一轮的「结束」或截的开头）。
  * 一轮里可能先「被打断」再「结束」（大脑自己中断）：都算这一轮。换大脑那一行这类标记不算一轮。
  */
-export function turnOutcome(entries: LogEntry[]): TurnOutcome | undefined {
+export function turnOutcome(entries: LogEntry[], anchor?: (seq: number) => void): TurnOutcome | undefined {
   let endAt = -1
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i]!
@@ -66,21 +81,34 @@ export function turnOutcome(entries: LogEntry[]): TurnOutcome | undefined {
   let startAt = endAt - 1
   while (startAt >= 0 && !isStart(entries[startAt]!) && !(entries[startAt]!.类 === '标记' && entries[startAt]!.内容 === '结束')) startAt--
   const body = entries.slice(startAt + 1, endAt + 1)
-  const marks = body.filter((e) => e.类 === '标记' && typeof e.内容 === 'string').map((e) => e.内容 as string)
+  const marked = body.filter((e) => e.类 === '标记' && typeof e.内容 === 'string')
+  const marks = marked.map((e) => e.内容 as string)
+  const atMark = (name: string) => anchor?.(marked.find((e) => e.内容 === name)!.序号)
   // 你点了停下（还没发出去就停的也算）
-  const stopped = marks.some((m) => m.startsWith('你停下了'))
-  if (marks.includes('停不下来，关掉了大脑')) return { 结果: '出错停住', 一句: '停不下来，关掉了大脑' }
-  if (stopped) return { 结果: '被你停下' }
+  const stopped = marks.find((m) => m.startsWith('你停下了'))
+  if (marks.includes('停不下来，关掉了大脑')) {
+    atMark('停不下来，关掉了大脑')
+    return { 结果: '出错停住', 一句: '停不下来，关掉了大脑' }
+  }
+  if (stopped) {
+    atMark(stopped)
+    return { 结果: '被你停下' }
+  }
   for (const m of marks) {
     for (const re of FAILED) {
       const hit = re.exec(m)
-      if (hit) return { 结果: '出错停住', 一句: hit[1]!.trim() }
+      if (hit) {
+        atMark(m)
+        return { 结果: '出错停住', 一句: friendlyBrainError(hit[1]!.trim()) }
+      }
     }
   }
   if (marks.includes('被打断')) {
     // 大脑中途退出：写清是它退出了；退出前报过具体原因的，原因放最前
     const exit = marks.find((m) => /退出了$/.test(m))
-    const err = marks.map((m) => /^大脑报错[:：]\s*(.+)$/s.exec(m)?.[1]?.trim()).find(Boolean)
+    const raw = marks.map((m) => /^大脑报错[:：]\s*(.+)$/s.exec(m)?.[1]?.trim()).find(Boolean)
+    const err = raw ? friendlyBrainError(raw) : undefined
+    atMark('被打断')
     return { 结果: '出错停住', 一句: [err, exit, CUT].filter(Boolean).join('，') }
   }
   // 这一轮里带过回话选择题、而且到这一轮结束还没答：问了你（哪怕它后面还补了一句「已经问过了」）
@@ -93,16 +121,21 @@ export function turnOutcome(entries: LogEntry[]): TurnOutcome | undefined {
     const m = /^答了题 #(\d+)$/.exec(x.内容)
     if (m) confirmed.add(Number(m[1]))
   }
-  if (asked.some((e) => !state.answered.has(e.序号) && !state.stale.has(e.序号) && !confirmed.has(e.序号))) return { 结果: '问了你' }
+  const unanswered = asked.findLast((e) => !state.answered.has(e.序号) && !state.stale.has(e.序号) && !confirmed.has(e.序号))
+  if (unanswered) {
+    anchor?.(unanswered.序号)
+    return { 结果: '问了你' }
+  }
   // 它最后说的话：只有「进度：」「记住：」、选项的那条跳过，往前找真说了话的那条
   const answeredSeqs = new Set([...state.answered, ...confirmed])
   const askedSeqs = new Set(asked.map((e) => e.序号))
   const said = body
     .filter((e) => e.类 === '员工' && typeof e.内容 === 'string' && !(askedSeqs.has(e.序号) && answeredSeqs.has(e.序号)))
-    .map((e) => e.内容 as string)
-    .reverse()
-    .find(hasWords)
-  if (said && asksYou(said)) return { 结果: '问了你' }
+    .findLast((e) => hasWords(e.内容 as string))
+  if (said && asksYou(said.内容 as string)) {
+    anchor?.(said.序号)
+    return { 结果: '问了你' }
+  }
   return { 结果: '做完了' }
 }
 

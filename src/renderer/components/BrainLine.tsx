@@ -34,7 +34,7 @@ export function BrainLine(props: {
   blocked?: boolean
   onSwitch?: (to: BrainId) => Promise<void>
   picked?: { 模型?: string; 思考?: string }
-  models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 确认?: boolean; 默认?: boolean }>
+  models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
   efforts?: string[]
   onPick?: (s: { 模型?: string; 思考?: string }) => Promise<void>
   /** 打开、关上面板（Esc 由外面统一管）。 */
@@ -62,31 +62,64 @@ export function BrainLine(props: {
     ? listedDefault
     : (props.models ?? []).find((m) => m.id === defaultModel) ?? listedDefault
   const chosen = props.picked?.模型 ? (props.models ?? []).find((m) => m.id === props.picked?.模型) : fallback
+  // DSH 专门问过这个模型支持哪些档位：问到了就只列它报的；'没问到' 时旧值不能当能选，但也别误报「用不了」
+  const dsh档位 = props.now === 'dsh' ? chosen?.档位 : undefined
   const baseEfforts = props.efforts ?? chosen?.思考 ?? []
-  // 还没切过去确认过的模型：保留员工已存的等级，别在面板上误报「用不了」；切换模型时仍会清掉重选
-  const efforts = !props.efforts && chosen?.确认 === false && props.picked?.思考 && !baseEfforts.includes(props.picked.思考)
+  // 还没问过、也没切过去确认过的模型：保留员工已存的等级，别在面板上误报「用不了」；拿到真实列表后不再把旧值塞回去
+  const efforts = !props.efforts && dsh档位 === undefined && chosen?.确认 === false && props.picked?.思考 && !baseEfforts.includes(props.picked.思考)
     ? [...baseEfforts, props.picked.思考]
     : baseEfforts
   const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
   const unavailableModel = !waitingDirectory && !!props.picked?.模型 && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
-  const unavailableEffort = !waitingDirectory && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
-  const modelName = (id?: string) => id ? ((props.models ?? []).find((m) => m.id === id)?.名字 ?? id) : id
-  const linePicked = props.now === 'dsh' && props.picked?.模型 ? { ...props.picked, 模型: modelName(props.picked.模型) } : props.picked
+  const unavailableEffort = !waitingDirectory && !(props.now === 'dsh' && dsh档位 === '没问到') && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
+  // 没问到时旧值仍显示在框里（灰的、不能选），好让你看见并清掉，但不说是「用不了」
+  const danglingEffort = props.now === 'dsh' && dsh档位 === '没问到' && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
+  // 查不到时把此刻知道的真实档位一并说出来（这是这段对话实际在用的那一档）
+  const actualEffortSuffix = b?.思考 ? `，当前实际档位：${effortName(b.思考)}` : ''
+  const dshEffortNote =
+    dsh档位 === '无'
+      ? `这个模型暂不支持在 Crewdeck 里选思考等级${actualEffortSuffix}`
+      : dsh档位 === '没问到'
+        ? `没问到 DeepSeek Harness 这个模型支持哪些思考等级${actualEffortSuffix}`
+        : dsh档位 === undefined && !!chosen && chosen.确认 === false
+          ? '正在向 DeepSeek Harness 查这个模型支持哪些思考等级…'
+          : undefined
+  // ZCode 的设置里存的是「供应商/模型」内部键：显示成模型名，别把键露给你看
+  const zcodeKeyName = (key: string) => {
+    const i = key.indexOf('/')
+    if (i <= 0) return key
+    try {
+      return decodeURIComponent(key.slice(i + 1))
+    } catch {
+      return key.slice(i + 1)
+    }
+  }
+  const modelName = (id?: string) => {
+    if (!id) return id
+    const hit = (props.models ?? []).find((m) => m.id === id)?.名字
+    if (hit) return hit
+    return props.now === 'zcode' && id.includes('/') ? zcodeKeyName(id) : id
+  }
+  const namesPicked = props.now === 'dsh' || props.now === 'zcode'
+  const linePicked = namesPicked && props.picked?.模型 ? { ...props.picked, 模型: modelName(props.picked.模型) } : props.picked
+  // 实际模型照 ZCode 报的原名显示（含 / 的命名空间别截断）；只有已存的选择键才解码
   const lineActual = props.now === 'dsh' ? modelName(defaultModel) : defaultModel
   const nameCount = new Map<string, number>()
   for (const m of props.models ?? []) nameCount.set(m.名字, (nameCount.get(m.名字) ?? 0) + 1)
   const optionFor = (m: { id: string; 名字: string; 组id?: string }) => (
     <option key={m.id} value={m.id}>
-      {props.now === 'dsh'
-        ? `${m.名字}${(nameCount.get(m.名字) ?? 0) > 1 && m.组id ? `（${m.组id}）` : ''}`
-        : version && m.id === version.简称 && (!props.picked?.模型 || props.picked.模型 === m.id)
-          ? `${version.简称}（${version.全名}）`
-          : m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
+      {props.now === 'zcode'
+        ? m.名字
+        : props.now === 'dsh'
+          ? `${m.名字}${(nameCount.get(m.名字) ?? 0) > 1 && m.组id ? `（${m.组id}）` : ''}`
+          : version && m.id === version.简称 && (!props.picked?.模型 || props.picked.模型 === m.id)
+            ? `${version.简称}（${version.全名}）`
+            : m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
     </option>
   )
   const listedOptions = () => {
     const list = props.models ?? []
-    if (props.now !== 'dsh') return list.map(optionFor)
+    if (props.now !== 'dsh' && props.now !== 'zcode') return list.map(optionFor)
     const groups = new Map<string, typeof list>()
     for (const m of list) {
       const group = m.组id ?? (m.组 ?? '').trim()
@@ -157,7 +190,7 @@ export function BrainLine(props: {
           {busy && <div className="note">正在换…</div>}
           {!props.idle && all.length > 1 && <div className="note">它在干活或在等你回答，这一轮结束后才能换</div>}
           {props.blocked && <div className="note">看过它的设定、它起来以后才能换</div>}
-          {props.onPick && (props.models?.length || props.efforts?.length || (props.now === 'dsh' && b?.可选模型 !== undefined)) ? (
+          {props.onPick && (props.models?.length || props.efforts?.length || (props.now === 'zcode' && !!props.picked?.模型) || (props.now === 'dsh' && b?.可选模型 !== undefined)) ? (
             <>
               <label className="field">
                 <span>模型</span>
@@ -178,23 +211,28 @@ export function BrainLine(props: {
                     {version && !props.picked?.模型 ? `照它自己的设置 · ${version.简称}（${version.全名}）` : '照它自己的设置'}
                   </option>
                   {listedOptions()}
-                  {unavailableModel && <option value={props.picked?.模型} disabled={props.now === 'dsh'}>{props.picked?.模型}</option>}
+                  {unavailableModel && <option value={props.picked?.模型} disabled={props.now === 'dsh' || props.now === 'zcode'}>{props.now === 'zcode' ? zcodeKeyName(props.picked?.模型 ?? '') : props.picked?.模型}</option>}
                 </select>
               </label>
-              <label className="field">
-                <span>思考等级</span>
-                <select aria-label="思考等级" value={props.picked?.思考 ?? ''} disabled={busy} onChange={(e) => void act(() => props.onPick?.({ ...props.picked, 思考: e.target.value || undefined }))}>
-                  <option value="">照它自己的设置</option>
-                  {efforts.map((x) => (
-                    <option key={x} value={x}>
-                      {x}
-                    </option>
-                  ))}
-                  {unavailableEffort && <option value={props.picked?.思考} disabled={props.now === 'dsh'}>{props.picked?.思考}</option>}
-                </select>
-              </label>
+              {props.now === 'zcode' && <div className="note">换模型会开一段新会话，带上交接要点。</div>}
+              {props.now !== 'zcode' && (
+                <label className="field">
+                  <span>思考等级</span>
+                  <select aria-label="思考等级" value={props.picked?.思考 ?? ''} disabled={busy} onChange={(e) => void act(() => props.onPick?.({ ...props.picked, 思考: e.target.value || undefined }))}>
+                    <option value="">照它自己的设置</option>
+                    {efforts.map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                    {unavailableEffort && <option value={props.picked?.思考} disabled={props.now === 'dsh'}>{props.picked?.思考}</option>}
+                    {danglingEffort && <option value={props.picked?.思考} disabled>{props.picked?.思考}</option>}
+                  </select>
+                </label>
+              )}
+              {dshEffortNote && <div className="note">{dshEffortNote}</div>}
               {waitingDirectory && <div className="note">正在读 DeepSeek Harness 的供应商目录…</div>}
-              {props.now === 'dsh' && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
+              {(props.now === 'dsh' || props.now === 'zcode') && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
               <div className="note">这个员工自己记着，下一句起生效。</div>
             </>
           ) : props.now !== 'zcode' && props.onPick ? (
@@ -202,7 +240,7 @@ export function BrainLine(props: {
           ) : null}
           <div className="note">
             {props.now === 'zcode' ? `照 ZCode 自己的设置${b?.供应商 ? `（${b.供应商}）` : ''}` : b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
-            {b?.模型 ? `，实际在用 ${b.模型}` : ''}。换大脑时它会把手上的事交接给新大脑。
+            {b?.模型 ? `，实际在用 ${b.模型}${props.now === 'dsh' && b.思考 ? ` · 思考${effortName(b.思考)}` : ''}` : ''}。换大脑时它会把手上的事交接给新大脑。
           </div>
           <details className="more">
             <summary>详情</summary>

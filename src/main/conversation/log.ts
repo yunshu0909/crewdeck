@@ -52,7 +52,7 @@ function readSegment(dir: string, name: string): { entries: LogEntry[]; bad: num
   return { entries, bad }
 }
 
-function lastSeq(dir: string): number {
+export function lastSeq(dir: string): number {
   const segs = segments(dir)
   for (let i = segs.length - 1; i >= 0; i--) {
     const { entries } = readSegment(dir, segs[i]!)
@@ -74,7 +74,7 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number } = {}
+  extra: { 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string } = {}
 ): LogEntry {
   const safeContent = redactDeep(content)
   const rawText = typeof content === 'string' ? content : ''
@@ -97,6 +97,7 @@ export function appendEntry(
     ...(safeChoices?.length ? { 选择: redactDeep(safeChoices) as MessageChoice[] } : {}),
     ...(extra.会话 ? { 会话: extra.会话 } : {}),
     ...(extra.轮 ? { 轮: extra.轮 } : {}),
+    ...(extra.消息ID ? { 消息ID: extra.消息ID } : {}),
     ...(extra.答题 !== undefined ? { 答题: extra.答题 } : {})
   }
   appendInside(dir, path.join('对话', currentSegment(dir)), JSON.stringify(entry) + '\n', { alreadyRedacted: true })

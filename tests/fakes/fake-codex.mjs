@@ -33,6 +33,7 @@ function defaults(cwd) {
 }
 let serverReqId = 100
 let failedChoice = false
+let writerFailures = 0 // FAKE_CODEX_ACTIVE_WRITER=once：只锁第一次接会话；always：每次都锁
 const waiting = new Map() // 服务端请求号 → 收到回答后做什么
 let current = null // { turnId, timer, cancelled }
 let lastTurnId = null
@@ -83,6 +84,20 @@ function runTurn(turnId, text) {
     note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
     note('item/agentMessage/delta', { threadId, turnId, itemId, delta: '先看完了。\n进度：读了首页的代码' })
     current.timer = setInterval(() => undefined, 60000)
+    return
+  }
+  if (text === '准备排队问话') {
+    let asked = false
+    current.timer = setInterval(() => {
+      if (!asked && fs.existsSync(path.join(MARK, '提出问题'))) {
+        asked = true
+        say(turnId, '用 A 还是 B？')
+      }
+      if (asked && fs.existsSync(path.join(MARK, '结束提问'))) {
+        clearInterval(current.timer)
+        endTurn(turnId)
+      }
+    }, 30)
     return
   }
   if (text.includes('进度慢')) {
@@ -356,6 +371,14 @@ rl.on('line', (line) => {
     case 'thread/start':
     case 'thread/resume': {
       log({ 类: m.method === 'thread/start' ? '开会话' : '接会话', 参数: m.params })
+      // 测「接会话还没回来就点停下」：把回复拖一会儿（阻塞这个假进程，主进程仍收得到停下）
+      if (m.method === 'thread/resume' && process.env.FAKE_CODEX_SLOW_RESUME === '1') {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
+      }
+      const writerMode = process.env.FAKE_CODEX_ACTIVE_WRITER
+      if (m.method === 'thread/resume' && writerMode && (writerMode === 'always' || writerFailures++ === 0)) {
+        return out({ id: m.id, error: { code: -32000, message: `thread ${m.params.threadId} already has an active writer` } })
+      }
       if (m.method === 'thread/resume' && process.env.FAKE_CODEX_LOSE_THREAD === '1') {
         return out({ id: m.id, error: { code: -32000, message: 'no such thread' } })
       }

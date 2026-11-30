@@ -1,0 +1,174 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { afterEach, expect, it } from 'vitest'
+import type { AttachFile } from '../../src/main/brains/attach'
+import { SendRejected, type Brain, type BrainEvent, type BrainInfo, type SendReceipt } from '../../src/main/brains/types'
+import { Relay } from '../../src/main/relay'
+import { SendQueue } from '../../src/main/send-queue'
+import { acceptGuard } from '../../src/main/employees/guard'
+import { employeeIdentity } from '../../src/main/brains/current'
+import { appendEntry, readLog } from '../../src/main/conversation/log'
+import { checkAttachments } from '../../src/main/attachments'
+import { tempPlace, goodConfig, writeEmployee } from './helpers'
+import { until } from './brain-helpers'
+
+class TestBrain implements Brain {
+  readonly id = 'codex'
+  private emit?: (e: BrainEvent) => void
+  readonly messages: Array<{ text: string; files?: AttachFile[] }> = []
+  receipt?: () => Promise<SendReceipt>
+  async open(): Promise<BrainInfo> {
+    return { 脑: this.id, 程序: 'fake', 版本: 'test', 登录: '已登录', 计费: '不知道' }
+  }
+  async start() { return { sessionId: 'test', resumed: false } }
+  async send(text: string, files?: AttachFile[]) {
+    this.messages.push({ text, files })
+    return this.receipt?.() ?? { turnId: String(this.messages.length) }
+  }
+  choice(text: string) {
+    this.emit?.({ t: 'say', itemId: text, text, 选择: [{ 标题: text, 选项: ['同意', '拒绝'] }] })
+  }
+  pendingSteers: Array<() => void> = []
+  steer() { return new Promise<void>((resolve) => this.pendingSteers.push(resolve)) }
+  async interrupt() { this.finish('被打断') }
+  answer() {}
+  close() {}
+  onEvent(cb: (e: BrainEvent) => void) { this.emit = cb }
+  say(text: string) { this.emit?.({ t: 'say', itemId: String(this.messages.length), text }) }
+  finish(状态: '完成' | '被打断' = '完成') {
+    this.emit?.({ t: 'turn-end', turnId: String(this.messages.length), 状态 })
+  }
+}
+
+let relay: Relay | undefined
+afterEach(() => {
+  relay?.shutdown()
+  relay = undefined
+})
+
+function setup() {
+  const place = tempPlace()
+  const brain = new TestBrain()
+  const dir = writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目' }))
+  acceptGuard(place, '甲')
+  relay = new Relay(place, () => brain, () => undefined)
+  return { place, brain, dir, r: relay, queue: () => relay!.queueState('甲').队列 }
+}
+
+it('等当前轮和回执都结束才逐条发送，提前到的事件写在对应用户话之后', async () => {
+  const { r, brain, dir, queue } = setup()
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '第二条')
+  await r.submit('甲', '第三条')
+  let accept!: (receipt: SendReceipt) => void
+  brain.receipt = () => new Promise((resolve) => { accept = resolve })
+  brain.say('第一轮结束了。')
+  brain.finish()
+  await until(() => brain.messages.length === 2)
+  brain.say('第二轮结束了。')
+  brain.finish()
+  expect(queue().map((m) => m.文字)).toEqual(['第二条', '第三条'])
+  expect(readLog(dir).entries.map((e) => e.内容)).not.toContain('第二条')
+  expect(brain.messages).toHaveLength(2)
+  brain.receipt = undefined
+  accept({ turnId: '2' })
+  await until(() => brain.messages.length === 3 && queue().length === 0)
+  expect(brain.messages.map((m) => m.text)).toEqual(['当前轮', '第二条', '第三条'])
+  const contents = readLog(dir).entries.map((e) => e.内容)
+  expect(contents.slice(contents.indexOf('第二条'), contents.indexOf('第三条') + 1)).toEqual([
+    '第二条', '开始', '第二轮结束了。', '结束', '第三条'
+  ])
+})
+
+it('失败和附件单发都不会清除已有文字待答，确实发送的文字才会清除', async () => {
+  const { r, brain, dir, place, queue } = setup()
+  appendEntry(dir, '你', '帮我选')
+  appendEntry(dir, '标记', '开始')
+  appendEntry(dir, '员工', '用 A 还是 B？')
+  appendEntry(dir, '标记', '结束')
+  expect(r.routineWaiting('甲')).toBe(true)
+  brain.receipt = async () => { throw new SendRejected('这句没接上') }
+  await expect(r.submit('甲', '用 A')).rejects.toThrow('这句没接上')
+  expect(r.queueState('甲').等你回答).toBe(true)
+  brain.receipt = undefined
+  const file = path.join(place.root, '说明.txt')
+  fs.writeFileSync(file, '附件')
+  await r.submit('甲', '', [{ 路径: file }])
+  brain.say('附件收到了。')
+  brain.finish()
+  expect(r.routineWaiting('甲')).toBe(true)
+  await r.submit('甲', '用 A')
+  brain.finish()
+  expect(r.routineWaiting('甲')).toBe(false)
+  expect(queue()).toEqual([])
+})
+
+it('重开按消息编号对账，未确认只可撤回，同名新员工拿不到旧队列', async () => {
+  const { place, dir, r, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  const paste = checkAttachments([{ 名字: '截图.png', 数据: 'iVBORw0KGgo=' }])
+  saved.enqueue('已经送到', [], 0)
+  const delivered = saved.next()!
+  saved.begin(delivered)
+  appendEntry(dir, '你', '已经送到', undefined, { 消息ID: delivered.id })
+  saved.enqueue('不知是否送到', paste, 1)
+  const unknown = saved.next()!
+  saved.begin(unknown)
+  saved.enqueue('重开手动发', paste, 1)
+
+  expect(queue().map((m) => [m.文字, m.状态, m.可发])).toEqual([
+    ['不知是否送到', '还没发', false], ['重开手动发', '还没发', true]
+  ])
+  expect(brain.messages).toEqual([])
+  await expect(r.queueAction('甲', unknown.id, 'send')).rejects.toThrow('不能手动发出')
+  await r.queueAction('甲', unknown.id, 'withdraw')
+  const folder = fs.realpathSync(path.join(place.state, '待发消息'))
+  const savedDir = path.join(folder, fs.readdirSync(folder)[0]!)
+  expect(fs.existsSync(path.join(savedDir, unknown.id))).toBe(false)
+
+  await r.queueAction('甲', queue()[0]!.id, 'send')
+  const deliveredPaste = brain.messages[0]!.files![0]!
+  expect(fs.readFileSync(deliveredPaste.路径).toString('base64')).toBe('iVBORw0KGgo=')
+  expect(readLog(dir).entries.find((e) => e.内容 === '重开手动发')?.附件?.[0]).toMatchObject({ 在文件夹里: true })
+  await r.submit('甲', '旧员工的话')
+  fs.renameSync(dir, path.join(place.root, '旧员工'))
+  writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目' }))
+  expect(queue()).toEqual([])
+  brain.finish()
+  expect(queue()).toEqual([])
+})
+
+it('原文件移走只留下待人工处理的那条，不交给大脑', async () => {
+  const { r, brain, place, queue } = setup()
+  const file = path.join(place.root, '移走.txt')
+  fs.writeFileSync(file, '原文件')
+  await r.submit('甲', '开始')
+  await r.submit('甲', '', [{ 路径: file }])
+  fs.unlinkSync(file)
+  brain.finish()
+  await until(() => queue()[0]?.状态 === '还没发')
+  expect(queue()[0]?.原因).toContain('找不到了')
+  expect(brain.messages.map((m) => m.text)).toEqual(['开始'])
+  expect(r.routineWaiting('甲')).toBe(true)
+  await r.queueAction('甲', queue()[0]!.id, 'withdraw')
+  expect(r.routineWaiting('甲')).toBe(false)
+})
+
+it('同轮两个选项提交都结算后才放行下一条用户消息', async () => {
+  const { r, brain, dir } = setup()
+  await r.submit('甲', '本轮')
+  brain.choice('第一条选择？')
+  brain.choice('第二条选择？')
+  await r.submit('甲', '还有一件')
+  const qs = readLog(dir).entries.filter((e) => e.选择)
+  const first = r.pickChoice('甲', qs[0]!.序号, ['同意'])
+  const second = r.pickChoice('甲', qs[1]!.序号, ['同意'])
+  brain.finish()
+  brain.pendingSteers[0]!()
+  await first
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(brain.messages.map((m) => m.text)).toEqual(['本轮'])
+  brain.pendingSteers[1]!()
+  await second
+  await until(() => brain.messages.length === 2)
+})

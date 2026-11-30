@@ -131,6 +131,9 @@ test('V3c 说到一半强行关掉：重开标被打断，不自动续；大脑�
   await demo(L.page)
   await say(L.page, '慢慢说')
   await expect(L.page.locator('.say.live')).toContainText('第2句')
+  // 后续流式片段合并落盘，等这一句进备份后再模拟强退。
+  const partial = path.join(state, '半截')
+  await expect.poll(() => fs.readdirSync(partial).some((file) => fs.readFileSync(path.join(partial, file), 'utf8').includes('第2句'))).toBe(true)
   L.app.process().kill('SIGKILL')
   L = undefined
   L = await launch({ root, state })
