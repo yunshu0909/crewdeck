@@ -38,6 +38,10 @@ export interface TaskBook {
   活: TaskRecord[]
 }
 
+/** 台账里认得的大脑：旧台账里还可能有已下线的 zcode，照读不误，免得一本旧台账整本读不出把员工卡死。 */
+const KNOWN_BRAINS = ['claude', 'codex', 'dsh', 'zcode']
+const wasZCode = (task: TaskRecord) => (task.大脑 as string | undefined) === 'zcode' || (task.会话?.brain as string | undefined) === 'zcode'
+
 export const isOpen = (task: TaskRecord) => ['排队', '在做', '等员工回答'].includes(task.状态)
 export const needsEmployee = (task: TaskRecord) => !['排队', '在做'].includes(task.状态)
 export const isTerminal = (task: TaskRecord) => task.状态 !== '等员工回答' && needsEmployee(task)
@@ -49,11 +53,11 @@ function valid(x: TaskRecord): boolean {
     ['排队', '在做', '等员工回答', '做完', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
     (x.目录 === undefined || typeof x.目录 === 'string') &&
-    (x.大脑 === undefined || ['claude', 'codex', 'dsh', 'zcode'].includes(x.大脑)) &&
+    (x.大脑 === undefined || KNOWN_BRAINS.includes(x.大脑)) &&
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
     (!x.重启前 || ((x.重启前.题面 === undefined || typeof x.重启前.题面 === 'string') &&
       (x.重启前.待续 === undefined || typeof x.重启前.待续 === 'string'))) &&
-    (!x.会话 || (typeof x.会话.id === 'string' && ['claude', 'codex', 'dsh', 'zcode'].includes(x.会话.brain)))
+    (!x.会话 || (typeof x.会话.id === 'string' && KNOWN_BRAINS.includes(x.会话.brain)))
 }
 
 /** 台账缺失是空白，读坏不能以空白覆盖。 */
@@ -93,6 +97,24 @@ export function finishRecord(task: TaskRecord, status: TaskStatus, text: string,
   delete task.待续
   delete task.可能给过
   delete task.重启前
+}
+
+/**
+ * ZCode 下线收尾：没结束又记着 ZCode 的活标成「卡住」、清掉接头；等员工回答的先收起原题面。「大脑」先留着让总管看得见。
+ */
+export function retireZCode(book: TaskBook): boolean {
+  let changed = false
+  for (const task of book.活) {
+    if (!isOpen(task) || !wasZCode(task)) continue
+    const 题面 = task.状态 === '等员工回答' ? task.内容 : undefined
+    const 待续 = task.待续
+    const 可能已送达 = task.状态 === '在做'
+    finishRecord(task, '卡住', 'ZCode 不再支持，这件活停在这里；要接着做就跟我说，我会用自己的大脑重新开工')
+    delete task.会话
+    if (题面 || 待续) task.重启前 = { 题面, 待续, 可能已送达 }
+    changed = true
+  }
+  return changed
 }
 
 export function interruptForRestart(book: TaskBook): boolean {
@@ -137,7 +159,14 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       if (!['等员工回答', '做完', '卡住'].includes(task.状态)) throw new Error('这件活现在不能接着说')
       const question = task.状态 === '等员工回答' ? task.内容 : task.重启前?.题面
       const prior = task.重启前?.待续
+      // 原活是 ZCode 做的：清掉旧大脑和旧会话，这一句改用员工自己的大脑重新开工，不悄悄改派。
+      const legacyZCode = wasZCode(task)
+      if (legacyZCode) {
+        delete task.大脑
+        delete task.会话
+      }
       task.待续 = [
+        legacyZCode && '原活是 ZCode 做的，这次改用员工自己的大脑',
         // 没有原会话可接时新开一段，先把原交代带上，还算同一件事
         !task.会话 && `原交代：${task.交代}`,
         `员工接着说：${redact(draft.内容)}`,

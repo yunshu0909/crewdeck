@@ -130,6 +130,11 @@ function summarizeDraft(place: Place, id: string, dir: string, template?: string
 function summarizeOnce(place: Place, id: string, dir: string, template?: string): DraftSummary {
   const rec = readEmployee(id, dir)
   const problems = [...rec.problems]
+  // ZCode 已经下线：老员工照宽松读法打开，新草稿写它就不让入职，让总管改成还在的三家之一。
+  if (rec.旧ZCode?.length) {
+    const where = rec.旧ZCode.map((x) => `「${x}」`).join('、')
+    problems.push(`员工.json 的${where}里写着 ZCode，这一版不再支持：让总管改成 claude、codex 或 dsh 之一（名册里的老员工会自动换到别的大脑）`)
+  }
   const fp = fingerprint(dir)
   if (fp.链接.length) problems.push(`草稿里有链接（${fp.链接.slice(0, 3).join('、')}），为安全起见不收：换成真的文件（复制一份，不要链接过来）`)
   const roster = listEmployees(place)

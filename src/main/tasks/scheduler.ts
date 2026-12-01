@@ -2,12 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { employeeIdentity } from '../brains/current'
 import { redact } from '../conversation/redact'
-import { BRAIN_NAMES, type BrainId } from '../../shared/types'
+import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId } from '../../shared/types'
 import { readBrainSettings } from '../employees/brain-settings'
 import { tasksEnabled } from './enabled'
 import { childInstructions } from './instructions'
 import {
-  applyDraft, finishRecord, interruptForRestart, isOpen, needsEmployee, readBook, restartReplyLabel, writeBook, type TaskBook, type TaskRecord
+  applyDraft, finishRecord, interruptForRestart, isOpen, needsEmployee, readBook, restartReplyLabel, retireZCode, writeBook, type TaskBook, type TaskRecord
 } from './ledger'
 import { clearPosts, clearVerdict, readPosts, readVerdict } from './protocol'
 import type { TaskRunner } from './runner'
@@ -89,6 +89,9 @@ export function reportedIn(said: string, title: string, others: readonly string[
 
 const lostSession = (text: string | undefined) => !!text && /会话/.test(text) && /接不上|找不到|丢了|不存在/.test(text)
 
+/** 台账里给总管看的大脑名：旧记录里的 zcode 显示成 ZCode，不出现空白。 */
+const brainName = (brain: string): string => BRAIN_NAMES[brain as BrainId] ?? LEGACY_BRAIN_NAMES[brain] ?? brain
+
 interface Hooks {
   wake: (target: TaskTarget) => void
   mark: (target: TaskTarget, text: string) => void
@@ -120,7 +123,10 @@ export class TaskScheduler {
       return previous
     }
     const book = readBook(target.dir)
-    const entry: EmployeeTasks = { target, identity, book, notes: [], recoveryPending: interruptForRestart(book) }
+    // ZCode 下线收尾先做：把旧活标成卡住，再走原来的重启收尾（两步都要跑，不能短路）。收尾改过就一定要落盘。
+    const retired = retireZCode(book)
+    const interrupted = interruptForRestart(book)
+    const entry: EmployeeTasks = { target, identity, book, notes: [], recoveryPending: retired || interrupted }
     this.employees.set(target.employee, entry)
     this.saveRecovery(entry)
     return entry
@@ -197,7 +203,7 @@ export class TaskScheduler {
     const lines = tasks.map((t) => [
       `「${t.标题}」${t.状态}（编号 ${t.编号}，只在稿件里用，对老板说事名）`,
       t.目录 && `目录 ${t.目录}`,
-      t.大脑 && `交给 ${BRAIN_NAMES[t.大脑]}`,
+      t.大脑 && `交给 ${brainName(t.大脑)}`,
       t.未交代 && '还没向老板交代', t.可能给过 && '上次可能已给过你',
       this.undelivered(t) && '新通知', t.推断 && '推断',
       t.内容 && (this.undelivered(t) && t.状态 === '等员工回答' ? t.内容 : t.内容.slice(0, 360)),

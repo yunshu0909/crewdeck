@@ -16,11 +16,11 @@ export interface HandoffOptions {
   root?: string
   名字: string
   从?: BrainId
+  /** 上一段是已经下线的大脑（比如 ZCode）时，只用于显示的旧名字；不进 BrainId 类型。 */
+  从名字?: string
   到: BrainId
   now?: Date
-  原因: '换大脑' | '新开会话' | '搬家' | '换模型'
-  /** 换模型时的模型名（只写名字，不写内部键）。 */
-  模型?: string
+  原因: '换大脑' | '新开会话' | '搬家'
   /** 只看对话里的前这么多条（新开会话时，你刚说的这句和「开始」不算进交接）。 */
   upTo?: number
 }
@@ -133,18 +133,14 @@ export function buildHandoff(o: HandoffOptions): string {
     refusedLines.unshift(line)
   }
   const memory = listMemory(o.dir, 20)
-  const from = o.从 ? BRAIN_NAMES[o.从] : undefined
+  const from = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : undefined)
   const head = `# 交接要点（${from ? `${from} → ` : ''}${BRAIN_NAMES[o.到]}，${when((o.now ?? new Date()).toISOString())}）`
   const why =
     o.原因 === '换大脑'
       ? `你是接手的：上一段是 ${from ?? '另一个大脑'} 在干，老板把大脑换成了你。`
-      : o.原因 === '换模型'
-        ? o.模型
-          ? `老板把 ZCode 的模型换成了 ${o.模型}，你新开了一段，从这里接着干。`
-          : '老板把 ZCode 的模型换回了它自己的设置，你新开了一段，从这里接着干。'
-        : o.原因 === '搬家'
-          ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
-          : '之前的会话接不上了，你新开了一段，从这里接着干。'
+      : o.原因 === '搬家'
+        ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
+        : '之前的会话接不上了，你新开了一段，从这里接着干。'
   const fixed = [
     head,
     '',
@@ -222,9 +218,10 @@ export function writeHandoff(dir: string, body: string, o: HandoffOptions): stri
   }
   // 文件名只放安全字符：模型 ID 里有 / 或别的符号也不能把交接写到子目录里
   const safe = (s: string) => s.replace(/[\s/\\:*?"<>|]+/g, '-')
-  const tag = o.原因 === '换大脑'
-    ? `从${o.从 ? BRAIN_NAMES[o.从] : '旧大脑'}到${BRAIN_NAMES[o.到]}`
-    : o.原因 === '换模型' ? `换模型到${safe(o.模型 ?? '它自己的设置')}` : o.原因
+  const fromName = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : undefined)
+  const tag = o.原因 === '换大脑' || fromName
+    ? `从${fromName ?? '旧大脑'}到${BRAIN_NAMES[o.到]}`
+    : o.原因
   let name = `${String(n).padStart(4, '0')}-${safe(tag)}.md`
   for (let i = 2; fs.existsSync(path.join(dir, '交接', name)); i++) name = name.replace(/\.md$/, `-${i}.md`)
   createInside(dir, path.join('交接', name), body)

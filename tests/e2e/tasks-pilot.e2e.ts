@@ -3,9 +3,8 @@ import { once } from 'node:events'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, logLines, REPO, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, logLines, seedEmployee, tmp, type Launched } from './helpers'
 
-const zcode = path.join(REPO, 'tests', 'fakes', 'fake-zcode.mjs')
 let opened: Launched | undefined
 
 test.afterEach(async () => {
@@ -33,7 +32,7 @@ async function start(f = fixture(), enabled = true, holdQuit = false) {
   opened = await launch({
     root: f.root, state: f.state, fakeDir: path.join(f.state, '假CLI'), env: {
       CREWDECK_TASKS: enabled ? '1' : '0',
-      CREWDECK_BRAIN_ZCODE: zcode, CREWDECK_NOTIFY_LOG: notices, FAKE_TASK_PILOT: '1',
+      CREWDECK_NOTIFY_LOG: notices, FAKE_TASK_PILOT: '1',
       CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', CREWDECK_TRASH_DIR: path.join(f.state, '废纸篓')
     }
   })
@@ -118,7 +117,7 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   expect(live.fake.read().filter((event) => event.内容 === '别自动重开')).toHaveLength(priorLaunches)
 })
 
-for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', false], ['zcode', false]] as const) {
+for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', false]] as const) {
   test(`${brain} 的关态不接旧稿、保留忙时排队`, async () => {
     const f = fixture(brain)
     const posts = path.join(f.a, '活', '投稿')
@@ -128,7 +127,7 @@ for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', fal
     const { page, fake } = await start(f, enabled)
     await say(page, '关态对照确认')
     await expect(page.locator('.say').last()).toContainText('关态对照确认')
-    await say(page, brain === 'zcode' ? '首轮停下' : '慢')
+    await say(page, '慢')
     await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
     await say(page, '忙时照样排队')
     await expect(page.getByLabel('待发消息')).toContainText('忙时照样排队')

@@ -832,12 +832,6 @@ export function App() {
                         onOpen={(v) => {
                           // 换完大脑时你已经切去别的员工：不关那位员工的面板
                           if (!v && selNow.current !== summary.id) return
-                          // 打开 ZCode 面板时问一次最新的运行信息：ZCode 配置改过（mtime 变了）就重开接头读新模型
-                          if (v && (rt?.现在 ?? summary.当前大脑 ?? summary.主脑) === 'zcode') {
-                            void api.runtime(summary.id).then((r) => {
-                              if (selNow.current === summary.id) setRuntimes((m) => ({ ...m, [summary.id]: r }))
-                            }).catch(() => undefined)
-                          }
                           setOverlay((o) => (v ? 'brain' : o === 'brain' ? undefined : o))
                         }}
                         onPick={async (s) => {

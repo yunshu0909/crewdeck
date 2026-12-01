@@ -16,7 +16,7 @@ import { DshBrain, dshPatch } from './brains/dsh'
 import { FIXED_CHOICES, readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
 import { ClaudeBrain } from './brains/claude'
-import { ZCodeBrain } from './brains/zcode'
+import { dropZCodeState } from './cleanup'
 import fs from 'node:fs'
 import os from 'node:os'
 import { locateProgram } from './brains/locate'
@@ -108,9 +108,7 @@ function start(): void {
       if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
       return new ClaudeBrain(program, env, watch)
     }
-    const program = locateProgram('zcode')
-    if (!program) throw new Error('找不到 ZCode（zcode）：请先在终端装好并配好模型')
-    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'), employee, watch)
+    throw new Error(`不认识的大脑：${b}`)
   }
   const send = (msg: object) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
@@ -779,6 +777,13 @@ function start(): void {
         }
       }
       relay.startup()
+      // ZCode 下线后留下的状态目录（配置副本、会话库）清掉；排在关残留进程之后，免得刚删又被写回。
+      // 只认 Crewdeck 状态目录下这一个，绝不碰用户家目录的 ~/.zcode。
+      try {
+        dropZCodeState(place.state)
+      } catch (err) {
+        console.error(`[crewdeck] 清理 ZCode 状态目录没成：${(err as Error).message}`)
+      }
       void taskRunner.recover()
       if (tasksOn()) {
         tasks.recover(listEmployees(place).flatMap((rec) => rec.config && !rec.problems.length ? [{

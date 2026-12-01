@@ -5,7 +5,7 @@ export function tasksOn(): boolean {
   return process.env.CREWDECK_TASKS !== '0'
 }
 
-/** 四家大脑都支持。 */
+/** 现在支持的三家大脑。 */
 export function tasksEnabled(brain: BrainId): boolean {
-  return tasksOn() && ['claude', 'codex', 'dsh', 'zcode'].includes(brain)
+  return tasksOn() && ['claude', 'codex', 'dsh'].includes(brain)
 }

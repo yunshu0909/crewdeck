@@ -5,10 +5,9 @@ import path from 'node:path'
 import type { Attachment, BrainId, LogEntry, QueuedMessage, WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
-import { loadSession, saveSession } from './brains/sessions'
+import { loadSession, saveSession, sessionWasZCode } from './brains/sessions'
 import { MissingResume, SendRejected, type AskAnswer, type Brain, type BrainEvent, type BrainInfo } from './brains/types'
 import { versionOf, type BrainRefresh } from './brains/refresh'
-import { forgetProviderCopy, signalZCode, zcodeModelName } from './brains/zcode'
 import { appendEntry, lastSeq, markInterruptedIfNeeded, readLog, readTail } from './conversation/log'
 import { MASK, redact, redactDeep } from './conversation/redact'
 import crypto from 'node:crypto'
@@ -16,10 +15,10 @@ import os from 'node:os'
 import { userOnlyFiles } from './employees/guard'
 import { listEmployees, type EmployeeRecord } from './employees/store'
 import { addMemory, addWorkNote, listMemory } from './memory/store'
-import { expandHome, resolveWorkDir, rootDirs, type Place } from './paths'
+import { resolveWorkDir, rootDirs, type Place } from './paths'
 import { assertUsable } from './service'
 import { appendInside, readInside } from './employees/writer'
-import { allowedBrains, clearPendingHandoff, currentBrain, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
+import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
 import { sessionOlderThanFolder } from './brains/sessions'
 import { clearSession } from './brains/sessions'
 import { isMoved, noticeEmployee } from './employees/moved'
@@ -313,9 +312,10 @@ export class Relay {
   }
 
   /** 现在实际用的大脑：换过大脑的用换的。权限一律全开（什么事要问你由员工自己的说明和插件定）。 */
-  effective(rec: EmployeeRecord): { 脑: BrainId; 搬来的: boolean; 能换: BrainId[] } {
+  effective(rec: EmployeeRecord): { 脑: BrainId; 说明ZCode: boolean; 搬来的: boolean; 能换: BrainId[] } {
     const cfg = rec.config!
-    return { 脑: currentBrain(this.place.state, rec.dir, cfg), 搬来的: isMoved(this.place.state, rec.dir), 能换: allowedBrains(cfg) }
+    const info = currentBrainInfo(this.place.state, rec.dir, cfg)
+    return { 脑: info.脑, 说明ZCode: info.说明ZCode, 搬来的: isMoved(this.place.state, rec.dir), 能换: allowedBrains(cfg) }
   }
 
   private configKey(rec: EmployeeRecord): string {
@@ -333,15 +333,6 @@ export class Relay {
         } catch {
           stamps.push(0)
         }
-      }
-    }
-    if (eff?.脑 === 'zcode') {
-      // 你在 ZCode 里加了/删了模型：配置文件的修改时间变了，重开接头读新的下拉（不做实时监听）
-      const file = process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() || path.join(process.env.HOME || os.homedir(), '.zcode', 'v2', 'provider_config.json')
-      try {
-        stamps.push(fs.statSync(expandHome(file, process.env.HOME || os.homedir())).mtimeMs)
-      } catch {
-        stamps.push(0)
       }
     }
     return JSON.stringify([rec.config, rec.whoami, userOnlyFiles(rec.dir), stamps, eff?.脑])
@@ -466,12 +457,6 @@ export class Relay {
         old.close()
       }
       const kind = this.effective(rec).脑
-      // ZCode 只改配置、还没发下一句时重开接头：这段会话实际在用的模型没变，别把输入框那行的模型名弄丢。
-      // 会话号也留着：连着刷新两次时，第二次还得靠它认出这是同一段会话。
-      const keepSession = kind === 'zcode' && r.sessionId ? r.sessionId : undefined
-      const keepActual = kind === 'zcode' && r.sessionId && r.info?.脑 === kind
-        ? { ...(r.info.模型 ? { 模型: r.info.模型 } : {}), ...(r.info.供应商 ? { 供应商: r.info.供应商 } : {}) }
-        : {}
       const stamp = this.refresh?.stamp(kind)
       const brain = this.make(id, kind)
       brain.onEvent((e) => this.onEvent(id, brain, e))
@@ -479,9 +464,8 @@ export class Relay {
       r.sessionId = undefined
       r.configKey = this.configKey(rec)
       try {
-        r.info = { ...(await withTimeout(brain.open(), 30000, '大脑 30 秒没响应')), ...keepActual }
+        r.info = await withTimeout(brain.open(), 30000, '大脑 30 秒没响应')
         if (this.rt.get(id) !== r) throw new Error('大脑已关掉')
-        if (keepSession) r.sessionId = keepSession
         r.launchStamp = stamp
         r.launchVersion = this.refresh?.opened(kind, stamp, r.info.版本)
       } catch (err) {
@@ -783,7 +767,7 @@ export class Relay {
         this.assertUpgradeTurn(id, r)
         if (r.stopping) throw new Error('你停下了（还没发给大脑）')
       }
-      const stalePreflight = (kind === 'claude' || kind === 'zcode') && this.refresh && !r.brain?.pid && r.launchStamp !== this.refresh.stamp(kind)
+      const stalePreflight = kind === 'claude' && this.refresh && !r.brain?.pid && r.launchStamp !== this.refresh.stamp(kind)
       if (r.brain && (stalePreflight || r.configKey !== this.configKey(rec))) {
         const old = r.brain
         r.brain = undefined
@@ -793,7 +777,7 @@ export class Relay {
       if (r.upgrade) this.assertUpgradeTurn(id, r)
       if (r.info?.登录 === '没登录' || !r.brain) throw new Error(`${r.info?.程序 ?? '大脑'} 没登录：在终端里跑一次它的登录命令，登录好了再发`)
       if (!r.turnOpen || r.身份 !== employeeIdentity(r.dir)) throw new Error('这一轮已经停下')
-      r.beforeTurn = r.sessionId && kind !== 'zcode' ? undefined : readLog(rec.dir).entries.length
+      r.beforeTurn = r.sessionId ? undefined : readLog(rec.dir).entries.length
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
       stored = storeAttachments(rec.dir, checkAttachments(files, keep))
@@ -819,7 +803,7 @@ export class Relay {
       if (!queued && !internal) start()
       const dispatch = async (fresh = false) => {
         const brain = r.brain!
-        if (!r.sessionId || brain.id === 'zcode') await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh)
+        if (!r.sessionId) await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh)
         if (mark?.要求会话 && r.sessionId !== mark.要求会话) throw new Error('原来的会话接不上了，这句话没发出去')
         if (!r.stopping && brain.setTurnSettings) await brain.setTurnSettings(pick, () => r.stopping)
         if (r.upgrade) this.assertUpgradeTurn(id, r, brain)
@@ -994,11 +978,11 @@ export class Relay {
     const instructions = renderInstructions(sections)
     const 指纹 = fingerprintsOfSections(sections)
     const last = loadSession(this.place.state, rec.dir)
+    // 旧会话是已经下线的 ZCode：loadSession 会过滤成空，这里直接读旧文件认出来，交接要点写「从 ZCode 来」。
+    const zcodeBefore = sessionWasZCode(this.place.state, rec.dir)
     const 身份 = employeeIdentity(rec.dir)
     const sameSession = last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) && (!last.身份 ? !sessionOlderThanFolder(this.place.state, rec.dir) : last.身份 === 身份)
-    // ZCode 换模型：旧会话会沿用它当初存的模型，必须新开一段。设置没变就照旧接。
-    const modelChanged = eff.脑 === 'zcode' && (pick.模型 ?? '') !== (last?.设置 ?? '')
-    const canResume = !fresh && sameSession && !modelChanged
+    const canResume = !fresh && sameSession
     // 点选项答回原会话：只许接上原来那一段；接不上就报错，不新开、不覆盖存着的会话号
     if (requireSession && (!canResume || last?.会话 !== requireSession)) throw new Error('原来的会话接不上了，这句话没发出去')
     // 新开会话而对话里已经有过往来（换大脑、接不上旧会话、搬家）：带上交接要点
@@ -1006,15 +990,14 @@ export class Relay {
     const upTo = r.beforeTurn
     const before = readLog(rec.dir).entries.slice(0, upTo)
     const history = before.some((e) => e.类 === '你' || e.类 === '员工')
-    // 换大脑时写好的那份（记在状态里，重启后也在）优先；换模型要按新原因重写，不用旧的那份
-    const pendingSession = sameSession && !modelChanged ? last?.待交接 : undefined
+    // 换大脑时写好的那份（记在状态里，重启后也在）优先
+    const pendingSession = sameSession ? last?.待交接 : undefined
     const pendingFile = pendingSession ?? pendingHandoff(this.place.state, rec.dir, eff.脑)
     const readBack = pendingFile ? readInside(rec.dir, path.join('交接', pendingFile)) : undefined
     // 文件之后可能被改过：发之前再打一次码，你答过的保密值也去掉
     const switched = readBack === undefined ? undefined : redact(r.secrets.size ? scrubText(readBack, r.secrets) : readBack)
-    const handoffReason = eff.搬来的 ? '搬家' : modelChanged ? '换模型' : '新开会话'
-    const handoffModel = modelChanged && pick.模型 ? zcodeModelName(pick.模型) : undefined
-    const handoffOptions = { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason as '搬家' | '换模型' | '新开会话', ...(handoffModel ? { 模型: handoffModel } : {}), ...(upTo !== undefined ? { upTo } : {}) }
+    const handoffReason = (eff.搬来的 ? '搬家' : zcodeBefore ? '换大脑' : '新开会话') as '搬家' | '换大脑' | '新开会话'
+    const handoffOptions = { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), ...(upTo !== undefined ? { upTo } : {}) }
     const handoff = switched ?? (history ? buildHandoff(handoffOptions) : undefined)
     const brain = r.brain!
     const opening = brain.start({
@@ -1042,7 +1025,7 @@ export class Relay {
     const pending = (r.upgrade ? handoffFile : undefined) ?? pendingSession
     const remember = (sessionId: string) => {
       r.sessionId = sessionId
-      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(eff.脑 === 'zcode' ? { 设置: pick.模型 ?? '' } : {}), ...(pending ? { 待交接: pending } : {}) })
+      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}) })
       const fallback = canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
       const link = handoffFile ? ` · 交接要点：交接/${handoffFile}` : ''
       if (r.upgrade && r.info) {
@@ -1050,14 +1033,6 @@ export class Relay {
         const outcome = s.resumed ? '接着原来的对话' : fallback
         if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${link}`
       } else if (!s.resumed && (canResume || handoffFile)) this.turnMark(id, r, fallback + link)
-      // 换模型成功后记一行，让时间线上看得出这一段换了模型；清空回默认也记
-      if (!s.resumed && eff.脑 === 'zcode' && modelChanged) {
-        try {
-          this.log(id, '标记', pick.模型 ? `换成了 ZCode · ${zcodeModelName(pick.模型)}` : '换回了 ZCode 自己的设置')
-        } catch (err) {
-          console.error(`[crewdeck] ${id} 换模型后记一笔没写进去：${(err as Error).message}`)
-        }
-      }
     }
     r.handoffSent = switched !== undefined || !!pending
     if (s.sessionId) remember(s.sessionId)
@@ -1925,8 +1900,21 @@ export class Relay {
     for (const rec of listEmployees(this.place)) {
       if (rec.problems.length) continue // 链接员工、格式错的不碰
       try {
+        // 老员工的当前大脑记着 ZCode（或员工.json 的旧主脑是 ZCode）：换成还能用的大脑，在主对话里说明一次。
+        const rt0 = this.runtime(rec.id, rec.dir)
+        const info = this.effective(rec)
+        if (info.说明ZCode) {
+          try {
+            const said = readLog(rec.dir).entries.some((e) => e.类 === '标记' && typeof e.内容 === 'string' && e.内容.startsWith('ZCode 不再支持'))
+            if (!said) this.log(rec.id, '标记', `ZCode 不再支持，换成了 ${BRAIN_NAMES[info.脑]}，接着原来的对话`)
+            clearZCodeNotice(this.place.state, rec.dir)
+          } catch (err) {
+            // 小字没写成只影响提示，不挡启动和发话；记号留着，下次再试
+            console.error(`[crewdeck] ${rec.id} 的 ZCode 下线说明没写进去：${(err as Error).message}`)
+          }
+        }
         try {
-          this.recoverPartial(this.runtime(rec.id, rec.dir))
+          this.recoverPartial(rt0)
         } catch {
           // 还写不进去：留着下次补
         }
@@ -2059,7 +2047,6 @@ export class Relay {
       rm(this.unloggedFile(real))
       each(() => forgetLook(this.place, id))
       each(() => forgetRoutines(this.place, id))
-      each(() => forgetProviderCopy(path.join(this.place.state, 'zcode'), id))
       const t = this.partialTimers.get(r)
       if (t) clearTimeout(t)
       this.partialTimers.delete(r)
@@ -2172,6 +2159,40 @@ function startTime(pid: number): string {
     return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim()
   } catch {
     return ''
+  }
+}
+
+/** 旧 ZCode 进程按进程组 SIGKILL：Bash 可能在自己建的进程组里，只杀 -pid 会漏掉。 */
+function signalZCode(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
+  const groups = new Set([pid])
+  if (signal === 'SIGKILL') {
+    try {
+      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
+      const children = new Map<number, Array<{ child: number; group: number }>>()
+      for (const row of rows) {
+        const [child, parent, group] = row.trim().split(/\s+/).map(Number)
+        if (!child || !parent || !group) continue
+        const list = children.get(parent) ?? []
+        list.push({ child, group })
+        children.set(parent, list)
+      }
+      const pending = [pid]
+      for (const parent of pending) {
+        for (const { child, group } of children.get(parent) ?? []) {
+          pending.push(child)
+          groups.add(group)
+        }
+      }
+    } catch {
+      // 主进程组仍可清掉。
+    }
+  }
+  for (const group of groups) {
+    try {
+      process.kill(-group, signal)
+    } catch {
+      // 这一组已经退出。
+    }
   }
 }
 

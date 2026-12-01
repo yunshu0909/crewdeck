@@ -27,7 +27,7 @@ export const DSH_MODELS = [
 ]
 export const DSH_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
-export const PICKABLE: BrainId[] = ['codex', 'claude', 'dsh', 'zcode']
+export const PICKABLE: BrainId[] = ['claude', 'codex', 'dsh']
 
 // Codex 的模型、思考等级名字：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -54,7 +54,6 @@ function ok(brain: BrainId, key: '模型' | '思考', v: string): boolean {
   if (brain === 'claude') return FIXED_CHOICES.claude[key].includes(v)
   if (brain === 'codex') return SAFE.test(v)
   if (brain === 'dsh') return key === '模型' ? dshModel(v) : DSH_EFFORTS.includes(v)
-  if (brain === 'zcode') return key === '模型' ? dshModel(v) : false
   return false
 }
 

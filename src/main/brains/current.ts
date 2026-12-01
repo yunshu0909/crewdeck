@@ -7,7 +7,7 @@ import { clearSession } from './sessions'
 // 现在用哪个大脑：你在窗口上换的，记在 Crewdeck 本机状态里（不改员工.json：主脑是你定的默认）。
 // 所有大脑对所有员工都开放；用哪一家由用户点选，默认还是员工的主脑。
 
-type SavedBrain = { 脑?: unknown; 待交接?: unknown; 默认入口员工?: unknown }
+type SavedBrain = { 脑?: unknown; 待交接?: unknown; 默认入口员工?: unknown; 待说明ZCode?: unknown; 自动回落?: unknown }
 
 const fileOf = (state: string, dir: string) => {
   let real = dir
@@ -52,55 +52,87 @@ export function defaultDeepSeekIdentity(dir: string, _cfg: EmployeeConfig): stri
   return employeeIdentityOf(dir)
 }
 
-export function currentBrain(state: string, dir: string, cfg: EmployeeConfig): BrainId {
+/** 现在用的大脑，以及「ZCode 下线」要不要在对话里说明一次（记号跟着状态落盘，说完才清）。 */
+export function currentBrainInfo(state: string, dir: string, cfg: EmployeeConfig): { 脑: BrainId; 说明ZCode: boolean } {
   const file = fileOf(state, dir)
-  try {
-    const o = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedBrain
-    const saved = BRAIN_IDS.find((b) => b === o.脑)
-    if (!saved) {
-      fs.rmSync(file, { force: true })
-      return cfg.主脑
-    }
-    // 新记录都带员工文件夹身份：同一个文件夹才认，同名换人不继承。
-    if (typeof o.默认入口员工 === 'string') {
-      if (o.默认入口员工 === employeeIdentityOf(dir)) return saved
-      clearSession(state, dir)
-      fs.rmSync(file, { force: true })
-      return cfg.主脑
-    }
-    // 旧记录没有身份：文件比现在这个文件夹还早，就是前任留下的，不能认。
-    if (olderThanFolder(file, dir)) {
-      clearSession(state, dir)
-      fs.rmSync(file, { force: true })
-      return cfg.主脑
-    }
-    // 同一个文件夹留下的旧记录：照旧认；补记身份，之后改名单、重开都不丢。
-    // 补记失败（状态目录写不进去）也先用读到的这个，不把员工正在用的大脑弄丢。
-    const 待交接 = typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? o.待交接 : undefined
+  const identity = employeeIdentityOf(dir)
+  const legacyMain = (cfg.旧ZCode ?? []).includes('主脑')
+  // 自动回落写的状态：换成员工.json 现在的主脑，并留「待说明」记号。
+  const fallback = (说明: boolean) => {
     try {
-      setCurrentBrain(state, dir, saved, 待交接, employeeIdentityOf(dir))
+      setCurrentBrain(state, dir, cfg.主脑, undefined, identity, 说明, true)
     } catch {
-      // 读到了就先用
+      // 记不下也先用回落后的大脑
     }
-    return saved
+    return { 脑: cfg.主脑, 说明ZCode: 说明 }
+  }
+  let o: SavedBrain | undefined
+  try {
+    o = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedBrain
   } catch {
     // 没换过，或者读不出来
   }
-  return cfg.主脑
+  if (!o || typeof o !== 'object') return legacyMain ? fallback(true) : { 脑: cfg.主脑, 说明ZCode: false }
+  // 记的是别的不在名单里的旧值：照旧删状态，回落到员工.json 的主脑。
+  if (o.脑 !== 'zcode' && !BRAIN_IDS.some((b) => b === o.脑)) {
+    fs.rmSync(file, { force: true })
+    return legacyMain ? fallback(true) : { 脑: cfg.主脑, 说明ZCode: false }
+  }
+  // 新记录都带员工文件夹身份：同一个文件夹才认，同名换人不继承；旧记录比文件夹还早就是前任的。
+  const hasIdentity = typeof o.默认入口员工 === 'string'
+  if (hasIdentity ? o.默认入口员工 !== identity : olderThanFolder(file, dir)) {
+    clearSession(state, dir)
+    fs.rmSync(file, { force: true })
+    return legacyMain ? fallback(true) : { 脑: cfg.主脑, 说明ZCode: false }
+  }
+  if (o.脑 === 'zcode') return fallback(true)
+  const saved = o.脑 as BrainId
+  const 说明 = o.待说明ZCode === true
+  const 自动 = o.自动回落 === true
+  // 自动回落写的状态不是老板点的：老板之后改员工.json 的「主脑」，就跟着改，别把默认钉死。
+  if (自动 && cfg.主脑 !== saved) return fallback(说明)
+  // 旧记录照旧认，补记身份；新记录不动，免得每次读都写盘。
+  if (!hasIdentity) {
+    const 待交接 = typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? o.待交接 : undefined
+    try {
+      setCurrentBrain(state, dir, saved, 待交接, identity, 说明, 自动)
+    } catch {
+      // 读到了就先用
+    }
+  }
+  return { 脑: saved, 说明ZCode: 说明 }
+}
+
+export function currentBrain(state: string, dir: string, cfg: EmployeeConfig): BrainId {
+  return currentBrainInfo(state, dir, cfg).脑
 }
 
 /** 记下现在用的大脑；换大脑时连同「还没交给新大脑的交接要点」文件名一起记（重启后照样交）。 */
-export function setCurrentBrain(state: string, dir: string, b: BrainId, 待交接?: string, 默认入口员工?: string): void {
+export function setCurrentBrain(state: string, dir: string, b: BrainId, 待交接?: string, 默认入口员工?: string, 待说明ZCode?: boolean, 自动回落?: boolean): void {
   const f = fileOf(state, dir)
   fs.mkdirSync(path.dirname(f), { recursive: true })
   // 先写临时文件再换名：写到一半失败也不会把原来的选择弄坏
   const tmp = `${f}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ 脑: b, 待交接, 默认入口员工 }))
+    fs.writeFileSync(tmp, JSON.stringify({ 脑: b, 待交接, 默认入口员工, ...(待说明ZCode ? { 待说明ZCode: true } : {}), ...(自动回落 ? { 自动回落: true } : {}) }))
     fs.renameSync(tmp, f)
   } catch (err) {
     fs.rmSync(tmp, { force: true })
     throw err
+  }
+}
+
+/** 「ZCode 下线」这句已经写进对话：清掉记号，下次启动不再说明。 */
+export function clearZCodeNotice(state: string, dir: string): void {
+  const f = fileOf(state, dir)
+  try {
+    const o = JSON.parse(fs.readFileSync(f, 'utf8')) as SavedBrain
+    if (o.待说明ZCode !== true) return
+    const tmp = `${f}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify({ 脑: o.脑, 待交接: o.待交接, 默认入口员工: o.默认入口员工, ...(o.自动回落 === true ? { 自动回落: true } : {}) }))
+    fs.renameSync(tmp, f)
+  } catch {
+    // 没记过
   }
 }
 
@@ -122,7 +154,7 @@ export function clearPendingHandoff(state: string, dir: string): void {
     const o = JSON.parse(fs.readFileSync(f, 'utf8')) as SavedBrain
     if (o.待交接 === undefined) return
     const tmp = `${f}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ 脑: o.脑, 默认入口员工: o.默认入口员工 }))
+    fs.writeFileSync(tmp, JSON.stringify({ 脑: o.脑, 默认入口员工: o.默认入口员工, ...(o.待说明ZCode === true ? { 待说明ZCode: true } : {}), ...(o.自动回落 === true ? { 自动回落: true } : {}) }))
     fs.renameSync(tmp, f)
   } catch {
     // 没记过

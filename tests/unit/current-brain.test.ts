@@ -19,10 +19,10 @@ function setup(cfg: EmployeeConfig) {
   return { root, state, employee, cfg, brainFile }
 }
 
-it('四家大脑对所有员工都开放，顺序固定', () => {
+it('三家大脑对所有员工都开放，顺序固定', () => {
   const base: EmployeeConfig = { 格式: 1, 名字: '甲', 头衔: '测试', 主脑: 'codex', 能换成: [], 工作目录: '/' }
   for (const cfg of [base, { ...base, 主脑: 'claude' as const, 能换成: ['codex' as const] }, { ...base, 主脑: 'dsh' as const, 能换成: ['claude' as const, 'codex' as const] }]) {
-    expect(allowedBrains(cfg)).toEqual(['codex', 'claude', 'dsh', 'zcode'])
+    expect(allowedBrains(cfg)).toEqual(['claude', 'codex', 'dsh'])
   }
 })
 

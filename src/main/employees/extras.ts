@@ -20,6 +20,7 @@ export function parseBrainEnv(raw: unknown): { 值?: BrainEnv; 问题: string[] 
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return bad('要写成按大脑分的对象，比如 {"codex": {"SHIPWRIGHT_HOME": "~/.shipwright-codex"}}')
   const out: BrainEnv = {}
   for (const [brain, vars] of Object.entries(raw as Record<string, unknown>)) {
+    if (brain === 'zcode') continue // 下线了：旧员工.json 里那一项当没写，不报错
     if (!BRAIN_IDS.some((id) => id === brain)) return bad(`里的「${brain}」不是认得的大脑（${BRAIN_IDS.join('、')}）`)
     if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return bad(`里「${brain}」要写成 {"名字": "路径"}`)
     const one: Record<string, string> = {}

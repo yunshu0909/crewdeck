@@ -41,10 +41,11 @@ function submit(scheduler: Awaited<ReturnType<typeof setup>>['scheduler'], targe
 
 const book = (target: TaskTarget) => JSON.parse(fs.readFileSync(path.join(target.dir, '活', '台账.json'), 'utf8')).活
 
-it('beta 默认打开，四家大脑都支持；CREWDECK_TASKS=0 才关', async () => {
+it('beta 默认打开，三家大脑都支持；CREWDECK_TASKS=0 才关', async () => {
   const { tasksEnabled } = await enabledMods['../../src/main/tasks/enabled.ts']!()
   vi.stubEnv('CREWDECK_TASKS', undefined)
-  for (const brain of ['claude', 'codex', 'dsh', 'zcode'] as const) expect(tasksEnabled(brain)).toBe(true)
+  for (const brain of ['claude', 'codex', 'dsh'] as const) expect(tasksEnabled(brain)).toBe(true)
+  expect(tasksEnabled('zcode' as never)).toBe(false)
   vi.stubEnv('CREWDECK_TASKS', '0')
   expect(tasksEnabled('claude')).toBe(false)
 })

@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
-// 大脑面板里「用哪个大脑」的按钮（现在四家）都在框里，不露到外面
+// 大脑面板里「用哪个大脑」的按钮（现在三家）都在框里，不露到外面
 
 let L: Launched | undefined
 test.afterEach(async () => {
@@ -12,7 +12,7 @@ test.afterEach(async () => {
   L = undefined
 })
 
-test('G1 四家大脑的按钮都在面板里，不超出框', async () => {
+test('G1 三家大脑的按钮都在面板里，不超出框', async () => {
   const root = tmp('root')
   const state = tmp('state')
   fs.mkdirSync(path.join(root, '项目'), { recursive: true })
@@ -32,7 +32,7 @@ test('G1 四家大脑的按钮都在面板里，不超出框', async () => {
   const box = (await group.boundingBox())!
   const popBox = (await pop.boundingBox())!
   const buttons = group.getByRole('button')
-  expect(await buttons.count()).toBeGreaterThanOrEqual(4)
+  expect(await buttons.count()).toBe(3)
   for (let i = 0; i < (await buttons.count()); i++) {
     const b = (await buttons.nth(i).boundingBox())!
     expect(b.x).toBeGreaterThanOrEqual(box.x - 1)

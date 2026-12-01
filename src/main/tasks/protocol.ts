@@ -4,7 +4,7 @@ import { redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { BrainId } from '../../shared/types'
 
-const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh', 'zcode']
+const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh']
 
 export const POSTS = '活/投稿'
 export const LEDGER = '活/台账.json'
@@ -64,7 +64,7 @@ function draftOf(x: Record<string, unknown>): Draft {
       draft.目录 = path.normalize(dir)
     }
     if (x.大脑 !== undefined) {
-      if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh、zcode')
+      if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh')
       draft.大脑 = x.大脑 as BrainId
     }
     return draft

@@ -20,8 +20,6 @@ const EXIT_GRACE_MS = 2000
 export interface TaskSession {
   brain: BrainId
   id: string
-  /** ZCode 的会话绑着开会话时的模型：记下当时面板选的，改选后不能接着用 */
-  设置?: string
 }
 
 export interface TaskRequest {
@@ -135,15 +133,13 @@ export class TaskRunner {
     if (this.lanes.has(input.uuid)) throw new Error('这件活的接头还没退出')
     const employee = assertUsable(this.place, input.employee)
     const primary = currentBrain(this.place.state, employee.dir, employee.config!)
-    // 这件活指定了大脑就用它，没写用员工现在的大脑；旧会话是别的大脑、或 ZCode 改选过模型，就不能接着用了
+    // 这件活指定了大脑就用它，没写用员工现在的大脑；旧会话是别的大脑就不能接着用了
     const kind = input.brain ?? primary
     if (!this.enabled(kind)) return
     const pick = readBrainSettings(employee.dir)[kind] ?? {}
     // 交给别的大脑的活：每次开工前都核一遍面板选了模型，没选就停下说清，不悄悄用它的默认模型
     const unpicked = kind !== primary && !pick.模型
-    const stale = !!input.resume && (input.resume.brain !== kind ||
-      // ZCode 旧记录没记模型的：认不准，也新开
-      (kind === 'zcode' && (input.resume.设置 === undefined || input.resume.设置 !== (pick.模型 ?? ''))))
+    const stale = !!input.resume && input.resume.brain !== kind
 
     const work = input.cwd ?? resolveWorkDir(employee.config!.工作目录, this.place.root)
     if (!work || !fs.existsSync(work) || !fs.statSync(work).isDirectory()) throw new Error(input.cwd ? `这件活的目录不存在：${input.cwd}` : '工作目录不存在')
@@ -221,10 +217,10 @@ export class TaskRunner {
             break
           case 'turn-start':
             turn = event.turnId
-            // 逐句接头（ZCode）到这里才报会话号：续话时对不上就是原会话丢了
+            // 逐句接头到这里才报会话号：续话时对不上就是原会话丢了
             if (event.sessionId) {
               if (input.resume && event.sessionId !== input.resume.id) return end({ 状态: '失败', 错误: '原来的会话接不上了' })
-              session = { brain: kind, id: event.sessionId, ...(kind === 'zcode' ? { 设置: pick.模型 ?? '' } : {}) }
+              session = { brain: kind, id: event.sessionId }
             }
             break
           case 'turn-end':
@@ -261,7 +257,7 @@ export class TaskRunner {
       })
       if (result) return
       if (resume && (!attach.resumed || (attach.sessionId !== undefined && attach.sessionId !== resume))) throw new Error('原来的会话接不上了')
-      if (attach.sessionId) session = { brain: kind, id: attach.sessionId, ...(kind === 'zcode' ? { 设置: pick.模型 ?? '' } : {}) }
+      if (attach.sessionId) session = { brain: kind, id: attach.sessionId }
       if (!sameEmployee()) throw new Error('员工文件夹已经换了')
       // 帮手用什么模型、思考等级由 Crewdeck 定死：和这位员工本人在大脑面板选的一样（主对话每轮也这样设）。
       // 设不上就不发话，不悄悄落回各家默认模型（曾因此走了别的计费账户）。

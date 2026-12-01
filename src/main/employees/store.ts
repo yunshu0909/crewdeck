@@ -9,6 +9,8 @@ export interface EmployeeRecord {
   id: string
   dir: string
   config?: EmployeeConfig
+  /** 员工.json 里写着已下线的 ZCode 的地方（只在内存里，不写回文件）。 */
+  旧ZCode?: Array<'主脑' | '能换成'>
   problems: string[]
   whoami: string
 }
@@ -40,6 +42,7 @@ export function listEmployees(place: Place | string): EmployeeRecord[] {
 export function readEmployee(id: string, dir: string): EmployeeRecord {
   const problems: string[] = []
   let config: EmployeeConfig | undefined
+  let 旧ZCode: EmployeeRecord['旧ZCode']
   let whoami = ''
   try {
     const text = readInside(dir, '员工.json')
@@ -48,6 +51,7 @@ export function readEmployee(id: string, dir: string): EmployeeRecord {
       const r = parseConfig(text)
       problems.push(...r.problems)
       config = r.config
+      旧ZCode = r.config?.旧ZCode
     }
   } catch (err) {
     problems.push((err as Error).message)
@@ -78,5 +82,5 @@ export function readEmployee(id: string, dir: string): EmployeeRecord {
   } catch (err) {
     problems.push((err as Error).message)
   }
-  return { id, dir, ...(problems.length ? {} : { config }), problems, whoami }
+  return { id, dir, ...(problems.length ? {} : { config }), ...(旧ZCode?.length ? { 旧ZCode } : {}), problems, whoami }
 }

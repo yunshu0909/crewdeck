@@ -3,16 +3,18 @@
 import type { TurnOutcome } from './outcome'
 export type { TurnOutcome } from './outcome'
 
-export const BRAIN_IDS = ['codex', 'claude', 'dsh', 'zcode'] as const
+export const BRAIN_IDS = ['claude', 'codex', 'dsh'] as const
 
 export type BrainId = (typeof BRAIN_IDS)[number]
 
 export const BRAIN_NAMES: Record<BrainId, string> = {
   codex: 'Codex',
   dsh: 'DeepSeek Harness',
-  claude: 'Claude Code',
-  zcode: 'ZCode'
+  claude: 'Claude Code'
 }
+
+/** 已经下线的大脑：只在读旧记录、旧台账时用来显示名字，不参与选择和校验。 */
+export const LEGACY_BRAIN_NAMES: Record<string, string> = { zcode: 'ZCode' }
 
 /** 员工.json 的第一版格式。 */
 export interface EmployeeConfig {
@@ -26,6 +28,8 @@ export interface EmployeeConfig {
   要装的软件?: Array<{ 名字: string; 在哪: string }>
   主脑: BrainId
   能换成: BrainId[]
+  /** 只在本机解析时用：员工.json 里写着已下线的 ZCode 的地方；不会写回文件。 */
+  旧ZCode?: Array<'主脑' | '能换成'>
   /** 在哪个目录干活：绝对路径、`~/…`、`{根}/…`（Crewdeck 数据根），或相对员工文件夹。 */
   工作目录: string
 }

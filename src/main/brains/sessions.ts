@@ -22,8 +22,6 @@ export interface SavedSession {
   会话: string
   /** 开会话时的工作目录：改了就不接旧会话。 */
   工作目录?: string
-  /** 开会话时选的模型、思考等级（大脑面板里选的）：改了就不接旧会话（旧会话会沿用它当时的模型），新开一段带交接要点。 */
-  设置?: string
   /** 开会话时那个员工文件夹的身份：同名换人后不接前任的会话。旧记录没有这一项时按旧版兼容。 */
   身份?: string
   /** 这个会话上次拿到的说明指纹（按节）。旧记录没有这一项时，下次接会话把当前由 Crewdeck/老板定的节完整点名一次。 */
@@ -43,9 +41,9 @@ export function sessionOlderThanFolder(state: string, dir: string): boolean {
 
 export function loadSession(state: string, dir: string): SavedSession | undefined {
   try {
-    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 设置?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown }
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown }
     if (isBrain(o.脑) && typeof o.会话 === 'string' && o.会话)
-      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.设置 === 'string' ? { 设置: o.设置 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
+      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
   } catch {
     // 没有或坏了
   }
@@ -65,6 +63,16 @@ export function saveSession(state: string, dir: string, s: SavedSession): void {
   const tmp = `${f}.${process.pid}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(s))
   fs.renameSync(tmp, f)
+}
+
+/** 旧会话记录里是已下线的 ZCode：loadSession 会把它过滤成空，这里直接读原文认出来。 */
+export function sessionWasZCode(state: string, dir: string): boolean {
+  try {
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown }
+    return o.脑 === 'zcode'
+  } catch {
+    return false
+  }
 }
 
 /** 同名员工删了重建时清掉，免得新员工接上旧员工的会话。 */

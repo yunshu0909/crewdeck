@@ -56,13 +56,3 @@ it('认不得的大脑名不接', async () => {
   const s = await setup()
   expect(submit(s, [draft('乱写', 'gpt')])).toEqual([])
 })
-
-it('说明书写清能派给哪些大脑', async () => {
-  const s = await setup()
-  writeBrainSetting(s.target.dir, 'zcode', { 模型: 'baiduqianfan/glm-5.3' })
-  const { dispatchInstructions } = await import('../../src/main/tasks/instructions')
-  const text = (dispatchInstructions as (dir: string, own?: string) => string)(s.target.dir, 'claude')
-  expect(text).toMatch(/「大脑」/)
-  expect(text).toContain('zcode')
-  expect(text).not.toMatch(/可派[^\n]*dsh/)
-})

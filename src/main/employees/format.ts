@@ -25,18 +25,28 @@ export function parseConfig(text: string): { config?: EmployeeConfig; problems: 
 
   if (o.头衔 !== undefined && typeof o.头衔 !== 'string') problems.push('「头衔」应当是一段文字')
 
+  // ZCode 已下线：写了就当没写，回落到「能换成」过滤后第一个，没有就用 Claude Code；只在内存里记「旧ZCode」，不写回文件。
+  const 旧ZCode: Array<'主脑' | '能换成'> = []
+  let main: BrainId | undefined
   if (o.主脑 === undefined) problems.push(`缺「主脑」，写 ${BRAIN_IDS.join('、')}`)
+  else if (o.主脑 === 'zcode') 旧ZCode.push('主脑')
   else if (!isBrain(o.主脑)) problems.push(`「主脑」写的是 ${show(o.主脑)}，只认 ${BRAIN_IDS.join('、')}`)
+  else main = o.主脑
 
   let canSwitch: BrainId[] = []
   if (o.能换成 !== undefined) {
     if (!Array.isArray(o.能换成)) problems.push('「能换成」应当是一个列表，比如 ["dsh"]')
     else {
-      const bad = o.能换成.filter((b) => !isBrain(b))
+      const bad = o.能换成.filter((b) => !isBrain(b) && b !== 'zcode')
       if (bad.length) problems.push(`「能换成」里有不认识的：${bad.map(show).join('、')}`)
-      else canSwitch = o.能换成 as BrainId[]
+      else {
+        const rawCan = o.能换成 as unknown[]
+        canSwitch = rawCan.filter(isBrain)
+        if (rawCan.length !== canSwitch.length) 旧ZCode.push('能换成')
+      }
     }
   }
+  if (o.主脑 === 'zcode') main = canSwitch[0] ?? 'claude'
 
   // 「权限档」（0.5 以前的字段）：0.6 起权限一律全开，写了也不再起作用，不报错
 
@@ -60,8 +70,9 @@ export function parseConfig(text: string): { config?: EmployeeConfig; problems: 
       名字: (o.名字 as string).trim(),
       头衔: typeof o.头衔 === 'string' ? o.头衔 : '',
       ...(color ? { 颜色: color } : {}),
-      主脑: o.主脑 as BrainId,
+      主脑: main!,
       能换成: canSwitch,
+      ...(旧ZCode.length ? { 旧ZCode } : {}),
       工作目录: o.工作目录 as string,
       ...(env.值 ? { 环境变量: env.值 } : {}),
       ...(sw.值 ? { 要装的软件: sw.值 } : {})
