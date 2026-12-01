@@ -380,14 +380,17 @@ export class ZCodeBrain implements Brain {
     this.info = { 脑: this.id, 程序: program, 版本: '', 登录: '不知道', 计费: '不知道' }
   }
 
-  /** 沙盒参数按这一句实际用的 provider 生成：用户配置和员工副本都不许 ZCode 写。 */
-  private sandbox(provider: string): string[] {
+  /**
+   * 沙盒只挡用户自己的 ZCode 配置、凭据和两个家目录。员工的配置副本是 Crewdeck 每句前重写的，
+   * ZCode 读它时会整理并改名写回；挡了改名它会把读配置当失败、退成空配置，报「请先选模型」。
+   */
+  private sandbox(_provider: string): string[] {
     return ['-p', SANDBOX,
       '-D', `ZCODE_HOME=${path.join(this.home, '.zcode')}`,
       '-D', `DSH_HOME=${path.join(this.home, '.dsh')}`,
       '-D', `REAL_ZCODE_HOME=${path.join(this.actualHome, '.zcode')}`,
       '-D', `REAL_DSH_HOME=${path.join(this.actualHome, '.dsh')}`,
-      '-D', `PROVIDER=${provider}`, '-D', `REAL_PROVIDER=${this.realProvider}`, '-D', `CREDENTIALS=${this.credentials}`, this.program]
+      '-D', `PROVIDER=${this.realProvider}`, '-D', `REAL_PROVIDER=${this.realProvider}`, '-D', `CREDENTIALS=${this.credentials}`, this.program]
   }
 
   get pid(): number | undefined { return this.turn?.child.pid }

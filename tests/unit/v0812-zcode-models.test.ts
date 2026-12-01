@@ -161,7 +161,7 @@ describe('0.8.12 ZCode 选模型（#30）', () => {
     expect(qianfan.config.modelOrder.indexOf('builtin-new')).toBeLessThan(qianfan.config.modelOrder.indexOf('deepseek-v4.1-flash-1017'))
   })
 
-  it('U5 选了模型后沙盒同时挡住写用户原配置和副本', async () => {
+  it('U5 选了模型后沙盒挡住写用户原配置，不挡 ZCode 整理 Crewdeck 自己的副本（挡了它读配置会失败、报请先选模型）', async () => {
     const s = setup()
     const events = await boot(s)
     const copy = path.join(s.state, 'zcode', '配置', `${crypto.createHash('sha256').update('员工甲').digest('hex').slice(0, 32)}.json`)
@@ -169,10 +169,10 @@ describe('0.8.12 ZCode 选模型（#30）', () => {
     await brain!.send('试写配置')
     await until(() => events.some((e) => e.t === 'turn-end'))
     const turn = s.f.read().find((l) => l.text === '试写配置')!
-    expect(turn.wroteProvider).toBe(false)
+    expect(turn.wroteProvider).toBe(true)
     expect(turn.wroteOriginal).toBe(false)
     expect(fs.readFileSync(s.providerFile).equals(s.before)).toBe(true)
-    expect(fs.readFileSync(copy).equals(copyBefore)).toBe(true)
+    expect(fs.readFileSync(copy).equals(copyBefore)).toBe(false)
   })
 
   it('U6 模型 ID 里带 / 时交接文件名不把它变成子目录', () => {
