@@ -49,7 +49,7 @@ afterEach(() => {
 
 function setup(on = true, kind: BrainId = 'claude') {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  vi.stubEnv('CREWDECK_TASKS', on ? '1' : undefined)
+  vi.stubEnv('CREWDECK_TASKS', on ? '1' : '0')
   const place = tempPlace()
   const dir = writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目', 主脑: kind }))
   acceptGuard(place, '甲')
@@ -192,7 +192,7 @@ it('停下只留内部半截，失败的通知等用户发话时重带，期间�
   expect(log().slice(-2).map((e) => e.内容)).toEqual(['查一下', '开始'])
 })
 
-it.each([[false, 'claude'], [true, 'codex'], [true, 'dsh']] as const)('关态或未开放脑种 %s/%s 沿用主聊天', async (on, kind) => {
+it.each([[false, 'claude'], [false, 'codex'], [false, 'dsh']] as const)('关掉开关 %s/%s 沿用主聊天', async (on, kind) => {
   const { r, brain, log, notify, tick, inbox, events } = setup(on, kind)
   notify('这里的通知不应送出')
   await tick()
@@ -247,4 +247,51 @@ it('静默轮保存员工自己的记忆与进度，公开轮的记事照常可�
   brain.finish()
   expect(log().map((entry) => entry.类)).toEqual(['标记', '员工', '记住', '标记'])
   expect(listMemory(dir).map((item) => item.一句话)).toEqual(['甲项目周五交付', '乙项目周六交付'])
+})
+
+it('内部轮公开时带标点的静默词和进度行不进主对话，员工分几条说就分几条', async () => {
+  const { r, brain, log, notify, tick } = setup()
+  const before = log().length
+  notify('导出那件交回来了')
+  await tick(3000)
+  expect(r.status('甲')).toBe('在看后台的活')
+  brain.say('导出修好了：101 笔对得上。')
+  brain.event({ t: 'step-start', itemId: 's1', 种类: '命令', 标题: '看一眼产物' })
+  brain.event({ t: 'step-end', itemId: 's1', 种类: '命令', 标题: '看一眼产物', 结果: '成功' })
+  brain.say('无需打扰。\n搜索也修好了：17 笔。\n进度：核对完')
+  brain.finish()
+  const added = log().slice(before).filter((e) => e.类 === '员工').map((e) => e.内容)
+  expect(added).toEqual(['导出修好了：101 笔对得上。', '搜索也修好了：17 笔。'])
+})
+
+it('内部轮先报一件、动手核验后再报一件，两件都给老板看；只写成「进度：」的汇报也放出来', async () => {
+  const { r, brain, log, notify, tick } = setup()
+  const before = log().length
+  notify('两件都交回来了')
+  await tick(3000)
+  brain.say('导出做完，101 笔对得上。')
+  brain.event({ t: 'step-start', itemId: 's1', 种类: '命令', 标题: '核验搜索' })
+  brain.event({ t: 'step-end', itemId: 's1', 种类: '命令', 标题: '核验搜索', 结果: '成功' })
+  brain.say('搜索做完，找到 17 笔。')
+  brain.finish()
+  const said = log().slice(before).filter((e) => e.类 === '员工').map((e) => String(e.内容)).join('\n')
+  expect(said).toContain('导出做完')
+  expect(said).toContain('搜索做完')
+  const mid = log().length
+  notify('颜色那件交回来了')
+  await tick(3000)
+  brain.say('进度：查颜色做完了，是海蓝')
+  brain.finish()
+  expect(log().slice(mid).filter((e) => e.类 === '员工').map((e) => e.内容)).toEqual(['查颜色做完了，是海蓝'])
+})
+
+it('内部轮有正式汇报时，顺手写的「进度：」不给老板看', async () => {
+  const { brain, log, notify, tick } = setup()
+  const before = log().length
+  notify('导出交回来了')
+  await tick(3000)
+  brain.say('进度：已对完文件，正在核对记录条数')
+  brain.say('导出做完了：101 笔，逐笔对过。')
+  brain.finish()
+  expect(log().slice(before).filter((e) => e.类 === '员工').map((e) => e.内容)).toEqual(['导出做完了：101 笔，逐笔对过。'])
 })

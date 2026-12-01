@@ -163,13 +163,13 @@ function pilot(text) {
         版本: 1, 操作: '派出', 标题: title, 交代: title, 方式: title.includes('写') ? '会改' : '只读'
       }))
     }
-    setTimeout(() => speak('已投稿，等台账接单', () => finish()), 400)
+    setTimeout(() => speak('开始做了', () => finish()), 400)
     return true
   }
   if (posts && user.startsWith('【Crewdeck 内部轮】')) {
     const question = text.split('\n').find((line) => line.includes('等员工回答') && line.includes('新通知'))
     if (question) {
-      const number = Number(question.match(/第 (\d+) 件/)?.[1])
+      const number = Number(question.match(/编号 (\d+)/)?.[1])
       fs.writeFileSync(path.join(posts, '回答.json'), JSON.stringify({ 版本: 1, 操作: '接着说', 编号: number, 内容: '我选甲' }))
       setTimeout(() => speak('无需打扰', () => finish()), 350)
     } else {

@@ -9,7 +9,7 @@ export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
 
 export type TaskMode = '只读' | '会改'
 export type Draft =
-  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode }
+  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string }
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '撤掉'; 编号: number }
 export type Verdict = { 结案: '做完' | '等员工回答' | '卡住'; 内容: string }
@@ -54,7 +54,13 @@ function text(x: unknown, name: string, max = 4000): string {
 function draftOf(x: Record<string, unknown>): Draft {
   if (x.操作 === '派出') {
     if (x.方式 !== '只读' && x.方式 !== '会改') throw new Error('方式须为「只读」或「会改」')
-    return { 操作: x.操作, 标题: text(x.标题, '标题', 80), 交代: text(x.交代, '交代'), 方式: x.方式 }
+    const draft: Draft = { 操作: x.操作, 标题: text(x.标题, '标题', 80), 交代: text(x.交代, '交代'), 方式: x.方式 }
+    if (x.目录 !== undefined) {
+      const dir = text(x.目录, '目录', 1000)
+      if (!path.isAbsolute(dir)) throw new Error('目录须为绝对路径')
+      draft.目录 = path.normalize(dir)
+    }
+    return draft
   }
   if (x.操作 !== '接着说' && x.操作 !== '撤掉') throw new Error('操作须为「派出」「接着说」或「撤掉」')
   const n = x.编号

@@ -7,7 +7,7 @@ describe('派活说明：对老板只说大白话', () => {
     expect(text).not.toContain('已投稿，等台账接单')
   })
   it('明令派完只用一句大白话交代，不提内部说法', () => {
-    expect(text).toContain('派出去了：')
+    expect(text).toMatch(/对老板只用一句大白话/)
     expect(text).toMatch(/不提.*稿.*台账.*字段/)
   })
 })

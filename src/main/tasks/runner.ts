@@ -28,6 +28,8 @@ export interface TaskRequest {
   prompt: string
   instructions: string
   resume?: TaskSession
+  /** 这件活在哪个项目文件夹做；没写用员工的工作目录。 */
+  cwd?: string
   remind?: () => void
 }
 
@@ -124,7 +126,7 @@ export class TaskRunner {
   }
 
   async run(input: TaskRequest): Promise<TaskRunResult | undefined> {
-    if (this.closing || process.env.CREWDECK_TASKS !== '1') return
+    if (this.closing) return
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.uuid)) throw new Error('子活编号不对')
     if (this.lanes.has(input.uuid)) throw new Error('这件活的接头还没退出')
     const employee = assertUsable(this.place, input.employee)
@@ -132,8 +134,8 @@ export class TaskRunner {
     const kind = input.resume?.brain ?? primary
     if (!this.enabled(primary) || !this.enabled(kind)) return
 
-    const work = resolveWorkDir(employee.config!.工作目录, this.place.root)
-    if (!work || !fs.statSync(work).isDirectory()) throw new Error('工作目录不存在')
+    const work = input.cwd ?? resolveWorkDir(employee.config!.工作目录, this.place.root)
+    if (!work || !fs.existsSync(work) || !fs.statSync(work).isDirectory()) throw new Error(input.cwd ? `这件活的目录不存在：${input.cwd}` : '工作目录不存在')
     const dir = path.dirname(safePath(employee.dir, `活/${input.uuid}/结案.json`, { makeParents: true }))
     const identity = employeeIdentity(employee.dir)
     const sameEmployee = () => employeeIdentity(employee.dir) === identity
@@ -208,6 +210,11 @@ export class TaskRunner {
             break
           case 'turn-start':
             turn = event.turnId
+            // 逐句接头（ZCode）到这里才报会话号：续话时对不上就是原会话丢了
+            if (event.sessionId) {
+              if (input.resume && event.sessionId !== input.resume.id) return end({ 状态: '失败', 错误: '原来的会话接不上了' })
+              session = { brain: kind, id: event.sessionId }
+            }
             break
           case 'turn-end':
             if (sent && (!turn || event.turnId === turn)) end(event)
@@ -215,8 +222,10 @@ export class TaskRunner {
           case 'error':
             log('标记', `大脑报错：${event.message}`)
             break
-          case 'exit':
           case 'session-lost':
+            end({ 状态: '失败', 错误: '原来的会话接不上了' })
+            break
+          case 'exit':
             end({ 状态: '失败', 错误: '原接头断开了' })
             break
         }
@@ -237,7 +246,7 @@ export class TaskRunner {
         ...(resume ? { resume, requireResume: resume, confirmResume: true } : {})
       })
       if (result) return
-      if (resume && (!attach.resumed || attach.sessionId !== resume)) throw new Error('原来的会话接不上了')
+      if (resume && (!attach.resumed || (attach.sessionId !== undefined && attach.sessionId !== resume))) throw new Error('原来的会话接不上了')
       if (attach.sessionId) session = { brain: kind, id: attach.sessionId }
       if (!sameEmployee()) throw new Error('员工文件夹已经换了')
       log('你', input.prompt)

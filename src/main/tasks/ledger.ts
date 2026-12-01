@@ -13,6 +13,8 @@ export interface TaskRecord {
   标题: string
   交代: string
   方式: TaskMode
+  /** 这件活在哪个项目文件夹做；没写就在员工的工作目录。 */
+  目录?: string
   状态: TaskStatus
   子轮: number
   已交给: number
@@ -44,10 +46,11 @@ function valid(x: TaskRecord): boolean {
     typeof x.标题 === 'string' && typeof x.交代 === 'string' && (x.方式 === '只读' || x.方式 === '会改') &&
     ['排队', '在做', '等员工回答', '做完', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
+    (x.目录 === undefined || typeof x.目录 === 'string') &&
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
     (!x.重启前 || ((x.重启前.题面 === undefined || typeof x.重启前.题面 === 'string') &&
       (x.重启前.待续 === undefined || typeof x.重启前.待续 === 'string'))) &&
-    (!x.会话 || (typeof x.会话.id === 'string' && ['claude', 'codex'].includes(x.会话.brain)))
+    (!x.会话 || (typeof x.会话.id === 'string' && ['claude', 'codex', 'dsh', 'zcode'].includes(x.会话.brain)))
 }
 
 /** 台账缺失是空白，读坏不能以空白覆盖。 */
@@ -110,6 +113,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
     task = {
       编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
+      ...(draft.目录 ? { 目录: draft.目录 } : {}),
       状态: '排队', 子轮: 1, 已交给: 0, 顺序: order
     }
     book.活.push(task)
@@ -127,10 +131,11 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       }
     } else {
       if (!['等员工回答', '做完', '卡住'].includes(task.状态)) throw new Error('这件活现在不能接着说')
-      if (!task.会话) throw new Error('没有原会话可接，请另派一件')
       const question = task.状态 === '等员工回答' ? task.内容 : task.重启前?.题面
       const prior = task.重启前?.待续
       task.待续 = [
+        // 没有原会话可接时新开一段，先把原交代带上，还算同一件事
+        !task.会话 && `原交代：${task.交代}`,
         `员工接着说：${redact(draft.内容)}`,
         question && `原题：${question}`,
         prior && `${restartReplyLabel(task.重启前!)}：${prior}`

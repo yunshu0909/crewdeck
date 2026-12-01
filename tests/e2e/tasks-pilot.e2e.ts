@@ -32,7 +32,7 @@ async function start(f = fixture(), enabled = true, holdQuit = false) {
   const notices = path.join(f.state, '通知.jsonl')
   opened = await launch({
     root: f.root, state: f.state, fakeDir: path.join(f.state, '假CLI'), env: {
-      CREWDECK_TASKS: enabled ? '1' : '',
+      CREWDECK_TASKS: enabled ? '1' : '0',
       CREWDECK_BRAIN_ZCODE: zcode, CREWDECK_NOTIFY_LOG: notices, FAKE_TASK_PILOT: '1',
       CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', CREWDECK_TRASH_DIR: path.join(f.state, '废纸篓')
     }
@@ -55,7 +55,7 @@ function rows(dir: string): Array<{ 编号: number; 标题: string; 状态: stri
 const states = (dir: string) => rows(dir).map(({ 状态 }) => 状态)
 const readNotices = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
 
-test('边聊边派：侧栏按未结计数，主聊天继续，结果由员工汇报', async () => {
+test('边聊边派：侧栏写在做的事名和排着的件数，主聊天继续，结果由员工汇报', async () => {
   const { page, app, a, b, fake, notices } = await start()
   await app.evaluate(() => {
     const testApi = globalThis as unknown as { __crewdeckSetFront: (value: boolean) => void }
@@ -65,7 +65,7 @@ test('边聊边派：侧栏按未结计数，主聊天继续，结果由员工�
   await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
   await say(page, '试派 甲读')
   await expect(page.getByLabel('待发消息')).toContainText('排队中')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('3 件在做')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲写一、甲读，1 件排着')
   await expect.poll(() => states(a)).toEqual(['在做', '排队', '在做'])
   await page.locator('.row[data-emp="乙"]').click()
   await expect(page.locator('.pill-name')).toHaveText('临时乙')
@@ -99,7 +99,7 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   expect(JSON.stringify(logLines(a))).not.toMatch(/这个题面只给员工|无需打扰/)
   await say(page, '试派 别自动重开')
   await expect.poll(() => states(a)).toEqual(['做完', '在做'])
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('1 件在做')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做1 件：别自动重开')
   const refused = await page.evaluate(async () => {
     const refused = await Promise.allSettled([window.crewdeck.switchBrain('甲', 'codex'), window.crewdeck.removeEmployee('甲')])
     return refused.map((x) => x.status === 'rejected' ? String(x.reason) : '')
@@ -118,7 +118,7 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   expect(live.fake.read().filter((event) => event.内容 === '别自动重开')).toHaveLength(priorLaunches)
 })
 
-for (const [brain, enabled] of [['claude', false], ['codex', true], ['dsh', true], ['zcode', true]] as const) {
+for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', false], ['zcode', false]] as const) {
   test(`${brain} 的关态不接旧稿、保留忙时排队`, async () => {
     const f = fixture(brain)
     const posts = path.join(f.a, '活', '投稿')
@@ -142,7 +142,7 @@ for (const [brain, enabled] of [['claude', false], ['codex', true], ['dsh', true
 test('普通聊天只回答当前问题时，刚完成的子活仍会补报', async () => {
   const { page, a, fake } = await start()
   await say(page, '试派 保留汇报')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('1 件在做')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做1 件：保留汇报')
   fs.writeFileSync(path.join(fake.mark, '放行-保留汇报'), '')
   await expect.poll(() => states(a), { intervals: [30, 60] }).toEqual(['做完'])
   await say(page, '单问一句前台问题')
@@ -153,7 +153,7 @@ test('普通聊天只回答当前问题时，刚完成的子活仍会补报', as
 test('普通聊天已合报两件的结果，两件都记为已交代', async () => {
   const { page, a, fake } = await start()
   await say(page, '试派 甲对照、乙对照')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('2 件在做')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲对照、乙对照')
   for (const title of ['甲对照', '乙对照']) fs.writeFileSync(path.join(fake.mark, '放行-' + title), '')
   await expect.poll(() => states(a), { intervals: [30, 60] }).toEqual(['做完', '做完'])
   await say(page, '顺带说说两件结果')

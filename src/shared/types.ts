@@ -62,6 +62,8 @@ export interface EmployeeSummary {
   等你回答?: boolean
   /** 只在试用可用时携带，含排队、正在做和等待员工回答。 */
   后台活?: number
+  /** 后台正在做的事名（侧栏写这个，不写编号）。 */
+  后台在做?: string[]
   /** Crewdeck 默认建的总管（排在最前）。 */
   总管?: boolean
   /** 总管文件夹的身份（同名换人时窗口据此认出不是同一位，旧草稿和附件不带给新的）。只有总管有。 */
@@ -136,7 +138,7 @@ export type Live = { 员工: string } & (
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
   | { t: 'status'; 状态: WorkStatus }
-  | { t: 'tasks'; 后台活?: number }
+  | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }

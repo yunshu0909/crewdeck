@@ -8,6 +8,7 @@ import { brainEnv } from './locate'
 import { DSH_DEFAULT_MODEL, DSH_EFFORTS, DSH_MODELS, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+import type { WatchProcess } from '../tasks/processes'
 
 // DeepSeek Harness 接头：起你电脑上的 `dsh --profile acp`（它官方的自动化入口，通用 ACP 协议）。
 // 它的会话数据放 Crewdeck 自己的目录（不和你平时用的混）；钥匙它自己从它的凭据文件读，Crewdeck 只告诉它文件在哪、不打开。
@@ -140,7 +141,9 @@ export class DshBrain implements Brain {
   constructor(
     private program: string,
     private env: NodeJS.ProcessEnv,
-    private paths: DshPaths
+    private paths: DshPaths,
+    /** 后台活：登记进程，强退重开后能回收 */
+    private watchProcess?: WatchProcess
   ) {}
 
   get pid(): number | undefined {
@@ -192,7 +195,8 @@ export class DshBrain implements Brain {
     fs.mkdirSync(this.paths.home, { recursive: true })
     const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
     const args = ['--profile', 'acp', ...(this.paths.desktopPatch ? ['--patch', this.paths.desktopPatch] : []), '--patch', this.paths.patch]
-    this.proc = spawn(this.program, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
     this.proc.stdin.on('error', (err) => {
       this.onExit(null, err)

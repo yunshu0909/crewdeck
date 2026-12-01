@@ -37,7 +37,8 @@ import { forgetRoutines } from './routines/scheduler'
 import { employeeDirOf } from './paths'
 import type { AttachFile } from './brains/attach'
 import { messageText, SendQueue, type QueueItem } from './send-queue'
-import { tasksEnabled } from './tasks/enabled'
+import { tasksEnabled, tasksOn } from './tasks/enabled'
+import { hasPublic, isSilence, publicText, saidSilence } from './tasks/silence'
 import type { TaskScheduler, TaskTurn } from './tasks/scheduler'
 
 // 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
@@ -62,7 +63,6 @@ export type MakeBrain = (employee: string, brain: BrainId) => Brain
 export const STOP_TIMEOUT_MS = 10000
 
 const INTERNAL_WAIT_MS = 2500
-const SILENCE = '无需打扰'
 
 interface TaskNotices {
   pending: string[]
@@ -83,6 +83,8 @@ interface Runtime {
   taskTurn?: TaskTurn
   taskSpeech?: boolean
   taskReports?: Set<number>
+  /** 这一轮员工公开说的话，供调度按事名判断交代过没有。 */
+  taskSaid?: string
   taskDispatched?: boolean
   dir: string
   brain?: Brain
@@ -532,7 +534,7 @@ export class Relay {
 
   /** 由后台调度提交给这位员工。取得主轮发话权时再取这一批资料。 */
   notifyTask(id: string, text: string): void {
-    if (process.env.CREWDECK_TASKS !== '1' || !text.trim()) return
+    if (!tasksOn() || !text.trim()) return
     const rec = assertUsable(this.place, id)
     if (!tasksEnabled(this.effective(rec).脑)) return
     const r = this.runtime(id, rec.dir)
@@ -615,12 +617,16 @@ export class Relay {
     r.queueStart = this.log(id, '标记', '开始').序号
     this.flushPartial(id, r)
     internal.public = true
+    // 员工分几条说的就分几条给老板看；只去掉静默词，「进度：」前缀拿掉
+    const silent = saidSilence(internal.words)
     for (const text of internal.words) {
-      const spoken = text.split('\n').filter((line) => line.trim() !== SILENCE).join('\n')
-      if (spoken.trim()) this.log(id, '员工', spoken)
+      const spoken = publicText(text, silent)
+      if (spoken) this.log(id, '员工', spoken)
       this.noteTaskSpeech(r, spoken)
-      this.saveNotes(id, r, text, 'conversation')
+      // 内部轮的「进度：」只进档案，不在主对话里冒「记了 1 句进度」
+      this.saveNotes(id, r, text, 'conversation', false)
     }
+    internal.words = []
     this.pushStatus(id)
   }
 
@@ -631,10 +637,11 @@ export class Relay {
 
   private noteTaskSpeech(r: Runtime, text: string): void {
     if (!r.taskTurn) return
-    const spoken = text.split('\n').filter((line) => line.trim() && line.trim() !== SILENCE &&
+    const spoken = text.split('\n').filter((line) => line.trim() && !isSilence(line) &&
       !MEMORY_LINE.test(line) && !PROGRESS_LINE.test(line)).join('\n')
     if (!spoken) return
     r.taskSpeech = true
+    r.taskSaid = r.taskSaid ? `${r.taskSaid}\n${spoken}` : spoken
     for (const number of reportsIn(spoken)) r.taskReports?.add(number)
   }
 
@@ -823,12 +830,15 @@ export class Relay {
         const body = entry ? String(entry.内容) : redact(clean)
         if (this.tasks && tasksEnabled(kind)) {
           const origin = internal ? 'internal' : meta ? 'routine' : !mark && clean.trim() ? 'user' : 'other'
+          let work: string | undefined
+          try { work = this.workDir(rec) } catch { work = undefined }
           r.taskTurn = this.tasks.begin({
-            employee: id, dir: rec.dir, brain: kind,
+            employee: id, dir: rec.dir, brain: kind, ...(work ? { work } : {}),
             methods: userOnlyFiles(rec.dir).filter((file) => file.startsWith('方法/'))
           }, origin)
           r.taskSpeech = undefined
           r.taskReports = new Set()
+          r.taskSaid = undefined
         }
         const material = tasksEnabled(kind) && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
         if (internal) this.archiveInternal(r, '输入', material)
@@ -1158,20 +1168,22 @@ export class Relay {
         this.emit(id, e)
         return
       case 'say': {
-        if (!e.text.trim()) {
+        // 后台派活打开时，静默词在任何一轮都不给老板看
+        const text = r.taskTurn ? e.text.split('\n').filter((line) => !isSilence(line)).join('\n') : e.text
+        if (!text.trim()) {
           r.partial.delete(e.itemId)
           this.rewritePartial(r)
           return
         }
         // 先放进半截备份并立刻落盘，再记进对话，成功了再从半截里拿掉（写不进去就留在备份里，下次补）
-        r.partial.set(e.itemId, e.text)
+        r.partial.set(e.itemId, text)
         this.rewritePartial(r)
-        const said = this.log(id, '员工', e.text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
-        this.noteTaskSpeech(r, e.text)
+        const said = this.log(id, '员工', text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
+        this.noteTaskSpeech(r, text)
         if (e.选择?.length) this.queueUpdate(id, r, (q) => q.asked(said.序号))
         r.partial.delete(e.itemId)
         this.rewritePartial(r)
-        this.saveNotes(id, r, e.text)
+        this.saveNotes(id, r, text)
         return
       }
       case 'step-end':
@@ -1277,7 +1289,7 @@ export class Relay {
     }
   }
 
-  private saveNotes(id: string, r: Runtime, text: string, target: 'files' | 'conversation' | 'both' = 'both'): void {
+  private saveNotes(id: string, r: Runtime, text: string, target: 'files' | 'conversation' | 'both' = 'both', progressInConversation = true): void {
     for (const line of text.split('\n')) {
       const memory = MEMORY_LINE.exec(line)
       if (memory) {
@@ -1287,7 +1299,7 @@ export class Relay {
       const progress = PROGRESS_LINE.exec(line)
       if (progress) {
         if (target !== 'conversation') addWorkNote(r.dir, scrubText(progress[1]!, r.secrets))
-        if (target !== 'files') this.log(id, '过程', { 种类: '进度', 标题: progress[1]! })
+        if (target !== 'files' && progressInConversation) this.log(id, '过程', { 种类: '进度', 标题: progress[1]! })
       }
     }
   }
@@ -1449,11 +1461,8 @@ export class Relay {
     if (internal) {
       if (!internal.public) this.flushPartial(id, r)
       if (!internal.public && completed && !r.notices?.failed) {
-        const text = internal.words.join('\n').split('\n')
-          .filter((line) => !MEMORY_LINE.test(line) && !PROGRESS_LINE.test(line))
-          .join('\n').trim()
         try {
-          if (text && text !== SILENCE) this.publishInternal(id, r)
+          if (internal.words.some((text) => hasPublic(text, saidSilence(internal.words)))) this.publishInternal(id, r)
         } catch (err) {
           this.archiveInternal(r, '失败', (err as Error).message)
           r.queueUncertain = true
@@ -1496,7 +1505,7 @@ export class Relay {
     const taskTurn = r.taskTurn
     r.taskTurn = undefined
     if (taskTurn) r.taskDispatched = this.tasks?.finish(taskTurn, {
-      normal: trusted && !r.queueUncertain, spoken: !!r.taskSpeech, reported: r.taskReports
+      normal: trusted && !r.queueUncertain, spoken: !!r.taskSpeech, reported: r.taskReports, said: r.taskSaid
     })
     this.pushStatus(id)
     // 点选项还在提交：等它确认后再算这一轮的结果，别先弹「问了你」又改

@@ -206,8 +206,8 @@ it('主动关闭没收到退出事件，已重挂的后代在退出前继续占�
   expect(lane?.busy('甲')).toBe(false)
 })
 
-it('默认关时不启动接头，也不创建子活档案', async () => {
-  vi.stubEnv('CREWDECK_TASKS', undefined)
+it('CREWDECK_TASKS=0 关掉时不启动接头，也不创建子活档案', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '0')
   const { place, dir, request } = setup('claude')
   const { TaskRunner } = await getRunner() ?? {}
   const factory = vi.fn(() => new FakeBrain())

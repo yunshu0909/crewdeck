@@ -69,7 +69,7 @@ const normal = { normal: true, spoken: false }
 
 it('关闭开关时不碰投稿或台账、不叫醒，说明切回普通版有撤回提示', async () => {
   const { a, scheduler, runner, wake } = await setup()
-  vi.stubEnv('CREWDECK_TASKS', undefined)
+  vi.stubEnv('CREWDECK_TASKS', '0')
   post(a, '已有.json', draft('已有'))
   expect(scheduler?.begin(a, 'user')).toBeUndefined()
   scheduler?.recover([a])
@@ -160,7 +160,11 @@ it('题面只交员工，原会话续做；静默和失败保留待交代，公�
   }
   const report = scheduler.begin(a, 'user')!
   expect(scheduler.context(report)).toContain('甲已核对')
-  scheduler.finish(report, { normal: true, spoken: true })
+  // 只开口没提这件事不算交代；提到事名、说了结论才算
+  scheduler.finish(report, { normal: true, spoken: true, said: '好的，我看看' } as never)
+  const again = scheduler.begin(a, 'user')!
+  expect(scheduler.context(again)).toContain('还没向老板交代')
+  scheduler.finish(again, { normal: true, spoken: true, said: '一号做完了：甲已核对' } as never)
   expect(scheduler.context(scheduler.begin(a, 'user')!)).not.toContain('还没向老板交代')
 })
 
@@ -188,7 +192,7 @@ it('重启把未结束的活标卡住且不续跑，旧员工的异步回调不�
   submit(scheduler, b, [draft('乙一')])
   await until(() => runs.length === 2)
   end(runs[1]!, '等员工回答', '请决定下一项')
-  await until(() => scheduler.count('乙') === 1 && !scheduler.occupied('乙'))
+  await until(() => ledger(b)[0]?.状态 === '等员工回答' && scheduler.count('乙') === 0 && !scheduler.occupied('乙'))
   const recovered = new module.TaskScheduler(runner, { wake, mark })
   recovered.recover([a, b])
   expect(ledger(a).map((x: { 状态: string; 内容: string }) => [x.状态, x.内容])).toEqual([

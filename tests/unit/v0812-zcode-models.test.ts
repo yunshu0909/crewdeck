@@ -184,3 +184,27 @@ describe('0.8.12 ZCode 选模型（#30）', () => {
     expect(fs.existsSync(path.join(dir, '交接', file))).toBe(true)
   })
 })
+describe('后台活用 ZCode', () => {
+  it('会话号在开工时才报：记下来，续话接回同一个会话', async () => {
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const { acceptGuard } = await import('../../src/main/employees/guard')
+    const s = setup()
+    const place = tempPlace()
+    writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目', 主脑: 'zcode' }))
+    fs.mkdirSync(path.join(place.root, '项目'))
+    acceptGuard(place, '甲')
+    const lane = new TaskRunner(place, (_e, _k, watch) => new ZCodeBrain(FAKE_ZCODE, s.env, path.join(place.state, 'zcode'), '甲', watch), { enabled: () => true })
+    try {
+      const uuid = crypto.randomUUID()
+      const first = await lane.run({ employee: '甲', uuid, prompt: '查一行', instructions: '只做这一件' })
+      expect(first?.normal).toBe(true)
+      expect(first?.session?.brain).toBe('zcode')
+      await first?.released
+      const again = await lane.run({ employee: '甲', uuid, prompt: '接着说：再看一眼', instructions: '只做这一件', resume: first!.session })
+      expect(again?.normal).toBe(true)
+      expect(again?.session?.id).toBe(first!.session!.id)
+    } finally {
+      await lane.shutdown()
+    }
+  })
+})

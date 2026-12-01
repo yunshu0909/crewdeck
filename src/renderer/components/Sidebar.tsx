@@ -13,6 +13,8 @@ export interface RowStatus {
   tail?: string
   bad?: boolean
   av: AvState
+  /** 鼠标放上去看的全文（后台在做的事名）。 */
+  full?: string
 }
 
 /** 一个员工这会儿在侧栏写什么（状态词先到先得，见 0.8 计划 v08-look）。doing 是正在干的那一步。 */
@@ -21,13 +23,22 @@ export function rowStatus(e: EmployeeSummary, doing: DoingParts | undefined, dra
   if (e.问题.length) return { st: '设置有问题', text: e.问题[0]!, bad: true, av: 'error' }
   if (e.核对.状态 === '新来的') return { st: '等你看一眼', text: e.头衔, av: 'asking' }
   if (e.核对.状态 === '改过') return { st: '设定被改了', text: e.核对.变化.map((c) => c.文件).join('、'), av: 'asking' }
-  if (e.状态 === '在看后台的活') return { st: e.状态, text: '', av: 'working' }
-  if (e.状态 === '在干活') return { st: doing?.st ?? '正在干活', text: doing?.what ?? '', ...(doing?.tail ? { tail: doing.tail } : {}), av: 'working' }
-  if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { st: '等你回答', text: last, av: 'asking' }
+  // 员工本人在忙时，后台在做的事也留着：放在后面，鼠标放上去看全名
+  const bg = e.后台在做?.length ? { tail: `后台 ${e.后台在做.length} 件`, full: e.后台在做.join('\n') } : {}
+  if (e.状态 === '在看后台的活') return { st: e.状态, text: e.后台在做?.join('、') ?? '', av: 'working', ...(bg.full ? { full: bg.full } : {}) }
+  if (e.状态 === '在干活') return { st: doing?.st ?? '正在干活', text: doing?.what ?? '', ...(doing?.tail ? { tail: doing.tail } : {}), ...bg, ...(doing?.tail && bg.tail ? { tail: `${doing.tail} · ${bg.tail}` } : {}), av: 'working' }
+  if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { st: '等你回答', text: last, av: 'asking', ...bg }
   if (e.结果?.结果 === '出错停住') return { st: '出错了', text: e.结果.一句 ?? '', bad: true, av: 'error' }
   const ready = e.总管 ? drafts.filter((d) => !d.问题.length) : []
   if (ready.length) return { st: '等你入职', text: ready.map((d) => d.名字).join('、'), av: 'asking' }
-  if (e.后台活) return { text: `${e.后台活} 件在做`, av: 'idle' }
+  if (e.后台活) {
+    const names = e.后台在做 ?? []
+    const rest = e.后台活 - names.length
+    // 件数在前，名字截断也看得出几件；鼠标放上去看全名
+    if (!names.length) return { st: '排着', text: `${e.后台活} 件`, av: 'idle', full: `${e.后台活} 件排着，还没开工` }
+    const text = `${names.length} 件：${names.join('、')}` + (rest > 0 ? `，${rest} 件排着` : '')
+    return { st: '在做', text, av: 'working', full: names.join('\n') + (rest > 0 ? `\n还有 ${rest} 件排着` : '') }
+  }
   return { text: last, av: 'idle' }
 }
 
@@ -39,7 +50,7 @@ const Plus = () => (
 
 function Preview({ s }: { s: RowStatus }) {
   return (
-    <span className={`pv${s.bad ? ' bad' : ''}`}>
+    <span className={`pv${s.bad ? ' bad' : ''}`} {...(s.full ? { title: s.full } : {})}>
       {s.st && <b className="st">{s.st}</b>}
       <span className="what">{s.text}</span>
       {s.tail && <span className="tail">{s.text ? ' · ' : ''}{s.tail}</span>}

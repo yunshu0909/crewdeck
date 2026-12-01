@@ -286,7 +286,7 @@ export function App() {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 等你回答: l.等你回答 } : e)))
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 队列: l.队列 } }))
       } else if (l.t === 'tasks') {
-        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 后台活: l.后台活 } : e)))
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 后台活: l.后台活, 后台在做: l.后台在做 } : e)))
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
       } else if (l.t === 'go') {

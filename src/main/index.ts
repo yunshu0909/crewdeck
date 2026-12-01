@@ -31,7 +31,7 @@ import { readNotify, writeNotify } from './settings'
 import { Notifier, type Shown } from './notify'
 import { hiredList } from './employees/hired'
 import { Routines, routineEnded } from './routines/scheduler'
-import { tasksEnabled } from './tasks/enabled'
+import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
 import type { WatchProcess } from './tasks/processes'
@@ -101,7 +101,7 @@ function start(): void {
       const patch = path.join(dir, '覆盖层.yml')
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(patch, dshPatch(credentials))
-      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, ...(fs.existsSync(desktopPatch) ? { desktopPatch } : {}) })
+      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, ...(fs.existsSync(desktopPatch) ? { desktopPatch } : {}) }, watch)
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
@@ -110,7 +110,7 @@ function start(): void {
     }
     const program = locateProgram('zcode')
     if (!program) throw new Error('找不到 ZCode（zcode）：请先在终端装好并配好模型')
-    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'), employee)
+    return new ZCodeBrain(program, env, path.join(place.state, 'zcode'), employee, watch)
   }
   const send = (msg: object) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
@@ -236,7 +236,10 @@ function start(): void {
       }
     },
     changed: ({ employee, brain }) => {
-      if (tasksEnabled(brain)) send({ t: 'tasks', 员工: employee, 后台活: tasks.count(employee) })
+      if (tasksEnabled(brain)) {
+        const { 件数, 在做 } = tasks.summary(employee)
+        send({ t: 'tasks', 员工: employee, 后台活: 件数, 后台在做: 在做 })
+      }
     }
   })
   const relay = new Relay(place, makeBrain, (employee, e) => {
@@ -288,7 +291,7 @@ function start(): void {
           at = tail.findLastIndex(hit)
         }
         if (at < 0) return 'none'
-        if (process.env.CREWDECK_TASKS === '1') {
+        if (tasksOn()) {
           const rec = readEmployee(id, dir)
           if (rec.config && tasksEnabled(relay.effective(rec).脑)) return routineEnded(tail, at) ? 'done' : 'cut'
         }
@@ -404,8 +407,12 @@ function start(): void {
   }
 
   const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
-    if (process.env.CREWDECK_TASKS !== '1') return list
-    return list.map((s) => s.当前大脑 && tasksEnabled(s.当前大脑) ? { ...s, 后台活: tasks.count(s.id) } : s)
+    if (!tasksOn()) return list
+    return list.map((s) => {
+      if (!s.当前大脑 || !tasksEnabled(s.当前大脑)) return s
+      const { 件数, 在做 } = tasks.summary(s.id)
+      return { ...s, 后台活: 件数, 后台在做: 在做 }
+    })
   }
 
   handle('crewdeck:list', () => {
@@ -481,8 +488,9 @@ function start(): void {
   handle('crewdeck:switch', async (id, to) => {
     const employee = String(id)
     await relay.switchBrain(employee, to)
-    if (process.env.CREWDECK_TASKS === '1' && isBrain(to)) {
-      send({ t: 'tasks', 员工: employee, 后台活: tasksEnabled(to) ? tasks.count(employee) : undefined })
+    if (tasksOn() && isBrain(to)) {
+      const sum = tasksEnabled(to) ? tasks.summary(employee) : undefined
+      send({ t: 'tasks', 员工: employee, 后台活: sum?.件数, 后台在做: sum?.在做 })
     }
   })
   handle('crewdeck:brain-setting', (id, brain, s) => {
@@ -772,7 +780,7 @@ function start(): void {
       }
       relay.startup()
       void taskRunner.recover()
-      if (process.env.CREWDECK_TASKS === '1') {
+      if (tasksOn()) {
         tasks.recover(listEmployees(place).flatMap((rec) => rec.config && !rec.problems.length ? [{
           employee: rec.id, dir: rec.dir, brain: relay.effective(rec).脑
         }] : []))

@@ -12,6 +12,7 @@ import { composeText, type AttachFile } from './attach'
 import { brainEnv } from './locate'
 import { versionOf } from './refresh'
 import { SendRejected, type Brain, type BrainEvent, type BrainInfo, type SendReceipt, type StartOptions, type StepKind } from './types'
+import type { WatchProcess } from '../tasks/processes'
 
 const runFile = promisify(execFile)
 const CHECK_SETTINGS = '请在终端检查 ZCode 的模型设置和登录'
@@ -355,7 +356,9 @@ export class ZCodeBrain implements Brain {
   private opts?: StartOptions
   private turn?: Turn
 
-  constructor(private readonly program: string, env: NodeJS.ProcessEnv, private readonly data: string, private readonly 员工编号: string) {
+  constructor(private readonly program: string, env: NodeJS.ProcessEnv, private readonly data: string, private readonly 员工编号: string,
+    /** 后台活：登记每轮的进程，强退重开后能回收 */
+    private readonly watchProcess?: WatchProcess) {
     this.home = env.HOME || os.homedir()
     this.actualHome = os.userInfo().homedir
     this.realProvider = realPath(expandHome(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() || '~/.zcode/v2/provider_config.json', this.home))
@@ -487,6 +490,7 @@ export class ZCodeBrain implements Brain {
     const args = [`--prompt=${prompt}`, '--cwd', cwd, '--mode', 'yolo', '--output-format', 'stream-json']
     if (resume) args.push('--resume', resume)
     const child = spawn('/usr/bin/sandbox-exec', [...this.sandbox(this.provider), ...args], { cwd, env: { ...this.env, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: this.provider }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    this.watchProcess?.(child.pid, true)
     return new Promise((resolve, reject) => {
       const turn: Turn = {
         child, localId: randomUUID(), stopped: false, stderr: '',
