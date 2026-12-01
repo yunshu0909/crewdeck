@@ -1476,6 +1476,21 @@ export class Relay {
         r.queueUncertain = false
       }
     }
+    // 正常做完时还有没等到「说完」的话（有的大脑最后一段只发了流式字）：按正常回复记下，不当「没说完」
+    if (completed && !r.stopping && !internal && r.partial.size) {
+      for (const raw of r.partial.values()) {
+        const text = r.taskTurn ? raw.split('\n').filter((line) => !isSilence(line)).join('\n') : raw
+        if (!text.trim()) continue
+        try {
+          this.log(id, '员工', text)
+          this.noteTaskSpeech(r, text)
+          this.saveNotes(id, r, text)
+        } catch (err) {
+          console.error(`[crewdeck] ${id} 最后一句没记下：${(err as Error).message}`)
+        }
+      }
+      r.partial.clear()
+    }
     const trusted = completed && !r.stopping && !r.queueUncertain && !r.notices?.failed && !r.logFailed
     this.settleTaskInput(r, completed && !r.queueUncertain)
     // 先放开状态：记录写不进去也不能一直「在干活」

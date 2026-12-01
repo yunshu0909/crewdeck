@@ -23,6 +23,9 @@ const QIANFAN_PROVIDER = 'baiduqianfan'
 const OFFICIAL_EFFORTS = ['off', 'low', 'high', 'max']
 const IMAGE_PROVIDERS = new Set([DSH_PROVIDER, QIANFAN_PROVIDER])
 const CONFIG_TIMEOUT_MS = 6000
+/** 回「结束」后等输出安静多久再收这一轮（新版最后一段话可能随后才到）。 */
+const QUIET_MS = 150
+const SETTLE_MAX_MS = 2000
 
 type Route = { provider: string; model: string }
 type ModelChoice = {
@@ -95,6 +98,8 @@ let instanceSeq = 0
 export class DshBrain implements Brain {
   /** 这一句它回过东西没有。 */
   private heard = false
+  /** 最后一次收到 session/update 的时间 */
+  private lastUpdate = 0
   /** 握手时它声明了支持图片：附的图才直接发给它。 */
   private canImage = false
   readonly id = 'dsh' as const
@@ -528,9 +533,13 @@ export class DshBrain implements Brain {
     // ACP 的这一句要等整轮做完才回：不等它，回来时收这一轮
     this.call<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: body }, ...pics.map((p) => ({ type: 'image', data: p.data, mimeType: p.mime }))] }).then(
       (r) => {
-        // 不管怎么结束（停下、到上限、拒绝……），它一个字正文、一个步骤都没回：说明（含交接）没到它手里，下一句重新带上
-        if (!this.heard && prefix && this.prefix === undefined) this.prefix = prefix
-        this.endTurn(turnId, r.stopReason === 'cancelled' ? '被打断' : r.stopReason === 'end_turn' || !r.stopReason ? '完成' : '失败', r.stopReason)
+        // 新版有时先回「结束」、最后一段话随后才到：等输出安静一小会儿再收这一轮
+        void this.settled().then(() => {
+          // 不管怎么结束（停下、到上限、拒绝……），它一个字正文、一个步骤都没回：说明（含交接）没到它手里，下一句重新带上
+          // （等晚到的话收齐了再判断，免得首段只在「结束」之后到时把说明重复带一遍）
+          if (!this.heard && prefix && this.prefix === undefined) this.prefix = prefix
+          this.endTurn(turnId, r.stopReason === 'cancelled' ? '被打断' : r.stopReason === 'end_turn' || !r.stopReason ? '完成' : '失败', r.stopReason)
+        })
       },
       (err: Error) => {
         // 一个字都没回就报错（比如钥匙失效）：说明（含交接）没到它手里，下一句重新带上
@@ -539,6 +548,21 @@ export class DshBrain implements Brain {
       }
     )
     return { turnId }
+  }
+
+  /** 最后一条 session/update 之后安静 QUIET_MS 再算这一轮真结束（最多等 SETTLE_MAX_MS）。 */
+  private settled(): Promise<void> {
+    const start = Date.now()
+    return new Promise((resolve) => {
+      // 从收到「结束」起至少等 QUIET_MS；之后每来一段话再顺延，最多 SETTLE_MAX_MS
+      const check = () => {
+        const now = Date.now()
+        const quiet = now - Math.max(start, this.lastUpdate)
+        if (this.closed || quiet >= QUIET_MS || now - start >= SETTLE_MAX_MS) resolve()
+        else setTimeout(check, Math.max(10, QUIET_MS - quiet))
+      }
+      setTimeout(check, QUIET_MS)
+    })
   }
 
   private flushSay(): void {
@@ -698,8 +722,11 @@ export class DshBrain implements Brain {
 
   private onUpdate(u: Json | undefined): void {
     if (!u) return
+    this.lastUpdate = Date.now()
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
+        // 这一轮已经收尾后才到的字不再当流式字发出去（否则会留成半截，下次被补记成「没说完」）
+        if (!this.turnId) return
         const itemId = String(u.messageId ?? 'msg')
         const text = String(((u.content ?? {}) as Json).text ?? '')
         // 换了一段话：前一段算说完了

@@ -97,6 +97,23 @@ function say(sessionId, text) {
 function runPrompt(id, sessionId, text) {
   current = { id, sessionId }
   if (text.includes('沉默')) return // 一个字不回，等你停下
+  if (text.includes('只晚到')) {
+    // 整轮唯一一段话在「结束」之后 80 毫秒才到
+    const sid = sessionId
+    finish()
+    setTimeout(() => update(sid, { sessionUpdate: 'agent_message_chunk', messageId: 'm-only', content: { type: 'text', text: '唯一一句晚到了。' } }), 80)
+    return
+  }
+  if (text.includes('晚到')) {
+    // 新版 dsh 有时先回「这一轮结束」，最后一段话随后才到
+    say(sessionId, '前面一句。')
+    setTimeout(() => {
+      const sid = sessionId
+      finish()
+      setTimeout(() => update(sid, { sessionUpdate: 'agent_message_chunk', messageId: 'm-last', content: { type: 'text', text: '最后一句晚到了。' } }), 20)
+    }, 10)
+    return
+  }
   if (text.includes('想完结束')) {
     update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '想一想……' } })
     log({ 类: '想过' })

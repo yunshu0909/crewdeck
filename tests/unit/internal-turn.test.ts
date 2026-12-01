@@ -295,3 +295,15 @@ it('内部轮有正式汇报时，顺手写的「进度：」不给老板看', a
   brain.finish()
   expect(log().slice(before).filter((e) => e.类 === '员工').map((e) => e.内容)).toEqual(['导出做完了：101 笔，逐笔对过。'])
 })
+
+it('正常结束时还没正式说完的话照常记下，不标「没说完」，下次发话也不重复补记', async () => {
+  const { r, brain, log } = setup()
+  await r.submit('甲', '问一句')
+  brain.event({ t: 'delta', itemId: 'last', text: '最后这句只来了流式字。' })
+  brain.finish()
+  const said = () => log().filter((e) => e.类 === '员工').map((e) => String(e.内容))
+  expect(said()).toEqual(['最后这句只来了流式字。'])
+  await r.submit('甲', '下一句')
+  expect(said().filter((t) => t.includes('没说完'))).toEqual([])
+  expect(said().filter((t) => t.includes('最后这句'))).toHaveLength(1)
+})

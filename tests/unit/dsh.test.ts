@@ -208,3 +208,33 @@ describe('0.6 权限全开', () => {
     expect(dshPatch('/x/creds.yaml')).toMatch(/- id: permission[\s\S]{0,120}defaultPreset: danger-full-access/)
   })
 })
+
+describe('最后一句比「结束」晚到', () => {
+  it('H-late 先回结束、最后一句随后才到：这句在 turn-end 之前作为说完的话发出', async () => {
+    const { events } = await boot()
+    await brain!.send('晚到')
+    await until(() => events.some((e) => e.t === 'turn-end'))
+    await new Promise((r) => setTimeout(r, 100))
+    const end = events.findIndex((e) => e.t === 'turn-end')
+    const last = events.findIndex((e) => e.t === 'say' && e.text.includes('最后一句晚到了'))
+    expect(last).toBeGreaterThanOrEqual(0)
+    expect(last).toBeLessThan(end)
+    expect(events.slice(end + 1).filter((e) => e.t === 'delta' || e.t === 'say')).toEqual([])
+  })
+})
+
+describe('整轮唯一一段话在结束之后才到', () => {
+  it('H-late2 结束后 80 毫秒才到的唯一一句照样算这一轮说完的话；下一句不重复带说明', async () => {
+    const { f, events } = await boot()
+    await brain!.send('只晚到')
+    await until(() => events.some((e) => e.t === 'turn-end'))
+    const end = events.findIndex((e) => e.t === 'turn-end')
+    const last = events.findIndex((e) => e.t === 'say' && e.text.includes('唯一一句晚到了'))
+    expect(last).toBeGreaterThanOrEqual(0)
+    expect(last).toBeLessThan(end)
+    await brain!.send('再说一句')
+    await until(() => events.filter((e) => e.t === 'turn-end').length === 2)
+    const turns = f.read().filter((l) => l.类 === '一轮').map((l) => String(l.内容))
+    expect(turns[1]).toBe('再说一句')
+  })
+})
