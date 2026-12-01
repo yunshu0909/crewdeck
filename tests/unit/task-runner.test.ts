@@ -325,3 +325,40 @@ it('已确认退出的子活也必须等满 2 秒才释放', async () => {
   await done?.released
   expect(lane.busy('甲')).toBe(false)
 })
+
+it('后台帮手发话前用员工自己在大脑面板选的模型和思考等级；设不上就不发话', async () => {
+  const { writeBrainSetting } = await import('../../src/main/employees/brain-settings')
+  const { place, dir, request } = setup('claude')
+  writeBrainSetting(dir, 'claude', { 模型: 'opus', 思考: 'high' })
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain() as FakeBrain & { setTurnSettings?: (pick: unknown, stopped: () => boolean) => Promise<void> }
+  const picks: unknown[] = []
+  brain.setTurnSettings = async (pick) => { picks.push(pick) }
+  const lane = new TaskRunner!(place, () => brain, { snapshot: () => [] })
+  lanes.push(lane)
+  const run = lane.run(request('查一行'))
+  await until(() => brain.sent)
+  brain.finish()
+  expect(await run).toMatchObject({ normal: true })
+  expect(picks).toEqual([{ 模型: 'opus', 思考: 'high' }])
+
+  const failing = new FakeBrain() as FakeBrain & { setTurnSettings?: () => Promise<void> }
+  failing.setTurnSettings = async () => { throw new Error('这个模型用不了') }
+  const lane2 = new TaskRunner!(place, () => failing, { snapshot: () => [] })
+  lanes.push(lane2)
+  const result = await lane2.run(request('再查一行'))
+  expect(failing.sent).toBe(false)
+  expect(result?.normal).toBe(false)
+})
+
+it('员工换了大脑后，续话不再发给旧大脑：当成原会话接不上，交给调度新开', async () => {
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const made: string[] = []
+  const lane = new TaskRunner!(place, (_e, kind) => { made.push(kind); return new FakeBrain() }, { snapshot: () => [] })
+  lanes.push(lane)
+  const result = await lane.run({ ...request('接着查'), resume: { brain: 'dsh', id: '旧的DSH会话' } })
+  expect(made).toEqual([])
+  expect(result?.normal).toBe(false)
+  expect(result?.outcome.一句).toMatch(/会话接不上/)
+})

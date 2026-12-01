@@ -203,6 +203,12 @@ describe('后台活用 ZCode', () => {
       const again = await lane.run({ employee: '甲', uuid, prompt: '接着说：再看一眼', instructions: '只做这一件', resume: first!.session })
       expect(again?.normal).toBe(true)
       expect(again?.session?.id).toBe(first!.session!.id)
+      await again?.released
+      // 面板改选了模型：旧会话绑着旧模型，不能接着用，交给调度新开
+      writeBrainSetting(path.join(place.root, '员工', '甲'), 'zcode', { 模型: `baiduqianfan/${MODELS[1]}` })
+      const changed = await lane.run({ employee: '甲', uuid, prompt: '接着说：换了模型再看', instructions: '只做这一件', resume: again!.session })
+      expect(changed?.normal).toBe(false)
+      expect(changed?.outcome.一句).toMatch(/会话接不上/)
     } finally {
       await lane.shutdown()
     }
