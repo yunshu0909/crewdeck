@@ -1,3 +1,4 @@
+import type { BrainId } from '../../shared/types'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { dispatchInstructions } from '../tasks/instructions'
@@ -22,6 +23,8 @@ export function instructionSections(o: {
   方法: string[]
   记忆: string[]
   派活?: boolean
+  /** 员工本人的大脑（派活说明里写它能派给谁） */
+  大脑?: BrainId
 }): InstructionSection[] {
   const sections: InstructionSection[] = []
   sections.push({
@@ -73,7 +76,7 @@ export function instructionSections(o: {
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
     ].join('\n')
   })
-  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.文件夹) })
+  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.文件夹, o.大脑) })
   return sections
 }
 

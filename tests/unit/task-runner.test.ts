@@ -362,3 +362,36 @@ it('员工换了大脑后，续话不再发给旧大脑：当成原会话接不�
   expect(result?.normal).toBe(false)
   expect(result?.outcome.一句).toMatch(/会话接不上/)
 })
+
+it('这件活指定了别的大脑：按它开接头；续做留在这件活的大脑上', async () => {
+  const { place, dir, request } = setup('claude')
+  const { writeBrainSetting } = await import('../../src/main/employees/brain-settings')
+  writeBrainSetting(dir, 'codex', { 模型: 'gpt-fake-big' })
+  const { TaskRunner } = await getRunner() ?? {}
+  const made: string[] = []
+  const brain = new FakeBrain()
+  const lane = new TaskRunner!(place, (_e, kind) => { made.push(kind); return brain }, { snapshot: () => [] })
+  lanes.push(lane)
+  const run = lane.run({ ...request('交给 Codex 查'), brain: 'codex' } as never)
+  await until(() => brain.sent)
+  brain.finish()
+  const first = await run
+  expect(made).toEqual(['codex'])
+  expect(first?.session?.brain).toBe('codex')
+  await first?.released
+  // 续做仍按这件活的大脑开接头（假大脑接不回旧会话，这里只看开的是哪个大脑）
+  await lane.run({ ...request('接着查'), brain: 'codex', resume: first!.session } as never)
+  expect(made).toEqual(['codex', 'codex'])
+})
+
+it('交给别的大脑的活：面板里没给它选模型就不开接头，说清原因', async () => {
+  const { place, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const made: string[] = []
+  const lane = new TaskRunner!(place, (_e, kind) => { made.push(kind); return new FakeBrain() }, { snapshot: () => [] })
+  lanes.push(lane)
+  const result = await lane.run({ ...request('交给 Codex'), brain: 'codex' } as never)
+  expect(made).toEqual([])
+  expect(result?.normal).toBe(false)
+  expect(result?.outcome.一句).toMatch(/大脑面板/)
+})

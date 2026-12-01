@@ -2,7 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { employeeIdentity } from '../brains/current'
 import { redact } from '../conversation/redact'
-import type { BrainId } from '../../shared/types'
+import { BRAIN_NAMES, type BrainId } from '../../shared/types'
+import { readBrainSettings } from '../employees/brain-settings'
 import { tasksEnabled } from './enabled'
 import { childInstructions } from './instructions'
 import {
@@ -196,6 +197,7 @@ export class TaskScheduler {
     const lines = tasks.map((t) => [
       `「${t.标题}」${t.状态}（编号 ${t.编号}，只在稿件里用，对老板说事名）`,
       t.目录 && `目录 ${t.目录}`,
+      t.大脑 && `交给 ${BRAIN_NAMES[t.大脑]}`,
       t.未交代 && '还没向老板交代', t.可能给过 && '上次可能已给过你',
       this.undelivered(t) && '新通知', t.推断 && '推断',
       t.内容 && (this.undelivered(t) && t.状态 === '等员工回答' ? t.内容 : t.内容.slice(0, 360)),
@@ -255,6 +257,20 @@ export class TaskScheduler {
           continue
         }
         const { draft } = submitted
+        // 交给别的大脑：那个大脑用哪个模型由面板定死；面板没选过就不接，免得落回默认模型走别的计费账户
+        if (draft.操作 === '派出' && draft.大脑 && draft.大脑 !== ref.target.brain) {
+          const other = draft.大脑
+          if (!tasksEnabled(other)) {
+            errors.push(redact(`「${draft.标题}」没派出去：后台派活现在不能用 ${BRAIN_NAMES[other]}`))
+            continue
+          }
+          let picked = false
+          try { picked = !!readBrainSettings(ref.target.dir)[other]?.模型 } catch { picked = false }
+          if (!picked) {
+            errors.push(redact(`「${draft.标题}」没派出去：老板还没在大脑面板给你的 ${BRAIN_NAMES[other]} 选模型，先请老板去面板选好，或者交给你自己的大脑`))
+            continue
+          }
+        }
         try {
           const task = this.edit(ref, (book) => applyDraft(book, draft, ++this.order, turn.origin === 'internal'))
           if (draft.操作 === '撤掉') {
@@ -360,7 +376,7 @@ export class TaskScheduler {
       clearVerdict(target.dir, uuid)
       const request = (resume: TaskRecord['会话'], prompt: string) => this.runner.run({
         employee: target.employee, uuid,
-        prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}),
+        prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(queued.大脑 ? { brain: queued.大脑 } : {}),
         instructions: childInstructions(target.dir, uuid, queued.方式, target.methods ?? []),
         remind: () => {
           if (this.usable(ref) && !this.closing) this.note(ref, `「${queued.标题}」15 分钟没动静`)

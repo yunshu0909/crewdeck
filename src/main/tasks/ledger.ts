@@ -15,6 +15,8 @@ export interface TaskRecord {
   方式: TaskMode
   /** 这件活在哪个项目文件夹做；没写就在员工的工作目录。 */
   目录?: string
+  /** 交给哪个大脑做；没写就是员工本人的大脑。 */
+  大脑?: TaskSession['brain']
   状态: TaskStatus
   子轮: number
   已交给: number
@@ -47,6 +49,7 @@ function valid(x: TaskRecord): boolean {
     ['排队', '在做', '等员工回答', '做完', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
     (x.目录 === undefined || typeof x.目录 === 'string') &&
+    (x.大脑 === undefined || ['claude', 'codex', 'dsh', 'zcode'].includes(x.大脑)) &&
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
     (!x.重启前 || ((x.重启前.题面 === undefined || typeof x.重启前.题面 === 'string') &&
       (x.重启前.待续 === undefined || typeof x.重启前.待续 === 'string'))) &&
@@ -114,6 +117,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),
+      ...(draft.大脑 ? { 大脑: draft.大脑 } : {}),
       状态: '排队', 子轮: 1, 已交给: 0, 顺序: order
     }
     book.活.push(task)

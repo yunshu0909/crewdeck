@@ -2,6 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
+import type { BrainId } from '../../shared/types'
+
+const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh', 'zcode']
 
 export const POSTS = '活/投稿'
 export const LEDGER = '活/台账.json'
@@ -9,7 +12,7 @@ export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
 
 export type TaskMode = '只读' | '会改'
 export type Draft =
-  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string }
+  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 大脑?: BrainId }
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '撤掉'; 编号: number }
 export type Verdict = { 结案: '做完' | '等员工回答' | '卡住'; 内容: string }
@@ -59,6 +62,10 @@ function draftOf(x: Record<string, unknown>): Draft {
       const dir = text(x.目录, '目录', 1000)
       if (!path.isAbsolute(dir)) throw new Error('目录须为绝对路径')
       draft.目录 = path.normalize(dir)
+    }
+    if (x.大脑 !== undefined) {
+      if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh、zcode')
+      draft.大脑 = x.大脑 as BrainId
     }
     return draft
   }

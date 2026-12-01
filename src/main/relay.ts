@@ -988,7 +988,8 @@ export class Relay {
       工作目录: work,
       方法: userOnlyFiles(rec.dir).filter((f) => f.startsWith('方法/')),
       记忆: listMemory(rec.dir, 20).map((m) => m.一句话),
-      派活: !!this.tasks && tasksEnabled(eff.脑)
+      派活: !!this.tasks && tasksEnabled(eff.脑),
+      大脑: eff.脑
     })
     const instructions = renderInstructions(sections)
     const 指纹 = fingerprintsOfSections(sections)

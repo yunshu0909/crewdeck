@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { turnOutcome, type TurnOutcome } from '../../shared/outcome'
-import type { BrainId } from '../../shared/types'
+import { BRAIN_NAMES, type BrainId } from '../../shared/types'
 import type { Brain, BrainEvent } from '../brains/types'
 import { currentBrain, employeeIdentity } from '../brains/current'
 import { appendEntry, lastSeq, readLog, readTail } from '../conversation/log'
@@ -32,6 +32,8 @@ export interface TaskRequest {
   resume?: TaskSession
   /** 这件活在哪个项目文件夹做；没写用员工的工作目录。 */
   cwd?: string
+  /** 交给哪个大脑做；没写用员工本人的大脑。 */
+  brain?: BrainId
   remind?: () => void
 }
 
@@ -133,13 +135,15 @@ export class TaskRunner {
     if (this.lanes.has(input.uuid)) throw new Error('这件活的接头还没退出')
     const employee = assertUsable(this.place, input.employee)
     const primary = currentBrain(this.place.state, employee.dir, employee.config!)
-    // 续话也用员工现在的大脑：换过大脑、或 ZCode 改选过模型，旧会话就不能接着用了
-    const kind = primary
-    if (!this.enabled(primary)) return
+    // 这件活指定了大脑就用它，没写用员工现在的大脑；旧会话是别的大脑、或 ZCode 改选过模型，就不能接着用了
+    const kind = input.brain ?? primary
+    if (!this.enabled(kind)) return
     const pick = readBrainSettings(employee.dir)[kind] ?? {}
-    const stale = !!input.resume && (input.resume.brain !== primary ||
+    // 交给别的大脑的活：每次开工前都核一遍面板选了模型，没选就停下说清，不悄悄用它的默认模型
+    const unpicked = kind !== primary && !pick.模型
+    const stale = !!input.resume && (input.resume.brain !== kind ||
       // ZCode 旧记录没记模型的：认不准，也新开
-      (primary === 'zcode' && (input.resume.设置 === undefined || input.resume.设置 !== (pick.模型 ?? ''))))
+      (kind === 'zcode' && (input.resume.设置 === undefined || input.resume.设置 !== (pick.模型 ?? ''))))
 
     const work = input.cwd ?? resolveWorkDir(employee.config!.工作目录, this.place.root)
     if (!work || !fs.existsSync(work) || !fs.statSync(work).isDirectory()) throw new Error(input.cwd ? `这件活的目录不存在：${input.cwd}` : '工作目录不存在')
@@ -243,6 +247,7 @@ export class TaskRunner {
 
     const launch = async () => {
       // 按「原会话接不上」处理：调度会带上原交代新开一段，还算同一件事
+      if (unpicked) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
       brain = this.make(input.employee, kind, watch)
       brain.onEvent(onEvent)
