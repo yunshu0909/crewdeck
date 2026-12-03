@@ -5,7 +5,7 @@ import { UsageProcesses } from '../../src/main/usage/processes'
 // 只给默认路径注入「等 ps」和「解析输出」两段独立的耗时。
 vi.mock('../../src/main/tasks/processes', () => ({
   snapshotOutputAsync: vi.fn(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    await new Promise((resolve) => setTimeout(resolve, 600))
     return 'raw ps output'
   }),
   parseRows: vi.fn(() => {
@@ -28,9 +28,9 @@ describe('用量看进程计时', () => {
     })
     const started = Date.now()
     const result = await proc.poll()
-    expect(Date.now() - started).toBeGreaterThanOrEqual(100)
-    // 60 毫秒解析要算进来；120 毫秒等待要扣掉。
+    expect(Date.now() - started).toBeGreaterThanOrEqual(590)
+    // 60 毫秒解析要算进来；600 毫秒等待要扣掉。两段差得远：机器忙时解析那段被别的进程抢占拉长几百毫秒，也分得清（#52）
     expect(result.毫秒).toBeGreaterThanOrEqual(50)
-    expect(result.毫秒).toBeLessThan(110)
+    expect(result.毫秒).toBeLessThan(500)
   })
 })

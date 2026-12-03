@@ -6,7 +6,7 @@ import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './
 import * as service from './service'
 import { envFor } from './employees/extras'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
-import { attachmentPath } from './attachments'
+import { imageTarget } from './open-image'
 import { sniffImage } from './brains/attach'
 import { linkKind } from '../shared/markdown'
 import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
@@ -571,13 +571,12 @@ function start(): void {
     let file: string
     try {
       const dir = employeeDirOf(place, String(id))
-      const a = readLog(dir).entries.find((e) => e.序号 === seq && e.类 === '你')?.附件?.[i]
-      if (!a || a.种类 !== '图片') return {}
-      if (a.路径.includes('［已打码］')) return {} // 路径里有被打码的片段：找不到原文件，只显示文件名（不说原文件丢了）
-      file = attachmentPath(dir, a)
-      fs.statSync(file)
+      const r = imageTarget(readLog(dir).entries, dir, seq, i)
+      if (!r) return {}
+      if ('没了' in r) return { 没了: true }
+      file = r.file
     } catch {
-      return { 没了: true } // 原文件已经不在了
+      return { 没了: true } // 员工不在、记录读不出
     }
     try {
       const size = fs.statSync(file).size
@@ -595,6 +594,29 @@ function start(): void {
     } catch {
       return {}
     }
+  })
+  // 点对话里「你」那条的图片缩略图：页面只给员工、消息序号、第几个附件，主进程照记录认出这张图的原文件，
+  // 再用系统默认程序打开（macOS 是「预览」）。测试模式只把要打开的路径记进 CREWDECK_OPEN_LOG，不真打开。
+  handle('crewdeck:open-image', async (id, seq, i): Promise<{ ok?: true; 没了?: true; 打不开?: string }> => {
+    if (typeof seq !== 'number' || typeof i !== 'number') return {}
+    let file: string
+    try {
+      const dir = employeeDirOf(place, String(id))
+      const r = imageTarget(readLog(dir).entries, dir, seq, i)
+      if (!r) return {}
+      if ('没了' in r) return { 没了: true }
+      file = r.file
+    } catch {
+      return { 没了: true } // 员工不在、记录读不出
+    }
+    if (TEST) {
+      if (process.env.CREWDECK_OPEN_LOG) {
+        fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify({ 种类: '图片', 目标: file }) + '\n')
+      }
+      return { ok: true }
+    }
+    const err = await shell.openPath(file)
+    return err ? { 打不开: err } : { ok: true }
   })
   handle('crewdeck:runtime', async (id) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))

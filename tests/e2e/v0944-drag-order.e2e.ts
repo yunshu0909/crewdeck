@@ -26,6 +26,44 @@ function seed(folders: string[], extra: Record<string, string> = {}) {
 const rowIds = (page: Page) =>
   page.locator('.list .row').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-emp') ?? ''))
 
+/**
+ * 记下松手那一刻该落在哪：照侧栏判落点同一套规则（指针在名单上沿以上落在看得见的第一行前；在下沿以下落在看得见的最后一行后；
+ * 在名单里按指针在哪一行中线上下，夹在看得见的范围里）。拖到上下边时名单会自己滚，机器一忙，拖之前量的那一行到松手时早换了；
+ * 松手后侧栏重排又可能跟着滚一下，所以只认松手那一刻。交回「落在谁前面」「落在谁后面」（按拖之前的顺序）。
+ */
+async function watchRelease(page: Page) {
+  await page.evaluate(() => {
+    window.addEventListener('pointerup', (e) => {
+      const list = document.querySelector('.list')!
+      const lr = list.getBoundingClientRect()
+      const rows = [...list.querySelectorAll('.row')]
+      const boxes = rows.map((r) => r.getBoundingClientRect())
+      const first = boxes.findIndex((b) => b.bottom > lr.top)
+      let last = -1
+      boxes.forEach((b, i) => { if (b.top < lr.bottom) last = i })
+      let over = rows.length
+      if (e.clientY < lr.top) over = first
+      else if (e.clientY >= lr.bottom) over = last + 1
+      else {
+        const hit = boxes.findIndex((b) => e.clientY < b.top + b.height / 2)
+        over = Math.min(Math.max(hit < 0 ? rows.length : hit, first), last + 1)
+      }
+      const id = (i: number) => rows[i]?.getAttribute('data-emp') ?? undefined
+      ;(window as unknown as { __atUp?: { before?: string; after?: string } }).__atUp = { before: id(over), after: id(over - 1) }
+    }, { capture: true, once: true })
+  })
+  return async () => (await page.evaluate(() => (window as unknown as { __atUp?: { before?: string; after?: string } }).__atUp))!
+}
+
+/** 等侧栏排好：拖的那个人紧挨在松手那一刻算出的落点上。 */
+async function expectLanded(page: Page, src: string, at: { before?: string; after?: string }) {
+  await expect.poll(async () => {
+    const now = await rowIds(page)
+    if (at.before && at.before !== src) return now.indexOf(at.before) - now.indexOf(src)
+    return now.indexOf(src) - now.indexOf(at.after!)
+  }, { message: `${src} 要落在 ${at.after ?? '最前'} 和 ${at.before ?? '最后'} 之间` }).toBe(1)
+}
+
 async function dragRow(page: Page, row: ReturnType<Page['locator']>, toY: number) {
   const box = (await row.boundingBox())!
   const x = box.x + box.width / 2
@@ -194,9 +232,12 @@ test('V8 滚到中段拖到列表顶缘/总管身上：插在看得见的第一�
   await page.mouse.down()
   await page.mouse.move((await rows.nth(firstIndex + 2).boundingBox())!.x + 100, lr.y - 40, { steps: 8 })
   await expect(page.locator('.drop-line')).toBeVisible()
+  // 机器忙时松手会晚一点：这段时间名单照常自己往上滚，看得见的第一行会换，所以按松手那一刻的画面判
+  await page.waitForTimeout(150)
+  const atUp = await watchRelease(page)
   await page.mouse.up()
-  const now = await rowIds(page)
-  expect(now.indexOf(src.id) + 1).toBe(now.indexOf(firstVisible.id))
+  // 指针在名单上沿以上：落在松手那一刻看得见的第一行前面（没插进看不见的行）
+  await expectLanded(page, src.id, await atUp())
 })
 
 test('V9 拖起员工后按 Esc、在原行上松手：取消排序，也不选中它', async () => {
@@ -251,7 +292,6 @@ test('V10 拖到列表底缘和再往下一点：落点一致，都插在最后�
       })
     )
     const lastIndex = boxes.findLastIndex((b) => b.top < lr.y + lr.height - 1)
-    const lastVisible = boxes[lastIndex]!
     const srcIndex = Math.max(0, lastIndex - 2)
     const src = boxes[srcIndex]!
     const srcBox = (await rows.nth(srcIndex).boundingBox())!
@@ -260,9 +300,13 @@ test('V10 拖到列表底缘和再往下一点：落点一致，都插在最后�
     await page.mouse.down()
     await page.mouse.move(x, lr.y + lr.height + dy, { steps: 8 })
     await expect(page.locator('.drop-line')).toBeVisible()
+    // 机器忙时松手会晚一点：这段时间名单照常自己往下滚，看得见的最后一行会换，所以按松手那一刻的画面判
+    await page.waitForTimeout(150)
+    const atUp = await watchRelease(page)
     await page.mouse.up()
-    const now = await rowIds(page)
-    expect(now.indexOf(src.id)).toBe(now.indexOf(lastVisible.id) + 1)
+    // 拖到名单下面：落在松手那一刻看得见的最后一个人后面；拖到底缘里面 2 像素时指针还在名单里，
+    // 自己滚过之后最后一行可能只露出一截，就按指针在它中线上下落在它前面或后面——都不插进看不见的行
+    await expectLanded(page, src.id, await atUp())
     await L.app.close()
     L = undefined
   }

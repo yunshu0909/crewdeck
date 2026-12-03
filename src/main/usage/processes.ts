@@ -14,7 +14,10 @@ import { collectGarbage } from './gc'
 import { noteSession, processLedgerLine, readBrainProcesses } from './ledger'
 import type { BrainProcessEntry, UsageRoute } from './types'
 
-const PROGRAM_NAMES = /^(claude|codex|dsh|node|bun|deepseek-harness|deepseek)$/i
+// 一看程序名就知道是大脑的命令行：没认出来也照旧记一条「没认出」。
+const BRAIN_PROGRAMS = /^(claude|codex|dsh|deepseek-harness|deepseek)$/i
+// node / bun 只是可能被大脑当运行时：查到大脑会话目录里的文件才进账，员工跑的普通小程序一条不记。
+const RUNTIME_PROGRAMS = /^(node|bun)$/i
 const LSOF_CHUNK = 20
 const RETRY_MS = 5_000
 
@@ -44,6 +47,8 @@ interface Tracked {
   会话号?: string
   大脑?: BrainId
   认下: boolean
+  /** 有大脑凭据、但没认出会话号：才算「没认出」。 */
+  疑似?: boolean
   已查?: boolean
   上次查询?: number
 }
@@ -74,8 +79,10 @@ function alive(pid: number): boolean {
 
 function defaultLsof(pids: number[]): Promise<string | undefined> {
   // 放到子进程里查，别把主进程按住；lsof 有些进程没打开目标文件时也会以非 0 退出，stdout 照样收。
+  // p 进程号、f 文件描述符（cwd/txt 等也在这列）、n 路径、a 打开方式：只把「写打开的普通文件」当凭据，
+  // 员工跑脚本把会话目录当工作目录、或只读打开一份日志，都不算大脑。
   return new Promise((resolve) => {
-    execFile('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-F', 'pn'], {
+    execFile('/usr/sbin/lsof', ['-a', '-p', pids.join(','), '-F', 'pfna'], {
       encoding: 'utf8',
       timeout: 1500,
       maxBuffer: 2 * 1024 * 1024,
@@ -92,35 +99,70 @@ function safePath(file: string): string {
   }
 }
 
-function inside(root: string, file: string): boolean {
-  const rel = path.relative(safePath(root), safePath(file))
+function insideReal(rootReal: string, realFile: string): boolean {
+  const rel = path.relative(rootReal, realFile)
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
-function underCodex(file: string, env: NodeJS.ProcessEnv, home: string): boolean {
-  const root = safePath(codexRoot(env, home))
-  return inside(path.join(root, 'sessions'), file) || inside(path.join(root, 'archived_sessions'), file)
+/** 每轮只算一次大脑会话目录的真实路径；每个候选文件也只解析一次。 */
+function brainRoots(place: Place, env: NodeJS.ProcessEnv, home: string): { codex: string[]; dsh: string[] } {
+  const root = codexRoot(env, home)
+  return {
+    // sessions / archived_sessions 自己也可能是指向别处的链接，两个子目录各自解析一次（不只在 CODEX_HOME 顶层解析）。
+    codex: [safePath(path.join(root, 'sessions')), safePath(path.join(root, 'archived_sessions'))],
+    dsh: dshRoots(place, env, home).map((x) => safePath(x))
+  }
 }
 
-function underDsh(file: string, place: Place, env: NodeJS.ProcessEnv, home: string): boolean {
-  return dshRoots(place, env, home).some((root) => inside(root, file))
+function underAny(roots: string[], realFile: string): boolean {
+  return roots.some((root) => insideReal(root, realFile))
 }
 
-function parseLsof(output: string | undefined): Map<number, string[]> {
-  const map = new Map<number, string[]>()
+interface LsofEntry {
+  名字: string
+  /** lsof 的文件描述符：普通打开的文件是数字，工作目录/程序库是 cwd、txt 这类。 */
+  描述符?: string
+  /** 打开方式：r 读、w 写、u 读写；cwd 这类是空的。 */
+  模式?: string
+}
+
+/** 只认「写打开的普通文件」；替身只给文件名、没给描述符的，按普通文件算。 */
+function writableFile(entry: LsofEntry): boolean {
+  if (!entry.名字) return false
+  if (entry.描述符 === undefined) return true
+  if (!/^\d/.test(entry.描述符)) return false
+  if (entry.模式 === undefined) return true
+  return /[wu]/.test(entry.模式)
+}
+
+function parseLsof(output: string | undefined): Map<number, LsofEntry[]> {
+  const map = new Map<number, LsofEntry[]>()
   if (!output) return map
   let pid: number | undefined
+  let entry: LsofEntry | undefined
   for (const line of output.split('\n')) {
     if (!line) continue
-    if (line.startsWith('p')) {
+    const tag = line[0]
+    if (tag === 'p') {
       const n = Number(line.slice(1))
       if (Number.isInteger(n)) {
         pid = n
+        entry = undefined
         if (!map.has(n)) map.set(n, [])
       }
-    } else if (line.startsWith('n') && pid !== undefined) {
-      const file = line.slice(1)
-      if (file) map.get(pid)!.push(file)
+    } else if (pid !== undefined && tag === 'f') {
+      entry = { 名字: '', 描述符: line.slice(1) }
+      map.get(pid)!.push(entry)
+    } else if (pid !== undefined && tag === 'a' && entry) {
+      entry.模式 = line.slice(1).trim()
+    } else if (pid !== undefined && tag === 'n') {
+      if (entry) {
+        entry.名字 = line.slice(1)
+        entry = undefined
+      } else if (line.slice(1)) {
+        // 老输出/测试替身只给了路径，没有 f、a 行：按普通文件算。
+        map.get(pid)!.push({ 名字: line.slice(1) })
+      }
     }
   }
   return map
@@ -155,7 +197,9 @@ function readProcessLedger(place: Place): Map<string, Tracked> {
       最后看到: typeof o.最后看到 === 'string' ? o.最后看到 : prev?.最后看到 ?? new Date().toISOString(),
       会话号: typeof o.会话号 === 'string' ? o.会话号 : prev?.会话号,
       大脑: o.大脑 ?? prev?.大脑,
-      认下: o.认下 === true || prev?.认下 === true
+      认下: o.认下 === true || prev?.认下 === true,
+      疑似: o.疑似 === true || prev?.疑似 === true ||
+        BRAIN_PROGRAMS.test(typeof o.程序 === 'string' ? o.程序 : prev?.程序 ?? '')
     })
   }
   return out
@@ -267,7 +311,7 @@ export class UsageProcesses {
       const row = byPid.get(pid)
       if (!row) continue
       const program = programOf(row)
-      if (!PROGRAM_NAMES.test(program)) continue
+      if (!BRAIN_PROGRAMS.test(program) && !RUNTIME_PROGRAMS.test(program)) continue
       // 原来要活过 5 秒才查；采样也是 5 秒一次，5～10 秒就结束的命令会整条漏掉。
       // 换成看到候选就立即试一次凭据，没认出的再按 30 秒重查。
       const saved = tracked.get(`${pid}:${row.started}`)
@@ -281,6 +325,9 @@ export class UsageProcesses {
     for (const row of candidates) {
       const root = owner.get(row.pid)!
       const entry = root.entry
+      const program = programOf(row)
+      const key = `${row.pid}:${row.started}`
+      const saved = tracked.get(key)
       let sessionId: string | undefined
       for (const base of claudeRoots) {
         const got = readClaudeProcessSession(base, row.pid)
@@ -289,15 +336,13 @@ export class UsageProcesses {
           break
         }
       }
-      const key = `${row.pid}:${row.started}`
-      const saved = tracked.get(key)
       if (sessionId) {
         if (!this.record(entry, row, sessionId, 'claude')) continue
         tracked.set(key, {
           员工: entry.员工,
           员工身份: entry.员工身份,
           名字: entry.名字,
-          程序: programOf(row),
+          程序: program,
           进程号: row.pid,
           启动时刻: row.started,
           最后看到: this.now().toISOString(),
@@ -307,32 +352,47 @@ export class UsageProcesses {
         recognized += 1
         continue
       }
-      // Claude 进程只认 sessions/<pid>.json，不走 lsof。
-      if (/^claude$/i.test(programOf(row))) continue
+      // Claude 进程只认 sessions/<pid>.json，不走 lsof；没查到会话也照「真像大脑」记一条没认出，之后每轮再试。
+      if (/^claude$/i.test(program)) {
+        if (!saved) {
+          tracked.set(key, {
+            员工: entry.员工,
+            员工身份: entry.员工身份,
+            名字: entry.名字,
+            程序: program,
+            进程号: row.pid,
+            启动时刻: row.started,
+            最后看到: this.now().toISOString(),
+            认下: false,
+            疑似: true
+          })
+          this.recordUnresolved(entry, row)
+        } else {
+          saved.最后看到 = this.now().toISOString()
+          saved.已查 = true
+        }
+        continue
+      }
       const nowMs2 = this.now().getTime()
       if (!saved?.上次查询 || nowMs2 - saved.上次查询 >= RETRY_MS) unresolved.push(row)
       if (!saved) {
-        tracked.set(key, {
+        const fresh: Tracked = {
           员工: entry.员工,
           员工身份: entry.员工身份,
           名字: entry.名字,
-          程序: programOf(row),
+          程序: program,
           进程号: row.pid,
           启动时刻: row.started,
           最后看到: this.now().toISOString(),
           认下: false
-        })
-        processLedgerLine(this.place, {
-          时间: this.now().toISOString(),
-          员工: entry.员工,
-          员工身份: entry.员工身份,
-          名字: entry.名字,
-          程序: programOf(row),
-          进程号: row.pid,
-          启动时刻: row.started,
-          最后看到: this.now().toISOString(),
-          认下: false
-        })
+        }
+        tracked.set(key, fresh)
+        // 程序名本身就是大脑：认不出会话也算「真像大脑却没认出来」。
+        // node / bun 先不写账，等 lsof 查到大凭据再说；普通小程序到此为止。
+        if (BRAIN_PROGRAMS.test(program)) {
+          this.recordUnresolved(entry, row)
+          fresh.疑似 = true
+        }
       } else {
         saved.最后看到 = this.now().toISOString()
         saved.已查 = true
@@ -345,27 +405,37 @@ export class UsageProcesses {
     const chunk = unresolved.slice(0, LSOF_CHUNK)
     if (chunk.length) {
       const pendingPaths = this.lsof(chunk.map((x) => x.pid))
-      const paths = parseLsof(isPromise(pendingPaths) ? await wait(pendingPaths) : pendingPaths)
+      const entries = parseLsof(isPromise(pendingPaths) ? await wait(pendingPaths) : pendingPaths)
+      const roots = brainRoots(this.place, this.env, this.home)
       for (const row of chunk) {
         const t = tracked.get(`${row.pid}:${row.started}`)
         if (t) t.上次查询 = this.now().getTime()
         const root = owner.get(row.pid)!
         const entry = root.entry
-        const seen = paths.get(row.pid) ?? []
+        const seen = entries.get(row.pid) ?? []
         let sessionId: string | undefined
         let brain: BrainId | undefined
+        let brainFile = false
         for (const file of seen) {
-          const real = safePath(file)
-          if (/\.jsonl$/i.test(real) && underCodex(real, this.env, this.home)) {
+          // 工作目录、程序库、只读打开的文件都不算：必须是这个进程自己写打开的大脑文件。
+          if (!writableFile(file)) continue
+          const real = safePath(file.名字)
+          const inCodex = underAny(roots.codex, real)
+          const inDsh = underAny(roots.dsh, real)
+          if (inCodex && /\.jsonl$/i.test(real)) {
+            brainFile = true
             sessionId = codexFileSessionId(real) || extractCodexSessionId(real)
             brain = 'codex'
             break
           }
-          if (/\/session\.lock$/i.test(real) && underDsh(real, this.place, this.env, this.home)) {
+          if (inDsh && /\/session\.lock$/i.test(real)) {
+            brainFile = true
             sessionId = path.basename(path.dirname(real))
             brain = 'dsh'
             break
           }
+          // 会话目录里别的文件（比如 Codex 的状态文件）：认不出会话号，但这条进程确实像大脑。
+          if (inCodex || inDsh) brainFile = true
         }
         if (sessionId && brain && this.record(entry, row, sessionId, brain)) {
           const t = tracked.get(`${row.pid}:${row.started}`)
@@ -375,6 +445,13 @@ export class UsageProcesses {
             t.大脑 = brain
           }
           found += 1
+        } else if (brainFile) {
+          // 找到了大脑的会话目录却对不上会话：这才是真的「没认出」，记一条，别每轮重复记。
+          const t = tracked.get(`${row.pid}:${row.started}`)
+          if (t && !t.疑似) {
+            this.recordUnresolved(entry, row)
+            t.疑似 = true
+          }
         }
       }
     }
@@ -382,9 +459,29 @@ export class UsageProcesses {
 
     let unresolvedCount = 0
     for (const entry of tracked.values()) {
-      if (!entry.认下 && byPid.has(entry.进程号)) unresolvedCount += 1
+      if (!entry.认下 && entry.疑似 && byPid.has(entry.进程号)) unresolvedCount += 1
     }
     return { 认下: recognized, 没认出: unresolvedCount, 毫秒: Math.max(0, Date.now() - startedAt - waited) }
+  }
+
+  /** 记一条「真像大脑、但没认出会话号」；只记一次，重启后靠账行里的「疑似」不再重复。 */
+  private recordUnresolved(entry: RootEntry, row: ProcessInfo): void {
+    try {
+      processLedgerLine(this.place, {
+        时间: this.now().toISOString(),
+        员工: entry.员工,
+        员工身份: entry.员工身份,
+        名字: entry.名字,
+        程序: programOf(row),
+        进程号: row.pid,
+        启动时刻: row.started,
+        最后看到: this.now().toISOString(),
+        疑似: true,
+        认下: false
+      })
+    } catch {
+      // 进程账写不下不影响主流程
+    }
   }
 
   private record(entry: RootEntry, row: ProcessInfo, sessionId: string, brain: BrainId): boolean {

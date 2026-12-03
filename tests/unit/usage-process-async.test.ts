@@ -26,7 +26,8 @@ const nowAt = (iso: string) => () => new Date(iso)
 describe('用量看进程走异步 ps', () => {
   it('默认快照不阻塞主线程，自检毫秒只算真正被占用的时间', async () => {
     ps.output = PS_ROWS
-    ps.delay = 120
+    // 等 ps 的时间放到 600 毫秒，和「被占用」的门槛差得远：机器忙时被别的进程抢占几百毫秒也分得清（#52）
+    ps.delay = 600
     const place = tempPlace()
     const proc = new UsageProcesses({
       place,
@@ -39,12 +40,12 @@ describe('用量看进程走异步 ps', () => {
     const started = Date.now()
     const result = await proc.poll()
     clearInterval(timer)
-    // 假 ps 要 120 毫秒才回来：这段时间里主线程应该还能跑定时器。
-    expect(Date.now() - started).toBeGreaterThanOrEqual(100)
+    // 假 ps 要 600 毫秒才回来：这段时间里主线程应该还能跑定时器。
+    expect(Date.now() - started).toBeGreaterThanOrEqual(590)
     expect(ticks).toBeGreaterThanOrEqual(3)
     expect(execFile).toHaveBeenCalled()
     expect(execFileSync).not.toHaveBeenCalled()
-    expect(result.毫秒).toBeLessThan(50)
+    expect(result.毫秒).toBeLessThan(300)
     expect(result.认下).toBe(0)
   })
 
@@ -72,11 +73,11 @@ describe('用量看进程走异步 ps', () => {
       env: { ...process.env },
       home: place.root,
       snapshot: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 120))
+        await new Promise((resolve) => setTimeout(resolve, 600))
         return []
       }
     })
     const idle = await waiting.poll()
-    expect(idle.毫秒).toBeLessThan(30)
+    expect(idle.毫秒).toBeLessThan(300)
   })
 })

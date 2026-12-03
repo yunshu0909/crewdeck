@@ -240,10 +240,12 @@ describe('第二轮审核补的几条', () => {
     expect(parts.join('').trimEnd()).toBe(text.trimEnd())
     const fences = parts.map((p) => (p.match(/^```/gm) ?? []).length)
     expect(fences.every((n) => n % 2 === 0)).toBe(true)
-    const t0 = Date.now()
+    // 量这段排版自己用掉的处理器时间，不量钟表：几套测试一起跑、机器忙时钟表会被别的进程拉长好几倍（#52）
+    const cpu0 = process.cpuUsage()
     const links = parts.flatMap((p) => JSON.stringify(parseMarkdown(p)).match(/"t":"link"/g) ?? [])
+    const cpu = process.cpuUsage(cpu0)
     expect(links.length).toBeGreaterThanOrEqual(2)
-    expect(Date.now() - t0).toBeLessThan(8000)
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(8000)
   })
 
   it('F19 太深的 json 不缩进（原样给），免得放大成天文数字', () => {

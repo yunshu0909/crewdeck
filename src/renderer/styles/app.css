@@ -215,6 +215,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .att-sent { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .att-sent:last-child { margin-bottom: 0; }
 .att-img { max-width: 220px; max-height: 160px; border-radius: 10px; display: block; }
+.att-open { display: block; border-radius: 10px; cursor: pointer; }
+.att-open:hover .att-img { opacity: 0.9; }
 .att-file { padding: 3px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.18); font-size: 12.5px; word-break: break-all; }
 .att-file.lost { opacity: 0.75; }
 .input-note { margin: -8px 24px 12px; font-size: 12px; }

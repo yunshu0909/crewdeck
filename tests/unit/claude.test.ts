@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFailed } from 'vitest'
 import { ClaudeBrain } from '../../src/main/brains/claude'
 import type { BrainEvent } from '../../src/main/brains/types'
 import { fakeEnv, until } from './brain-helpers'
@@ -16,6 +16,12 @@ async function boot(extra: Record<string, string> = {}, opts: { resume?: string;
   brain = new ClaudeBrain(FAKE_CLAUDE, { ...f.env, ANTHROPIC_API_KEY: 'sk-ant-should-not-pass', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' })
   const events: BrainEvent[] = []
   brain.onEvent((e) => events.push(e))
+  // 挂了打出用时和最后收到的事件：分得清是起得慢、真卡在哪一步，还是电脑睡着（#52：只靠加长等待会把真卡死盖住）
+  const t0 = Date.now()
+  onTestFailed(() => {
+    const tail = events.slice(-12).map((e) => JSON.stringify(e).slice(0, 200))
+    console.error(`[claude 测试挂了] 起假程序后 ${Date.now() - t0} 毫秒，共收到 ${events.length} 个事件，最后几个：\n${tail.join('\n') || '（一个都没有）'}`)
+  })
   const info = await brain.open()
   const s = await brain.start({
     cwd: f.mark,

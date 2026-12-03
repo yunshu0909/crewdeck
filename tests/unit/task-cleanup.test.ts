@@ -21,6 +21,9 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+// 进程记号每次运行都要独有：清理器按记号扫全机，写死的记号在两套测试同时跑时会收掉另一套的进程（#52）
+const tokenOf = (name: string) => `${name}-${crypto.randomUUID()}`
+
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0)
@@ -183,20 +186,21 @@ it('五步脚本在收尾期一步步起新进程组，退出前也全部收掉'
 
 it('崩溃重开：清理期间新起的独立进程组后代也要收掉', async () => {
   const { place } = setup()
+  const token = tokenOf('上一件')
   const childFile = path.join(place.root, '清理期后代.pid')
   const leader = spawn(process.execPath, ['-e', [
     "const { spawn } = require('node:child_process')",
     "const fs = require('node:fs')",
     "setTimeout(() => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); c.unref(); fs.writeFileSync(process.env.CHILD_FILE, String(c.pid)) }, 100)",
     "setInterval(() => {}, 1000)"
-  ].join('\n')], { detached: true, env: { ...process.env, CHILD_FILE: childFile, CREWDECK_TASK_TOKEN: '上一件' }, stdio: 'ignore' })
+  ].join('\n')], { detached: true, env: { ...process.env, CHILD_FILE: childFile, CREWDECK_TASK_TOKEN: token }, stdio: 'ignore' })
   if (leader.pid) pids.push(leader.pid)
   const [started, command] = [execFileSync('ps', ['-o', 'lstart=', '-p', String(leader.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim(),
     execFileSync('ps', ['-o', 'comm=', '-p', String(leader.pid)], { encoding: 'utf8' }).trim()]
   const record: ProcessInfo = { pid: leader.pid!, ppid: 1, group: leader.pid!, started, command }
   fs.mkdirSync(place.state, { recursive: true })
   fs.writeFileSync(path.join(place.state, '子活进程.json'), JSON.stringify([
-    { run: '上一件', brain: 'claude', groups: [leader.pid], processes: [record] }
+    { run: token, brain: 'claude', groups: [leader.pid], processes: [record] }
   ]))
   const lane = new TaskRunner(place, () => { throw new Error('只测清理') })
   try {
@@ -214,13 +218,14 @@ it('崩溃重开：清理期间新起的独立进程组后代也要收掉', asyn
 
 it('崩溃重开：旧记录里的组号被系统分给别的程序时，不按旧账杀它', async () => {
   const { place } = setup()
+  const token = tokenOf('上一件')
   // 一个和旧记录无关的进程，自己占一个进程组；旧记录恰好吃同一个组号
   const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
   if (stranger.pid) pids.push(stranger.pid)
   await until(() => alive(stranger.pid!), 3000)
   fs.mkdirSync(place.state, { recursive: true })
   fs.writeFileSync(path.join(place.state, '子活进程.json'), JSON.stringify([{
-    run: '上一件', brain: 'claude', groups: [stranger.pid],
+    run: token, brain: 'claude', groups: [stranger.pid],
     processes: [{ pid: stranger.pid, ppid: 1, group: stranger.pid, started: '上一次的启动时间', command: 'old-brain' }]
   }]))
   const lane = new TaskRunner(place, () => { throw new Error('只测清理') })
@@ -228,7 +233,7 @@ it('崩溃重开：旧记录里的组号被系统分给别的程序时，不按�
     await lane.recover()
     expect(alive(stranger.pid!)).toBe(true)
     const left = fs.readFileSync(path.join(place.state, '子活进程.json'), 'utf8')
-    expect(left).not.toContain('上一件')
+    expect(left).not.toContain(token)
   } finally {
     await lane.shutdown()
   }
@@ -236,6 +241,7 @@ it('崩溃重开：旧记录里的组号被系统分给别的程序时，不按�
 
 it('崩溃重开：旧账只剩组号、带头进程已经没了，不按组号杀无关进程', async () => {
   const { place } = setup()
+  const token = tokenOf('上一件')
   const childFile = path.join(place.root, '组员.pid')
   const leader = spawn(process.execPath, ['-e', [
     "const { spawn } = require('node:child_process')",
@@ -252,7 +258,7 @@ it('崩溃重开：旧账只剩组号、带头进程已经没了，不按组号�
   const record: ProcessInfo = { pid: leader.pid!, ppid: 1, group: leader.pid!, started: '上一次', command: 'node' }
   fs.mkdirSync(place.state, { recursive: true })
   fs.writeFileSync(path.join(place.state, '子活进程.json'), JSON.stringify([
-    { run: '上一件', brain: 'claude', groups: [leader.pid], processes: [record] }
+    { run: token, brain: 'claude', groups: [leader.pid], processes: [record] }
   ]))
   const lane = new TaskRunner(place, () => { throw new Error('只测清理') })
   try {
@@ -268,15 +274,16 @@ it('崩溃重开：旧账只剩组号、带头进程已经没了，不按组号�
 
 it('崩溃重开清理旧活时新派的活，登记不被清空', async () => {
   const { place } = setup()
+  const token = tokenOf('旧活')
   const oldLeader = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-    detached: true, env: { ...process.env, CREWDECK_TASK_TOKEN: '旧活' }, stdio: 'ignore'
+    detached: true, env: { ...process.env, CREWDECK_TASK_TOKEN: token }, stdio: 'ignore'
   })
   if (oldLeader.pid) pids.push(oldLeader.pid)
   const [started, command] = [execFileSync('ps', ['-o', 'lstart=', '-p', String(oldLeader.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim(),
     execFileSync('ps', ['-o', 'comm=', '-p', String(oldLeader.pid)], { encoding: 'utf8' }).trim()]
   fs.mkdirSync(place.state, { recursive: true })
   fs.writeFileSync(path.join(place.state, '子活进程.json'), JSON.stringify([{
-    run: '旧活', brain: 'claude', groups: [oldLeader.pid],
+    run: token, brain: 'claude', groups: [oldLeader.pid],
     processes: [{ pid: oldLeader.pid, ppid: 1, group: oldLeader.pid, started, command }]
   }]))
   const fresh = new SpawnBrain()

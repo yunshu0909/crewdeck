@@ -33,6 +33,7 @@ log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.ar
 let reqId = 1000
 const waiting = new Map()
 let current = null // { id: 请求号, sessionId, timer }
+let starting = null // 收到了这句、还没开始这一轮：{ cancelled }；这段时间来的停下记在这里
 let sessions = 0
 const route = (provider, model) => JSON.stringify([provider, model])
 const flash = route('deepseek-official', 'deepseek-flash')
@@ -57,6 +58,8 @@ const stateOf = (sessionId) => {
 }
 let newDelay = Number(process.env.FAKE_DSH_NEW_DELAY) || 0
 let controlDelay = Number(process.env.FAKE_DSH_CONTROL_DELAY) || 0
+// 收到这句到开始这一轮之间隔多久（默认 20 毫秒）；测试拉长它来看这段时间里点停下
+const promptDelay = Number(process.env.FAKE_DSH_PROMPT_DELAY) || 20
 const effortsFor = (value) => {
   try {
     const provider = JSON.parse(value)[0]
@@ -386,7 +389,17 @@ rl.on('line', (line) => {
         return out({ id: m.id, error: { code: -32000, message: process.env.FAKE_DSH_TURN_ERROR ?? 'fake: unauthorized' } })
       }
       // 只按你说的那句判断（前面拼的员工说明不算）
-      setTimeout(() => runPrompt(m.id, m.params.sessionId, text.split('\n---\n').at(-1).trim()), 20)
+      const start = { cancelled: false }
+      starting = start
+      setTimeout(() => {
+        if (starting === start) starting = null
+        // 还没开始就被停下：这一轮一开始就按「被打断」结束（真程序收到停下也是马上回 cancelled）
+        if (start.cancelled) {
+          current = { id: m.id, sessionId: m.params.sessionId }
+          return finish('cancelled')
+        }
+        runPrompt(m.id, m.params.sessionId, text.split('\n---\n').at(-1).trim())
+      }, promptDelay)
       return
     }
     case 'session/cancel':
@@ -396,6 +409,7 @@ rl.on('line', (line) => {
         current.cancelThen = undefined
         then()
       } else if (current) finish('cancelled')
+      else if (starting) starting.cancelled = true
       return
     default:
       if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'fake: unknown method' } })

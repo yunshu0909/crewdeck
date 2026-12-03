@@ -95,13 +95,23 @@ describe('0.1 留下的：命令输出打码', () => {
     expect(r).toContain('最后一行')
   })
 
-  it('O2 很宽的日志（500 行、每行 1900 字）打码三秒内做完（不卡死）', async () => {
+  it('O2 很宽的日志（500 行、每行 1900 字）打码结果对、不卡死', async () => {
     const { redactOutput } = await import('../../src/main/conversation/redact')
     const line = 'aB3'.repeat(633)
-    const out = Array.from({ length: 500 }, () => line).join('\n')
-    const t0 = Date.now()
-    redactOutput(out)
-    // 防的是打码卡死（那会是几秒到几分钟）：单跑约 0.3～0.5 秒；整套几路一起跑、机器忙时会过 1 秒，门槛放到 3 秒
-    expect(Date.now() - t0).toBeLessThan(3000)
+    const lines = Array.from({ length: 500 }, () => line)
+    // 埋一个要打掉的值、一行该留的正常字，验打码结果本身
+    lines[480] = `${'aB3'.repeat(600)} password: "SyntheticWide99"`
+    lines[499] = '最后一行照留'
+    const out = lines.join('\n')
+    // 量这段打码自己用掉的处理器时间，不量钟表：几套测试一起跑、机器忙时钟表会被别的进程拉长（#52 那次 3.23 秒），
+    // 处理器时间不会。防的是打码卡死（那会是几秒到几分钟的处理器时间）；单跑约 0.3～0.5 秒。
+    const cpu0 = process.cpuUsage()
+    const r = redactOutput(out)
+    const cpu = process.cpuUsage(cpu0)
+    expect(r).not.toContain('SyntheticWide99')
+    expect(r.split('\n')).toHaveLength(40)
+    expect(r.split('\n').at(-1)).toBe('最后一行照留')
+    expect(r.split('\n').at(-2)).toBe(line)
+    expect((cpu.user + cpu.system) / 1000).toBeLessThan(3000)
   })
 })

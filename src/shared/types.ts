@@ -286,6 +286,8 @@ export interface CrewdeckApi {
   pathOf(file: File): string
   /** 对话里「你」那条第几个附件的小图（图片才有；原文件找不到给空）。 */
   thumb(id: string, 序号: number, 第几个: number): Promise<{ 图?: string; 没了?: boolean }>
+  /** 点对话里「你」那条的图片缩略图：照记录认出原图，用系统默认程序打开；原文件不在了给 没了。 */
+  openImage(id: string, 序号: number, 第几个: number): Promise<{ ok?: true; 没了?: true; 打不开?: string }>
   createDemo(): Promise<EmployeeSummary[]>
   /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>

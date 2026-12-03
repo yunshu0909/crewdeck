@@ -20,6 +20,7 @@ const api: CrewdeckApi = {
     }
   },
   thumb: (id, seq, i) => ipcRenderer.invoke('crewdeck:thumb', id, seq, i),
+  openImage: (id, seq, i) => ipcRenderer.invoke('crewdeck:open-image', id, seq, i),
   setRoutine: (id, 任务, 开着) => ipcRenderer.invoke('crewdeck:set-routine', id, 任务, 开着),
   removeEmployee: (id) => ipcRenderer.invoke('crewdeck:remove', id),
   restoreChief: () => ipcRenderer.invoke('crewdeck:restore-chief'),

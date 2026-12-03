@@ -31,6 +31,8 @@ const PS_ARGS = ['-axo', 'pid=,ppid=,pgid=,lstart=,comm=']
 const PS_OPTIONS = {
   encoding: 'utf8', timeout: 1500, env: { ...process.env, LC_ALL: 'C' }
 } as const
+// 按记号收后代最多扫几轮：一直有新进程冒出来的，到顶照实报「还没收干净」，交给下一次收尾
+const TAG_ROUNDS = 20
 
 export function parseRows(output: string): ProcessInfo[] | undefined {
   const rows: ProcessInfo[] = []
@@ -247,47 +249,72 @@ export class TaskProcesses {
     // 常见情况：帮手已经先退了、清单也空了。只补一次记号扫描（收它起完就撒手的后代）
     if (!(this.records.get(run)?.processes.length ?? 0) && !(this.records.get(run)?.groups.length ?? 0) &&
       !(this.pending.get(run)?.size ?? 0)) {
-      await this.killTagged(run)
-      return this.collect() && this.release(run)
+      return await this.killTagged(run) && this.collect() && this.release(run)
     }
     await Promise.allSettled(waits)
     waits = []
     await this.killTagged(run)
     tick()
     if (waits.length) await Promise.allSettled(waits)
-    await this.killTagged(run)
-    return this.collect() && this.release(run)
+    return await this.killTagged(run) && this.collect() && this.release(run)
   }
 
-  /** 后台帮手和它起的后代都带着这一件的记号：收尾时按记号扫一遍，换过进程组的也找得到。 */
-  private scanTagged(run: string): number[] {
-    if (!this.live) return []
-    let out = ''
-    try {
-      out = execFileSync('ps', ['eww', '-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-    } catch {
-      return []
-    }
-    const needle = `CREWDECK_TASK_TOKEN=${run}`
-    const pids: number[] = []
-    for (const line of out.split('\n')) {
-      if (!line.includes(needle)) continue
-      const pid = Number(line.trim().split(/\s+/)[0])
-      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) pids.push(pid)
-    }
-    return pids
-  }
-
-  private async killTagged(run: string): Promise<void> {
-    const pids = this.scanTagged(run)
-    for (const pid of pids) {
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        // 已经没了
+  /**
+   * 后台帮手和它起的后代都带着这一件的记号：收尾时按记号扫一遍，换过进程组的也找得到。
+   * 扫全机要零点几秒，异步跑、不按住主进程；扫不了（ps 出错、超时）交回 undefined。
+   */
+  private scanTagged(run: string): Promise<number[] | undefined> {
+    if (!this.live) return Promise.resolve([])
+    return new Promise((resolve) => {
+      const done = (out: string | undefined) => {
+        if (out === undefined) return resolve(undefined)
+        const needle = `CREWDECK_TASK_TOKEN=${run}`
+        const pids: number[] = []
+        for (const line of out.split('\n')) {
+          if (!line.includes(needle)) continue
+          const pid = Number(line.trim().split(/\s+/)[0])
+          if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) pids.push(pid)
+        }
+        resolve(pids)
       }
+      try {
+        execFile('/bin/ps', ['eww', '-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 10000 },
+          (error, out) => done(error ? undefined : String(out)))
+      } catch {
+        done(undefined)
+      }
+    })
+  }
+
+  /**
+   * ps 先拿进程名单、再一个个读记号：扫到之后、杀掉之前它又起的下一步，这一遍看不见；读到它之前就退了的那一步，
+   * 这一遍也没有记号。所以杀过东西之后要连着两遍扫空（中间隔一小会儿）才算干净，最多 TAG_ROUNDS 遍；
+   * 到顶还有返回 false，照「还没收干净」报。
+   */
+  private async killTagged(run: string): Promise<boolean> {
+    let killed = false
+    let quiet = 0
+    for (let round = 0; round < TAG_ROUNDS; round++) {
+      const pids = await this.scanTagged(run)
+      // 扫不了：还没杀过东西的照旧当没扫到（不卡住收尾）；杀过的确认不了，照「还没收干净」报
+      if (!pids) return !killed
+      if (!pids.length) {
+        if (!killed || ++quiet >= 2) return true
+        await new Promise((r) => setTimeout(r, 100))
+        continue
+      }
+      killed = true
+      quiet = 0
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGKILL')
+        } catch {
+          // 已经没了
+        }
+      }
+      await Promise.all(pids.map((pid) => this.wait(pid, () => true)))
     }
-    await Promise.all(pids.map((pid) => this.wait(pid, () => true)))
+    return false
   }
 
   release(run: string): boolean {

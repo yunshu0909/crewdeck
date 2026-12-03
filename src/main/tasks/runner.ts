@@ -73,7 +73,8 @@ export class TaskRunner {
   private closing = false
   private recovery?: Promise<void>
   private recovering = false
-  private reclaiming = new Set<string>()
+  /** 正在补收的那几件：记着补收本身，退出时要等它收完。 */
+  private reclaiming = new Map<string, Promise<boolean>>()
 
   constructor(private place: Place, private make: MakeTaskBrain, options: ProcessOptions & {
     now?: () => number
@@ -118,12 +119,16 @@ export class TaskRunner {
     // 这一次还没收干净（收尾期又起了后代）：退出前再收一轮，别拿着 exited: false 就走
     await Promise.all(lanes.map(async (lane, i) => {
       const done = settled[i]
-      if (done?.status !== 'fulfilled' || done.value?.exited !== false || this.reclaiming.has(lane.token)) return
-      this.reclaiming.add(lane.token)
+      if (done?.status !== 'fulfilled' || done.value?.exited !== false) return
+      // 心跳正在补收：等它收完；收干净了就放，没收干净再收一轮
+      const running = this.reclaiming.get(lane.token)
+      if (running && await running.catch(() => false)) return lane.release()
+      const job = this.processes.drain(lane.token)
+      this.reclaiming.set(lane.token, job)
       try {
-        if (await this.processes.drain(lane.token)) lane.release()
+        if (await job) lane.release()
       } finally {
-        this.reclaiming.delete(lane.token)
+        if (this.reclaiming.get(lane.token) === job) this.reclaiming.delete(lane.token)
       }
     }))
     await this.recovery
@@ -137,10 +142,13 @@ export class TaskRunner {
         for (const lane of this.lanes.values()) {
           if (!lane.draining || lane.releaseAt !== undefined || this.reclaiming.has(lane.token)) continue
           // 收尾期又认领到新后代：接着扫、接着等，别让它一直占着名字或活过退出
-          this.reclaiming.add(lane.token)
-          void this.processes.drain(lane.token).then((exited) => {
+          const job = this.processes.drain(lane.token)
+          this.reclaiming.set(lane.token, job)
+          void job.then((exited) => {
             if (exited) lane.releaseAt = scanned + EXIT_GRACE_MS
-          }).finally(() => this.reclaiming.delete(lane.token))
+          }).finally(() => {
+            if (this.reclaiming.get(lane.token) === job) this.reclaiming.delete(lane.token)
+          })
         }
       })
     }

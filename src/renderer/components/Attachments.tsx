@@ -63,7 +63,24 @@ function Thumb(props: { id: string; seq: number; when: string; i: number; a: Att
       live = false
     }
   }, [k, props.id, props.seq, props.i])
-  if (r?.图) return <img className="att-img" src={r.图} alt={props.a.名字} title={props.a.名字} />
+  if (r?.图) return (
+    <button
+      type="button"
+      className="att-open"
+      onClick={() => {
+        window.crewdeck.openImage(props.id, props.seq, props.i).then(
+          (x) => {
+            if (x?.没了) setR({ 没了: true })
+          },
+          () => undefined // 打不开也只是没反应，页面不报错
+        )
+      }}
+      title={`${props.a.名字}（点开看原图）`}
+      aria-label={`打开原图 ${props.a.名字}`}
+    >
+      <img className="att-img" src={r.图} alt={props.a.名字} />
+    </button>
+  )
   if (r?.没了) return <span className="att-file lost">{props.a.名字}（原文件已找不到）</span>
   return <span className="att-file">{props.a.名字}</span>
 }

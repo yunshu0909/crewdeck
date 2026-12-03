@@ -76,7 +76,9 @@ it.each(['claude', 'codex'] as const)('%s 两条并行只留自己的记录；�
   expect(lost?.normal).toBe(false)
   expect(lost?.outcome.结果).toBe('出错停住')
   expect(readLog(dir).entries).toEqual([])
-}, 18000)
+  // 一条测试里先后起 4 次真的假大脑进程，还要等两次各 2 秒的退出宽限：三套整套同时跑、负载上百时单跑这一条就要约 15 秒，原来 18 秒的上限三套全挂（#52）。
+  // 这里没有「等某件事发生」的短等待可放宽，整条的上限按顺序走完的实际用时给足
+}, 40000)
 
 class FakeBrain implements Brain {
   readonly id = 'claude'
