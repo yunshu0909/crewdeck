@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 4 件：通知、没看的点、程序坞（计划 v08-notify 的 N1～N6）
 // 测试模式不弹真的系统通知：主进程把要弹的、程序坞数字、退出前问的那一句写进 CREWDECK_NOTIFY_LOG
@@ -90,12 +90,13 @@ test('N7 它边干边问再补一句：通知正文是题面，不是补的那�
   expect(s.read().find((x) => x.通知)).toMatchObject({ 通知: { 种类: '问了你', 标题: '甲员工', 正文: '船帆选猫还是狗？' } })
 })
 
-test('N4 设置里关掉「员工做完了」：做完了不弹，问了你照弹；关掉程序坞：数字是 0', async () => {
+test('N4 设置窗口里关掉「员工做完了」：做完了不弹，问了你照弹；关掉程序坞：数字是 0', async () => {
   const s = await setup()
-  await s.page.getByRole('button', { name: '设置' }).click()
-  await s.page.getByRole('switch', { name: '员工做完了' }).click()
-  await s.page.getByRole('switch', { name: '程序坞图标上显示没看的数' }).click()
-  await s.page.keyboard.press('Escape')
+  const settings = await openSettings(s)
+  await settings.getByRole('button', { name: '通知', exact: true }).click()
+  await settings.getByRole('switch', { name: '员工做完了' }).click()
+  await settings.getByRole('switch', { name: '程序坞图标上显示没看的数' }).click()
+  await settings.close()
   await sayThenLeave(s.page, '你好')
   await s.page.waitForTimeout(800)
   expect(s.read().filter((x) => x.通知)).toHaveLength(0)

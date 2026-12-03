@@ -56,7 +56,7 @@ export interface AskDetail {
 
 export type AskAnswer = { 允许: boolean } | { 回答: Record<string, string> }
 
-export type StepKind = '命令' | '改文件' | '其他'
+export type StepKind = '命令' | '读文件' | '改文件' | '其他'
 
 export type BrainEvent =
   /** 开会话、起进程之后才知道的信息（实际在用的模型）。 */

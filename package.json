@@ -1,7 +1,7 @@
 {
   "name": "crewdeck",
   "productName": "Crewdeck",
-  "version": "0.9.5",
+  "version": "0.9.8",
   "private": true,
   "description": "Crewdeck：AI 员工办公室。在官方命令行外面加模块，不反代任何产品。",
   "license": "MIT",

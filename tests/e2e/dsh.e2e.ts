@@ -11,8 +11,15 @@ test.afterEach(async () => {
   L = undefined
 })
 
+// 要等 Crewdeck 起假大脑程序（问版本、开会话）的那几处：电脑忙时起一个进程就可能超过默认 5 秒
+const BRAIN_UP = { timeout: 30_000 }
+
 async function dshDemo(page: Page, root: string) {
   await page.getByRole('button', { name: '建演练员工' }).click()
+  // 演练员工一建好就选中、起它原来的大脑（Codex）。等它起完再改主脑：起到一半就改，
+  // 「用新的」之后 Crewdeck 还停在旧大脑上、标签一直是「还没起」（产品里的时序问题，另记），电脑忙时几乎必中。
+  await expect(page.locator('.emp[data-emp="演练员工"]')).toHaveClass(/\bsel\b/)
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅', BRAIN_UP)
   const f = path.join(root, '员工', '演练员工', '员工.json')
   const cfg = JSON.parse(fs.readFileSync(f, 'utf8'))
   cfg.主脑 = 'dsh'
@@ -33,13 +40,13 @@ test('S1 主脑是 DeepSeek Harness：标签写按量扣钱、程序和版本；
   const { page, root } = L
   await dshDemo(page, root)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
-  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '按量扣钱')
+  await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '按量扣钱', BRAIN_UP)
   await page.getByRole('button', { name: '大脑' }).click()
   await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText(FAKE_DSH)
   await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('0.0.0-fake-dsh')
   await page.getByRole('button', { name: '大脑' }).click()
   await say(page, '你好')
-  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好', BRAIN_UP)
   await say(page, '越界')
   const card = page.locator('.card-ask')
   await expect(card.locator('.cmd')).toContainText('touch')

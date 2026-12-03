@@ -1,6 +1,7 @@
 // 主进程和页面共用的约定。只放数据的样子，不放逻辑。
 
 import type { TurnOutcome } from './outcome'
+import type { 名册结果, 关于信息, 用量查询, 用量页 } from './usage'
 export type { TurnOutcome } from './outcome'
 
 export const BRAIN_IDS = ['claude', 'codex', 'dsh'] as const
@@ -124,8 +125,9 @@ export interface Runtime {
   接上了?: BrainId[]
   /** 你给现在这个大脑选的模型、思考等级（没选就照它自己的设置）。 */
   选的?: { 模型?: string; 思考?: string }
-  /** 现在这个大脑能选什么（Claude Code、DeepSeek Harness 是固定名单；Codex 看「大脑.可选模型」）。 */
-  能选?: { 模型: string[]; 思考: string[] }
+  /** 现在这个大脑能选什么（Claude Code、DeepSeek Harness 是固定名单；Codex 看「大脑.可选模型」）。
+   *  版本：Claude Code 每个简称最近见过的实际版本（简称→全名，没见过的不写）。 */
+  能选?: { 模型: string[]; 思考: string[]; 版本?: Record<string, string> }
 }
 
 export type CardAnswer = { 允许: boolean } | { 回答: Record<string, string> }
@@ -148,6 +150,8 @@ export type Live = { 员工: string } & (
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | { t: 'unseen'; 名单: string[] }
   | { t: 'go' }
+  /** Claude Code 简称对应的实际版本更新了（不属于哪个员工，员工 为空）。 */
+  | { t: 'model-versions'; 版本: Record<string, string> }
 )
 
 export type EntryKind = '你' | '员工' | '过程' | '确认' | '记住' | '标记'
@@ -201,6 +205,8 @@ export interface LogEntry {
   内容: unknown
   /** 「你」那条带的附件（你打的字还是放在内容里）。 */
   附件?: Attachment[]
+  /** 翻译过的大脑报错：英文原文留在这里（只进原始记录，界面不显示）。 */
+  原文?: string
   /** 到点由 Crewdeck 替你发的那一句（例行任务）；补跑的带「补跑」。 */
   例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }
   /** 「员工」那条回话里带的选择题（Codex 边干边问的）：题面和可点的选项。 */
@@ -268,6 +274,8 @@ export interface NotifySettings {
 /** 预载脚本给页面开的口，页面只能用这些。 */
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
+  /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
+  setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
   detail(id: string): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
   /** 重试最后一句「你」：原话和附件再发一次，多记一条「你」。 */
@@ -321,6 +329,14 @@ export interface CrewdeckApi {
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>
+  /** 打开（或把已有的叫到前面）单独的设置窗口。 */
+  openSettings(): Promise<void>
+  /** 用量页的名册：只读名字、文件夹身份和已记下的外形；读不出来和「名册是空的」分开。 */
+  usageRoster(): Promise<名册结果>
+  /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
+  usagePage(查询?: 用量查询): Promise<用量页>
+  /** 设置「关于」：版本和员工文件夹。 */
+  about(): Promise<关于信息>
   /** 订阅实时消息，返回取消订阅的函数。 */
   onLive(cb: (l: Live) => void): () => void
 }

@@ -2,9 +2,22 @@
 // 假 DeepSeek Harness：照 `dsh --profile acp` 的格式（ACP v1，一行一条 JSON-RPC）说话，给测试用。
 // 关键词：越界（先报一条命令，再要提权）、看不清（要提权但对不上任何先报的工具调用）、慢（慢慢说，等取消）、
 // 想完结束（只想不说、到上限结束）、空白报错（只回一个空格就报错）、沉默（一个字不回、等你停下）、想完报错（只想了一下就报错）、报错（一个字没回就报错）、退出（说到一半退出）、记住（回带「记住：」的话）、总是（选项里多给一个「总是允许」）。别的回「收到：……」。
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+
+const PIDS = process.env.FAKE_BRAIN_PIDS
+if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-session-persistence') && process.argv[2] !== 'auth') {
+  try {
+    fs.mkdirSync(PIDS, { recursive: true })
+    const mine = path.join(PIDS, String(process.pid))
+    // 记下自己这一份的启动时间：万一进程号以后被系统分给别人，清理时不会认错
+    const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim()
+    fs.writeFileSync(mine, started)
+    process.on('exit', () => { try { fs.rmSync(mine, { force: true }) } catch { /* 已经没了 */ } })
+  } catch { /* 记不下也不要紧 */ }
+}
 
 if (process.argv.includes('--version')) {
   console.log('0.0.0-fake-dsh')
@@ -148,6 +161,16 @@ function runPrompt(id, sessionId, text) {
     update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'm-half', content: { type: 'text', text: '记住：演练项目的开关应当' } })
     return // 等你停下
   }
+  if (text.includes('中止读取')) {
+    // 真实 DSH 的顺序：先报工具被中止（失败），再回整轮「已取消」
+    const toolCallId = `call-${id}-read`
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'read', kind: 'other', status: 'in_progress', rawInput: { file_path: '/演练项目/说明.txt' } })
+    if (current) current.cancelThen = () => {
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', content: [{ type: 'content', content: { type: 'text', text: 'Error: cancelled' } }] })
+      finish('cancelled')
+    }
+    return // 等你停下
+  }
   if (text.includes('慢')) {
     let n = 0
     const messageId = 'm-slow'
@@ -230,6 +253,62 @@ function runPrompt(id, sessionId, text) {
     }, 150)
     return
   }
+  if (text.includes('步骤种类')) {
+    // 照真实 DSH 的字段：kind 固定 other，工具名放在 title；读、写、改、跑命令各来一步
+    const calls = [
+      { title: 'read', rawInput: { file_path: '/演练项目/读.txt' } },
+      { title: 'write', rawInput: { file_path: '/演练项目/写.txt', content: '新内容' } },
+      { title: 'edit', rawInput: { file_path: '/演练项目/改.txt', old_string: '旧', new_string: '新' } },
+      { title: 'bash', rawInput: { command: 'ls' } }
+    ]
+    let i = 0
+    const next = () => {
+      if (!current) return
+      if (i >= calls.length) {
+        say(sessionId, '四步做完了。')
+        finish()
+        return
+      }
+      const c = calls[i++]
+      const toolCallId = `call-${id}-kind-${i}`
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: c.title, kind: 'other', status: 'in_progress', rawInput: c.rawInput })
+      setTimeout(() => {
+        if (!current) return
+        update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '' } }] })
+        next()
+      }, 20)
+    }
+    next()
+    return
+  }
+  if (text.includes('查看文件工具')) {
+    // str_replace_editor 用同一个工具名报四种子命令；view 是读，另外三种是改。目标在 path
+    const calls = [
+      { command: 'view', path: '/演练项目/说明.txt' },
+      { command: 'create', path: '/演练项目/新建.txt', file_text: '内容' },
+      { command: 'str_replace', path: '/演练项目/替换.txt', old_str: '旧', new_str: '新' },
+      { command: 'insert', path: '/演练项目/插入.txt', insert_line: 1, new_str: '一行' }
+    ]
+    let i = 0
+    const next = () => {
+      if (!current) return
+      if (i >= calls.length) {
+        say(sessionId, '编辑器四步做完了。')
+        finish()
+        return
+      }
+      const rawInput = calls[i++]
+      const toolCallId = `call-${id}-editor-${i}`
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'str_replace_editor', kind: 'other', status: 'in_progress', rawInput })
+      setTimeout(() => {
+        if (!current) return
+        update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '' } }] })
+        next()
+      }, 20)
+    }
+    next()
+    return
+  }
   if (text.includes('记住')) {
     say(sessionId, '好的。\n记住：老板喜欢短句\n进度：记下了老板的偏好')
     finish()
@@ -302,14 +381,21 @@ rl.on('line', (line) => {
       log({ 类: '一轮', 内容: text, 会话: m.params.sessionId, 供应商: JSON.parse(st.model)[0], 模型: JSON.parse(st.model)[1], 思考: st.effort, 块: (m.params.prompt ?? []).map((p) => ({ type: p.type, mimeType: p.mimeType, 数据长度: p.data?.length })) })
       // 服务报错（比如钥匙失效）：一个字都没回就报错
       const said = text.split('\n---\n').at(-1).trim()
-      if (said.includes('报错') && !said.includes('想完报错') && !said.includes('空白报错')) return out({ id: m.id, error: { code: -32000, message: 'fake: unauthorized' } })
+      if (said.includes('报错') && !said.includes('想完报错') && !said.includes('空白报错')) {
+        // FAKE_DSH_TURN_ERROR 换这一轮服务报的原话（默认照旧）
+        return out({ id: m.id, error: { code: -32000, message: process.env.FAKE_DSH_TURN_ERROR ?? 'fake: unauthorized' } })
+      }
       // 只按你说的那句判断（前面拼的员工说明不算）
       setTimeout(() => runPrompt(m.id, m.params.sessionId, text.split('\n---\n').at(-1).trim()), 20)
       return
     }
     case 'session/cancel':
       log({ 类: '停下' })
-      if (current) finish('cancelled')
+      if (current?.cancelThen) {
+        const then = current.cancelThen
+        current.cancelThen = undefined
+        then()
+      } else if (current) finish('cancelled')
       return
     default:
       if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'fake: unknown method' } })

@@ -37,6 +37,29 @@ type ModelChoice = {
   name: string
 }
 
+/** DSH 的 tool_call 把工具名放在 title（kind 固定报 other）；别的 ACP 客户端可能给 kind。
+ *  先按种类认读 / 改 / 跑命令，认不出再照参数兜底。 */
+export function stepKindOf(u: Json): StepKind {
+  const title = typeof u.title === 'string' ? u.title.trim().toLowerCase() : ''
+  const kind = typeof u.kind === 'string' ? u.kind.trim().toLowerCase() : ''
+  const input = (u.rawInput ?? {}) as Json
+  if (kind === 'read' || /^read($|_)/.test(title)) return '读文件'
+  // str_replace_editor 用同一个工具名报四种操作：只有 view 是读，create/str_replace/insert 是改
+  if (title === 'str_replace_editor') return input.command === 'view' ? '读文件' : '改文件'
+  if (kind === 'edit' || /^(write|edit|apply_patch)($|_)/.test(title)) return '改文件'
+  if (kind === 'execute' || /^(bash|pwsh|shell|execute)($|_)/.test(title)) return '命令'
+  if (typeof input.command === 'string') return '命令'
+  if (typeof input.file_path === 'string') return '改文件'
+  return '其他'
+}
+
+/** 步骤标题：str_replace_editor 的 command 只是子命令，标题要写目标 path；别的照命令、文件、工具名。 */
+function stepTitleOf(u: Json, input: Json): string {
+  const title = typeof u.title === 'string' ? u.title.trim().toLowerCase() : ''
+  if (title === 'str_replace_editor') return String(input.path ?? input.file_path ?? u.title ?? '')
+  return String(input.command ?? input.file_path ?? u.title ?? '')
+}
+
 function routeOf(value?: string): Route | undefined {
   if (!value) return undefined
   try {
@@ -103,6 +126,8 @@ export class DshBrain implements Brain {
   /** 握手时它声明了支持图片：附的图才直接发给它。 */
   private canImage = false
   readonly id = 'dsh' as const
+  /** 你按了停下：这一轮里工具随后报的失败其实是没跑完，不是做错了。 */
+  private stopping = false
   private proc?: ChildProcessWithoutNullStreams
   private seq = 0
   private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
@@ -521,6 +546,7 @@ export class DshBrain implements Brain {
     if (!this.sessionId) throw new Error('还没开会话')
     const turnId = `dsh-${this.inst}-${++this.turnSeq}`
     this.turnId = turnId
+    this.stopping = false
     const prefix = this.prefix
     const said = composeText(text, files)
     const body = prefix ? `${prefix}\n\n---\n\n${said}` : said
@@ -583,6 +609,7 @@ export class DshBrain implements Brain {
 
   async interrupt(): Promise<void> {
     if (!this.sessionId || !this.turnId) return
+    this.stopping = true
     for (const [key, req] of this.asks) {
       try {
         this.write({ id: req.id, result: { outcome: { outcome: 'cancelled' } } })
@@ -743,8 +770,8 @@ export class DshBrain implements Brain {
         const id = String(u.toolCallId ?? '')
         this.tools.set(id, u)
         const input = (u.rawInput ?? {}) as Json
-        const 种类: StepKind = typeof input.command === 'string' ? '命令' : typeof input.file_path === 'string' ? '改文件' : '其他'
-        const 标题 = String(input.command ?? input.file_path ?? u.title ?? '')
+        const 种类: StepKind = stepKindOf(u)
+        const 标题 = stepTitleOf(u, input)
         this.emit({ t: 'step-start', itemId: id, 种类, 标题 })
         return
       }
@@ -770,11 +797,12 @@ export class DshBrain implements Brain {
         if (status !== 'completed' && status !== 'failed') return
         const known = this.tools.get(id)
         const input = ((known?.rawInput ?? {}) as Json) ?? {}
-        const 种类: StepKind = typeof input.command === 'string' ? '命令' : typeof input.file_path === 'string' ? '改文件' : '其他'
-        const 标题 = String(input.command ?? input.file_path ?? known?.title ?? '')
+        const 种类: StepKind = stepKindOf({ ...known, ...u, rawInput: input })
+        const 标题 = stepTitleOf({ ...known, ...u, rawInput: input }, input)
         const parts = Array.isArray(u.content) ? (u.content as Json[]) : []
         const out = parts.map((c) => String(((c.content ?? {}) as Json).text ?? '')).join('\n')
-        this.emit({ t: 'step-end', itemId: id, 种类, 标题, 结果: status === 'completed' ? '做完了' : '没做成', 输出: redactOutput(out) })
+        const result = status === 'completed' ? '做完了' : this.stopping ? '没跑完' : '没做成'
+        this.emit({ t: 'step-end', itemId: id, 种类, 标题, 结果: result, 输出: redactOutput(out) })
         return
       }
       default:

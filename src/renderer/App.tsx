@@ -1,10 +1,10 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type NotifySettings, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
-import { Finder, HandoffSheet, SettingsSheet } from './components/Overlays'
+import { Finder, HandoffSheet } from './components/Overlays'
 import { Composer } from './components/Composer'
 import { dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
@@ -88,11 +88,9 @@ export function App() {
   const [panel, setPanel] = useState(false)
   // 文件卡（0.8.4）：和资料同一个位置，同一时间只开一样。who 是它属于哪段对话；stack 是在卡里换过的上几份（最多 10 层）
   const [fileCard, setFileCard] = useState<{ who: string; href: string; view: CardView; stack: string[]; fresh?: string; gone?: string }>()
-  const [overlay, setOverlay] = useState<'brain' | 'finder' | 'settings' | 'peek' | 'delete' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
-  const [notify, setNotify] = useState<NotifySettings>()
+  const [overlay, setOverlay] = useState<'brain' | 'finder' | 'peek' | 'delete' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
   // 没看的员工（侧栏的点）：主进程记着，变了推过来
   const [unseen, setUnseen] = useState<string[]>([])
-  const wantNotify = useRef<NotifySettings | undefined>(undefined)
   // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
   const pendingBrainSettings = useRef(new Map<string, Promise<void>>())
   const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({})
@@ -295,6 +293,9 @@ export function App() {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 结果: l.结果 } : e)))
       } else if (l.t === 'info') {
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 大脑: l.info } }))
+      } else if (l.t === 'model-versions') {
+        // 后台读完记录、或员工报了新版本：已经拿到的 Claude Code 名单一起换上新版本号
+        setRuntimes((m) => Object.fromEntries(Object.entries(m).map(([k, r]) => [k, r.能选 ? { ...r, 能选: { ...r.能选, 版本: l.版本 } } : r])))
       }
     })
   }, [loadDrafts])
@@ -317,6 +318,27 @@ export function App() {
     setSel(id)
     void refreshList().catch(() => undefined)
   }
+  // 侧栏拖完松手：先在窗口里换顺序（松手马上看到），再交给主进程记下来；记不下就换回主进程那份
+  const moveEmployee = useCallback(
+    async (id: string, to: number) => {
+      const chief = emps.find((e) => e.总管)
+      const rest = emps.filter((e) => !e.总管)
+      const from = rest.findIndex((e) => e.id === id)
+      if (from < 0 || to < 0 || to > rest.length) return
+      const nextRest = [...rest]
+      const [moved] = nextRest.splice(from, 1)
+      nextRest.splice(to > from ? to - 1 : to, 0, moved!)
+      const next = chief ? [chief, ...nextRest] : nextRest
+      setEmps(next)
+      try {
+        setEmps(await api.setEmployeeOrder(next.map((e) => e.id)))
+      } catch (e) {
+        setError(errText(e))
+        void refreshList().catch(() => undefined)
+      }
+    },
+    [emps, refreshList]
+  )
   // 现在选中的是谁（异步做完的事据此判断还该不该落到窗口上）
   const selNow = useRef<string | undefined>(undefined)
   selNow.current = sel
@@ -341,7 +363,6 @@ export function App() {
     )
   }
   useEffect(() => {
-    void api.settings().then(setNotify, () => undefined)
     void api.unseen().then(setUnseen, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
@@ -486,6 +507,9 @@ export function App() {
     } else if (k === 'i') {
       e.preventDefault()
       togglePanel()
+    } else if (k === ',' || k === '，' || e.code === 'Comma') {
+      e.preventDefault()
+      void api.openSettings()
     } else if (k === '.' || e.code === 'Period') {
       e.preventDefault()
       // 在干活、挂着卡等你回答时都能停（和输入框右边的停下钮一样）
@@ -585,12 +609,13 @@ export function App() {
         emps={emps}
         sel={sel}
         onSelect={selectEmp}
+        onReorder={moveEmployee}
         doing={Object.fromEntries(
           Object.entries(lives).map(([k, v]) => [k, doingParts(v, Date.now(), true)])
         )}
         onNew={goNew}
         onFind={() => setOverlay('finder')}
-        onSettings={() => setOverlay('settings')}
+        onSettings={() => void api.openSettings()}
         onAddChief={() => void addChief()}
         addingChief={addingChief}
         drafts={draftList}
@@ -824,7 +849,7 @@ export function App() {
                         blocked={!rt || !!blocked}
                         {...(rt?.选的 ? { picked: rt.选的 } : {})}
                         {...(rt?.能选
-                          ? { models: rt.能选.模型.map((id) => ({ id, 名字: id })), efforts: rt.能选.思考 }
+                          ? { models: rt.能选.模型.map((id) => ({ id, 名字: id })), efforts: rt.能选.思考, ...(rt.能选.版本 ? { versions: rt.能选.版本 } : {}) }
                           : rt?.大脑?.可选模型
                             ? { models: rt.大脑.可选模型 }
                             : {})}
@@ -936,25 +961,6 @@ export function App() {
           onPick={(id) => {
             selectEmp(id)
             setOverlay(undefined)
-          }}
-        />
-      )}
-      {overlay === 'settings' && (
-        <SettingsSheet
-          {...(notify ? { value: notify } : {})}
-          onClose={() => setOverlay(undefined)}
-          onChange={async (v) => {
-            // 先照你点的显示，连点几下都以最后一下为准（不拿回执盖掉后来点的）
-            wantNotify.current = v
-            setNotify(v)
-            try {
-              await api.setSettings(v)
-            } catch (e) {
-              // 没存下：之后你没再点，才照实显示存着的那份
-              const saved = await api.settings().catch(() => v)
-              if (wantNotify.current === v) setNotify(saved)
-              throw e
-            }
           }}
         />
       )}

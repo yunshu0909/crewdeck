@@ -74,7 +74,7 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string } = {}
+  extra: { 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
 ): LogEntry {
   const safeContent = redactDeep(content)
   const rawText = typeof content === 'string' ? content : ''
@@ -98,6 +98,7 @@ export function appendEntry(
     ...(extra.会话 ? { 会话: extra.会话 } : {}),
     ...(extra.轮 ? { 轮: extra.轮 } : {}),
     ...(extra.消息ID ? { 消息ID: extra.消息ID } : {}),
+    ...(extra.原文 ? { 原文: redactDeep(extra.原文) as string } : {}),
     ...(extra.答题 !== undefined ? { 答题: extra.答题 } : {})
   }
   appendInside(dir, path.join('对话', currentSegment(dir)), JSON.stringify(entry) + '\n', { alreadyRedacted: true })

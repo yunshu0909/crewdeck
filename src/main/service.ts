@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { EmployeeConfig, EmployeeDetail, EmployeeSummary, LogEntry, OutsideItem } from '../shared/types'
 import { appendEntry, readLog, readTail } from './conversation/log'
 import { plainLine, turnOutcome } from '../shared/outcome'
-import { forgetLook, inHireOrder, looksOf } from './employees/look'
+import { forgetLook, inHireOrder, looksOf, rememberOrder } from './employees/look'
 import { noteHired } from './employees/hired'
 import { avatarColor } from './employees/format'
 import { redact } from './conversation/redact'
@@ -209,6 +209,18 @@ export function list(place: Place): EmployeeSummary[] {
   return all
     .map((s) => (looks.has(s.id) ? { ...s, 外形: looks.get(s.id)! } : s))
     .sort((a, b) => Number(!!b.总管) - Number(!!a.总管) || rank.get(a.id)! - rank.get(b.id)!)
+}
+
+/**
+ * 侧栏拖出来的先后：只认名册里现在真有的员工，写进现有的 员工顺序.json，再照新顺序读一遍名册。
+ * 名单里漏掉的（窗口名册旧了、刚入职的）由 inHireOrder 接到后面，不会因为一次拖动消失。
+ */
+export function reorder(place: Place, ids: string[]): EmployeeSummary[] {
+  const here = new Set(listEmployees(place).map((r) => r.id))
+  const wanted = ids.filter((id) => here.has(id))
+  if (!wanted.length) throw new Error('名单里没有可以排的员工')
+  rememberOrder(place, wanted)
+  return list(place)
 }
 
 function record(place: Place, id: string): EmployeeRecord {

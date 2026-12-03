@@ -9,14 +9,21 @@ const EFFORT: Record<string, string> = { off: '关闭', minimal: '最低', low: 
 export const effortName = (x: string) => EFFORT[x] ?? x
 
 /** 输入框里那一行写什么：大脑名 · 模型（你选的，没选写它实际在用的）· 思考等级（你选的才写）。
- * 知道这个简称对应的实际模型时，写成「简称（实际）」；选的系列和实际对不上就只写选的。 */
+ * 知道这个简称对应的实际模型时，写成「简称（实际）」：它这会儿报的优先，其次是 Crewdeck 记着的（versions）；
+ * 选的系列和它这会儿报的对不上时（刚换了还没发话），用记着的那个版本，没记着就只写选的。 */
 export function brainLine(
   name: string,
   picked?: { 模型?: string; 思考?: string },
   actual?: string,
-  version?: { 简称: string; 全名: string }
+  version?: { 简称: string; 全名: string },
+  versions?: Record<string, string>
 ): string {
-  const model = version && (!picked?.模型 || picked.模型 === version.简称) ? `${version.简称}（${version.全名}）` : picked?.模型 ?? actual
+  const known = picked?.模型 ? versions?.[picked.模型] : undefined
+  const model = version && (!picked?.模型 || picked.模型 === version.简称)
+    ? `${version.简称}（${version.全名}）`
+    : picked?.模型 && known
+      ? `${picked.模型}（${known}）`
+      : picked?.模型 ?? actual
   return [name, ...(model ? [model] : []), ...(picked?.思考 ? [`思考${effortName(picked.思考)}`] : [])].join(' · ')
 }
 
@@ -36,6 +43,8 @@ export function BrainLine(props: {
   picked?: { 模型?: string; 思考?: string }
   models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
   efforts?: string[]
+  /** Claude Code：每个简称最近见过的实际版本（Crewdeck 记着的，重启后不用等发话）。 */
+  versions?: Record<string, string>
   onPick?: (s: { 模型?: string; 思考?: string }) => Promise<void>
   /** 打开、关上面板（Esc 由外面统一管）。 */
   open: boolean
@@ -57,6 +66,10 @@ export function BrainLine(props: {
     : undefined
   const version = actualModel && actualShort && actualModel.toLowerCase() !== actualShort.toLowerCase()
     ? { 简称: actualShort, 全名: actualModel }
+    : undefined
+  // 下拉每一项的版本：它这会儿报的盖过记着的（员工报的为准）
+  const versions = props.now === 'claude'
+    ? { ...props.versions, ...(version ? { [version.简称]: version.全名 } : {}) }
     : undefined
   const fallback = props.now === 'dsh'
     ? listedDefault
@@ -97,8 +110,8 @@ export function BrainLine(props: {
     <option key={m.id} value={m.id}>
       {props.now === 'dsh'
         ? `${m.名字}${(nameCount.get(m.名字) ?? 0) > 1 && m.组id ? `（${m.组id}）` : ''}`
-        : version && m.id === version.简称 && (!props.picked?.模型 || props.picked.模型 === m.id)
-          ? `${version.简称}（${version.全名}）`
+        : versions?.[m.id]
+          ? `${m.id}（${versions[m.id]}）`
           : m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
     </option>
   )
@@ -142,7 +155,7 @@ export function BrainLine(props: {
   return (
     <div className="brain-wrap" ref={box}>
       <button type="button" className="brain" onClick={() => props.onOpen(!props.open)} aria-expanded={props.open} aria-label="大脑" title="换大脑、模型、思考等级" data-bill={b?.计费 ?? '还没起'}>
-        {brainLine(props.name, linePicked, lineActual, version)} ▾
+        {brainLine(props.name, linePicked, lineActual, version, versions)} ▾
       </button>
       {props.open && (
         <div className="pop brain-pop" role="dialog" aria-label="大脑详情">

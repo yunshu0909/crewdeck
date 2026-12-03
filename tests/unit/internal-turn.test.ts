@@ -14,6 +14,8 @@ import { goodConfig, tempPlace, writeEmployee } from './helpers'
 class FakeBrain implements Brain {
   messages: string[] = []
   answers: AskAnswer[] = []
+  /** 下一次 send 直接抛这个错（测内部轮失败时原文留档）。 */
+  failNext?: Error
   event: (e: BrainEvent) => void = () => {}
   constructor(readonly id: BrainId) {}
   async open(): Promise<BrainInfo> {
@@ -23,6 +25,11 @@ class FakeBrain implements Brain {
     return { sessionId: opts.resume ?? 'main-session', resumed: !!opts.resume }
   }
   async send(text: string) {
+    if (this.failNext) {
+      const err = this.failNext
+      this.failNext = undefined
+      throw err
+    }
     this.messages.push(text)
     return { turnId: String(this.messages.length) }
   }
@@ -95,6 +102,18 @@ it('空闲时合送通知，静默不打未看点，内部半截与过程只留�
   expect(archive).toContain('只给员工看')
   expect(archive).toContain('［已打码］')
   expect(archive).not.toContain('DemoOnly473')
+})
+
+it('内部轮失败：档案里中文摘要和英文原文都留（额度用完照样能排查）', async () => {
+  const { r, brain, notify, tick, inbox } = setup()
+  brain.failNext = new Error("You've hit your 5-hour limit · resets 2:10am (Asia/Shanghai)")
+  notify('后台结果')
+  await tick(3000)
+  const archive = fs.readFileSync(inbox, 'utf8')
+  expect(archive).toContain('额度用完了，约 2:10 恢复')
+  expect(archive).toContain('原文')
+  expect(archive).toContain("You've hit your 5-hour limit")
+  expect(r.routineWaiting('甲')).toBe(false)
 })
 
 it('用户排在忙轮后先发，合并窗中直接提交也优先，公开日志只留原话', async () => {

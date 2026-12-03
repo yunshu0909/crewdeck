@@ -4,10 +4,23 @@
 // 怪工具（认不出的工具）、慢（一直说，等叫停）、记住（回带「记住：」的话）、退出（说到一半退出）。别的回「收到：……」。
 // 环境：FAKE_LOG（记下收到什么）、FAKE_MARK_DIR（允许了才在这里建标记文件）、FAKE_CLAUDE_SESSIONS（记会话号，接不上的报错）、
 // FAKE_CLAUDE_EFFECTIVE（报给对方的实际权限模式，不写就照参数）、FAKE_CLAUDE_LOGIN（auth status 报的登录方式：claude.ai / apikey / none）。
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import crypto from 'node:crypto'
+
+const PIDS = process.env.FAKE_BRAIN_PIDS
+if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-session-persistence') && process.argv[2] !== 'auth') {
+  try {
+    fs.mkdirSync(PIDS, { recursive: true })
+    const mine = path.join(PIDS, String(process.pid))
+    // 记下自己这一份的启动时间：万一进程号以后被系统分给别人，清理时不会认错
+    const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim()
+    fs.writeFileSync(mine, started)
+    process.on('exit', () => { try { fs.rmSync(mine, { force: true }) } catch { /* 已经没了 */ } })
+  } catch { /* 记不下也不要紧 */ }
+}
 
 const argv = process.argv.slice(2)
 const LOG = process.env.FAKE_LOG
@@ -219,10 +232,12 @@ function runTurn(text) {
     })
     return
   }
-  if (text.includes('额度用完')) {
-    // 它真遇到额度用完、登录失效时：合成一段报错当回话，结果写 success 但带 is_error
-    out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: usage limit reached' }] } })
-    out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: 'usage limit reached' })
+  if (text.includes('额度用完') || text.includes('登录失效')) {
+    // 它真遇到额度用完、登录失效时：合成一段报错当回话，结果写 success 但带 is_error。
+    // FAKE_CLAUDE_ERROR 换这一轮报的原话（默认照旧）。
+    const err = process.env.FAKE_CLAUDE_ERROR ?? 'usage limit reached'
+    out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: `API Error: ${err}` }] } })
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: err })
     current = null
     return
   }

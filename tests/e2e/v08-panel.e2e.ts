@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 2 件：输入框里调大脑、资料、设置、找员工、键盘（计划 v08-panel 的 P1～P6）
 
@@ -82,22 +82,23 @@ test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在�
   await expect(panel).toHaveCount(0)
 })
 
-test('P4 设置：侧栏底部打开；四个开关默认开；关一个重开还是关；有键盘一览；Esc 关', async () => {
+test('P4 设置：侧栏底部打开单独的设置窗口；四个开关默认开；关一个重开还是关；有键盘一览', async () => {
   const s = await setup()
-  await s.page.getByRole('button', { name: '设置' }).click()
-  const sheet = s.page.getByRole('dialog', { name: '设置' })
-  for (const n of ['员工问了你', '员工做完了', '员工出错停住了', '程序坞图标上显示没看的数']) await expect(sheet.getByRole('switch', { name: n })).toHaveAttribute('aria-checked', 'true')
-  await sheet.getByRole('switch', { name: '员工做完了' }).click()
-  await expect(sheet.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
-  await expect(sheet).toContainText('⌘K')
-  await s.page.keyboard.press('Escape')
-  await expect(sheet).toHaveCount(0)
+  let settings = await openSettings(s)
+  await settings.getByRole('button', { name: '通知', exact: true }).click()
+  for (const n of ['员工问了你', '员工做完了', '员工出错停住了', '程序坞图标上显示没看的数']) await expect(settings.getByRole('switch', { name: n })).toHaveAttribute('aria-checked', 'true')
+  await settings.getByRole('switch', { name: '员工做完了' }).click()
+  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
+  await settings.getByRole('button', { name: '键盘', exact: true }).click()
+  await expect(settings.locator('.sw-main')).toContainText('⌘K')
+  await settings.close()
   await s.app.close()
   L = undefined
   const again = await setup({ root: s.root, state: s.state })
-  await again.page.getByRole('button', { name: '设置' }).click()
-  await expect(again.page.getByRole('dialog', { name: '设置' }).getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
-  await expect(again.page.getByRole('dialog', { name: '设置' }).getByRole('switch', { name: '员工问了你' })).toHaveAttribute('aria-checked', 'true')
+  settings = await openSettings(again)
+  await settings.getByRole('button', { name: '通知', exact: true }).click()
+  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
+  await expect(settings.getByRole('switch', { name: '员工问了你' })).toHaveAttribute('aria-checked', 'true')
 })
 
 test('P5 找员工：⌘K 出输入框，打字过滤，回车跳到第一位；放大镜钮也能开', async () => {
@@ -131,18 +132,17 @@ test('P6 键盘：⌘2 切到第 2 位；⌘N 跳到总管预填；⌘. 让它�
   await expect(page.getByLabel('输入框')).toHaveValue('我想要一个新员工：')
 })
 
-test('P7 首审后补的：设置盖着时 Tab 进不到底下的输入框；连按两下 ⌘. 不会误停下一轮；挂着卡时 ⌘. 也能停；⌘2 选中时设定被改了马上看得到', async () => {
+test('P7 首审后补的：设置窗口开着时主窗口草稿还在、没发出去，关掉窗口草稿还在；连按两下 ⌘. 不会误停下一轮；挂着卡时 ⌘. 也能停；⌘2 选中时设定被改了马上看得到', async () => {
   const s = await setup()
   const { page } = s
   await page.locator('.row[data-emp="甲"]').click()
   await page.getByLabel('输入框').fill('仅草稿')
-  await page.getByRole('button', { name: '设置' }).click()
-  for (let i = 0; i < 6; i++) await page.keyboard.press('Tab')
-  await page.keyboard.press('Enter')
-  await page.keyboard.press('Escape')
+  const settings = await openSettings(s)
   await page.waitForTimeout(300)
   await expect(page.getByLabel('输入框')).toHaveValue('仅草稿')
   expect(s.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(0)
+  await settings.close()
+  await expect(page.getByLabel('输入框')).toHaveValue('仅草稿')
   await page.getByLabel('输入框').fill('')
 
   await page.getByLabel('输入框').fill('越界')

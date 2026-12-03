@@ -47,7 +47,7 @@ fs.mkdirSync(appDir, { recursive: true })
 fs.cpSync(path.join(REPO, 'out'), path.join(appDir, 'out'), { recursive: true })
 fs.cpSync(path.join(REPO, 'templates'), path.join(appDir, 'templates'), { recursive: true })
 // 复制的时候正好碰上别处在重新构建（会先清空 out/），包里就缺页面：缺了就停，不出一个打不开的包
-for (const f of ['out/main/index.js', 'out/preload/index.cjs', 'out/renderer/index.html'])
+for (const f of ['out/main/index.js', 'out/preload/index.cjs', 'out/renderer/index.html', 'out/renderer/settings.html'])
   if (!fs.existsSync(path.join(appDir, f))) {
     console.error(`✗ 包里缺 ${f}（复制时可能正赶上重新构建）：等构建完再打一次`)
     process.exit(1)

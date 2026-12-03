@@ -32,7 +32,7 @@ const PS_OPTIONS = {
   encoding: 'utf8', timeout: 1500, env: { ...process.env, LC_ALL: 'C' }
 } as const
 
-function parseRows(output: string): ProcessInfo[] | undefined {
+export function parseRows(output: string): ProcessInfo[] | undefined {
   const rows: ProcessInfo[] = []
   for (const row of output.trim().split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.*)$/.exec(row)
@@ -42,11 +42,37 @@ function parseRows(output: string): ProcessInfo[] | undefined {
   return rows
 }
 
-function snapshot(): ProcessInfo[] | undefined {
+export function snapshot(): ProcessInfo[] | undefined {
   try {
     return parseRows(execFileSync('/bin/ps', PS_ARGS, PS_OPTIONS))
   } catch {
     return undefined
+  }
+}
+
+/**
+ * 异步版快照：只把 ps 的原始输出交回来，解析留给调用方在计时区间里做。
+ * 用量每 5 秒看一次进程，不把主进程按住；派活自己的同步/轮询行为不变。
+ */
+export function snapshotOutputAsync(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    try {
+      execFile('/bin/ps', PS_ARGS, PS_OPTIONS, (error, output) => {
+        resolve(error ? undefined : String(output))
+      })
+    } catch {
+      // 有些进程启动错误会同步抛出，当成没读到
+      resolve(undefined)
+    }
+  })
+}
+
+/** 和大进程快照同一个 lstart 格式，用来防进程号复用。 */
+export function startTimeOf(pid: number): string {
+  try {
+    return execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', timeout: 1500, env: { ...process.env, LC_ALL: 'C' } }).trim()
+  } catch {
+    return ''
   }
 }
 
@@ -60,6 +86,7 @@ export class TaskProcesses {
   private readonly pending = new Map<string, Map<number, boolean>>()
   private readonly read: NonNullable<ProcessOptions['snapshot']>
   private readonly wait: NonNullable<ProcessOptions['wait']>
+  private readonly live: boolean
   private revision = 0
   private polling = false
   private written?: string
@@ -68,25 +95,53 @@ export class TaskProcesses {
     this.file = path.join(state, '子活进程.json')
     this.read = options.snapshot ?? snapshot
     this.wait = options.wait ?? waitGone
+    this.live = this.read === snapshot
   }
 
   async recover(): Promise<void> {
     if (this.records.size) return
-    const leftovers: ProcessInfo[] = []
+    let saved: Record[] = []
     try {
-      const saved: Record[] = JSON.parse(fs.readFileSync(this.file, 'utf8'))
+      saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Record[]
+    } catch {
+      return
+    }
+    if (!Array.isArray(saved)) return
+    const rows = this.read()
+    if (!rows) return
+    // 测试注入的假进程表没有真进程可等，照原来的单次等待走；真机才边等边重扫
+    if (!this.live) {
+      const leftovers: ProcessInfo[] = []
       for (const record of saved) {
         if (!Array.isArray(record?.processes)) continue
         leftovers.push(...record.processes.filter((p) => Number.isInteger(p?.pid) && p.pid > 1 &&
           typeof p.started === 'string' && typeof p.command === 'string'))
       }
-    } catch {
+      await Promise.allSettled(leftovers.filter((p) => same(p, rows.find((row) => row.pid === p.pid)))
+        .map((p) => this.wait(p.pid, () => same(p, this.read()?.find((row) => row.pid === p.pid)))))
       return
     }
-    const rows = this.read()
-    if (!rows) return
-    await Promise.allSettled(leftovers.filter((p) => same(p, rows.find((row) => row.pid === p.pid)))
-      .map((p) => this.wait(p.pid, () => same(p, this.read()?.find((row) => row.pid === p.pid)))))
+    const runs: string[] = []
+    const tokenOnly: string[] = []
+    for (const record of saved) {
+      if (!record || typeof record.run !== 'string' || !Array.isArray(record.processes)) continue
+      const processes = record.processes.filter((p) => Number.isInteger(p?.pid) && p.pid > 1 &&
+        typeof p.started === 'string' && typeof p.command === 'string')
+      const groups = Array.isArray(record.groups) ? record.groups.filter((g) => Number.isInteger(g) && g > 1) : []
+      tokenOnly.push(record.run)
+      // 带头进程的身份还对得上的才认这一笔；只认组号不认进程的旧账不再拿来杀（组号可能已分给别人）
+      const matching = processes.filter((p) => same(p, rows.find((row) => row.pid === p.pid)))
+      if (!matching.length) continue
+      this.records.set(record.run, { run: record.run, brain: record.brain, groups, processes })
+      this.pending.set(record.run, new Map())
+      runs.push(record.run)
+    }
+    // 上一轮崩溃时还活着的帮手：一边等它退，一边盯着它收尾期新起的后代（哪怕已经换了独立进程组）
+    for (const run of runs) await this.drainLive(run)
+    // 带头进程已经没了、但收尾期起的后代还活着的：按这一件的记号收（不碰只留旧组号的记录）
+    for (const run of tokenOnly) await this.killTagged(run)
+    // 只写掉这次收干净的旧账；这期间新派活的登记不能被抹掉
+    this.save()
   }
 
   watch(run: string, brain: BrainId): WatchProcess {
@@ -162,12 +217,77 @@ export class TaskProcesses {
   }
 
   async drain(run: string): Promise<boolean> {
-    if (!this.collect()) return false
-    const record = this.records.get(run)
-    await Promise.all((record?.processes ?? []).map((p) => this.wait(p.pid, () => {
+    if (!this.live) {
+      if (!this.collect()) return false
+      const record = this.records.get(run)
+      await Promise.all((record?.processes ?? []).map((p) => this.wait(p.pid, () => {
+        return same(p, this.read()?.find((row) => row.pid === p.pid))
+      })))
+      return this.collect() && this.release(run)
+    }
+    return this.drainLive(run)
+  }
+
+  /** 真机的收尾：先等已知进程，再按这一件的记号把收尾期新起的（含换过进程组的）后代收掉。 */
+  private async drainLive(run: string): Promise<boolean> {
+    const tracked = new Set<number>()
+    let waits: Array<Promise<boolean>> = []
+    const waitOne = (p: ProcessInfo) => this.wait(p.pid, () => {
       return same(p, this.read()?.find((row) => row.pid === p.pid))
-    })))
+    })
+    const tick = () => {
+      this.collect()
+      for (const p of this.records.get(run)?.processes ?? []) {
+        if (tracked.has(p.pid)) continue
+        tracked.add(p.pid)
+        waits.push(waitOne(p))
+      }
+    }
+    tick()
+    // 常见情况：帮手已经先退了、清单也空了。只补一次记号扫描（收它起完就撒手的后代）
+    if (!(this.records.get(run)?.processes.length ?? 0) && !(this.records.get(run)?.groups.length ?? 0) &&
+      !(this.pending.get(run)?.size ?? 0)) {
+      await this.killTagged(run)
+      return this.collect() && this.release(run)
+    }
+    await Promise.allSettled(waits)
+    waits = []
+    await this.killTagged(run)
+    tick()
+    if (waits.length) await Promise.allSettled(waits)
+    await this.killTagged(run)
     return this.collect() && this.release(run)
+  }
+
+  /** 后台帮手和它起的后代都带着这一件的记号：收尾时按记号扫一遍，换过进程组的也找得到。 */
+  private scanTagged(run: string): number[] {
+    if (!this.live) return []
+    let out = ''
+    try {
+      out = execFileSync('ps', ['eww', '-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+    } catch {
+      return []
+    }
+    const needle = `CREWDECK_TASK_TOKEN=${run}`
+    const pids: number[] = []
+    for (const line of out.split('\n')) {
+      if (!line.includes(needle)) continue
+      const pid = Number(line.trim().split(/\s+/)[0])
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) pids.push(pid)
+    }
+    return pids
+  }
+
+  private async killTagged(run: string): Promise<void> {
+    const pids = this.scanTagged(run)
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // 已经没了
+      }
+    }
+    await Promise.all(pids.map((pid) => this.wait(pid, () => true)))
   }
 
   release(run: string): boolean {

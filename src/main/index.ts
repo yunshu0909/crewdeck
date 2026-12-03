@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
 import { envFor } from './employees/extras'
@@ -34,8 +34,13 @@ import { Routines, routineEnded } from './routines/scheduler'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
+import { createUsageStatistics, type ScanResult } from './usage'
+import { readUsagePage } from './usage/view'
+import { rosterOf } from './usage/roster'
+import type { 名册结果, 用量查询 } from '../shared/usage'
 import type { WatchProcess } from './tasks/processes'
 import { listEmployees } from './employees/store'
+import { ModelVersions } from './brains/model-versions'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -45,6 +50,65 @@ const RENDERER_DIR = path.join(here, '..', 'renderer')
 const PRELOAD = path.join(here, '..', 'preload', 'index.cjs')
 const TEMPLATES = path.join(here, '..', '..', 'templates')
 const ORIGIN = 'crewdeck://app'
+
+/**
+ * 扫库交给独立子进程：跑完即退，同时只跑一个；父进程只收摘要和峰值内存。
+ * 120 秒硬超时，卡住就杀掉，下一轮再来。
+ */
+function spawnUsageScan(): Promise<ScanResult | undefined> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof utilityProcess.fork>
+    let output = ''
+    let done = false
+    const finish = (value: ScanResult | undefined): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        // 已经退了
+      }
+      finish(undefined)
+    }, 120_000)
+    timer.unref?.()
+    try {
+      child = utilityProcess.fork(path.join(here, 'usageScan.js'), [], { env: process.env, stdio: 'pipe', serviceName: 'Crewdeck Usage Scan' })
+    } catch (error) {
+      console.error(`[crewdeck] 用量扫库子进程没起来：${(error as Error).message}`)
+      finish(undefined)
+      return
+    }
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      output += String(chunk)
+      if (output.length > 1024 * 1024) output = output.slice(-1024 * 1024)
+    })
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = String(chunk).trim()
+      if (text) console.error(`[crewdeck] 用量扫库子进程：${text}`)
+    })
+    child.on('message', (message: unknown) => {
+      const m = message as { 类型?: unknown; 结果?: unknown; 错误?: unknown }
+      if (m?.类型 === 'usage-scan-result' && m.结果 && typeof m.结果 === 'object') finish(m.结果 as ScanResult)
+      else if (m?.类型 === 'usage-scan-error') {
+        console.error(`[crewdeck] 用量扫库子进程：${String(m.错误 ?? '未知错误')}`)
+        finish(undefined)
+      }
+    })
+    child.on('exit', () => {
+      const line = output.split('\n').reverse().find((x) => x.startsWith('USAGE_SCAN_RESULT '))
+      if (!line) return finish(undefined)
+      try {
+        finish(JSON.parse(line.slice('USAGE_SCAN_RESULT '.length)) as ScanResult)
+      } catch {
+        finish(undefined)
+      }
+    })
+  })
+}
 
 if (TEST && (!process.env.CREWDECK_HOME?.trim() || !process.env.CREWDECK_STATE?.trim())) {
   console.error('测试模式必须同时设 CREWDECK_HOME 和 CREWDECK_STATE，免得碰到真数据')
@@ -67,13 +131,22 @@ function windowColor(): string {
   return nativeTheme.shouldUseDarkColors ? '#17181a' : '#f5f3ee'
 }
 
+/** 只在家目录真的是路径前缀时才缩成 ~（别把路径中间的 /Users/… 也换掉）。 */
+function shortHome(p: string): string {
+  const home = os.homedir()
+  if (p === home) return '~'
+  if (p.startsWith(home + path.sep)) return `~${p.slice(home.length)}`
+  return p
+}
+
 function start(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: 'crewdeck', privileges: { standard: true, secure: true } }])
   let mainWindow: BrowserWindow | undefined
+  let settingsWindow: BrowserWindow | undefined
   let bootError: string | undefined
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
-  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess): Brain => {
+  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
     // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
     let env: NodeJS.ProcessEnv = process.env
     try {
@@ -82,6 +155,8 @@ function start(): void {
     } catch {
       env = process.env
     }
+    // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
+    if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
     // 测试模式没指定假大脑，绝不回落到你真的程序（免得跑测试花你的额度）
     const envName = `CREWDECK_BRAIN_${b.toUpperCase()}`
     if (TEST && !process.env[envName]) throw new Error(`测试模式没指定假大脑，不起真的 ${BRAIN_NAMES[b]}`)
@@ -121,6 +196,43 @@ function start(): void {
   const notices = new Set<Notification>()
   // 点最近一条通知（测试和演练用：真点系统通知走的是同一个回调）
   ;(globalThis as unknown as { __crewdeckClickNotice: () => void }).__crewdeckClickNotice = () => lastNotice?.()
+  // 设置窗口：只在第一次点「设置」（或 ⌘,）时建，之后一直用这一个。
+  const openSettings = (): void => {
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      if (!TEST) {
+        if (settingsWindow.isMinimized()) settingsWindow.restore()
+        settingsWindow.show()
+        settingsWindow.focus()
+      }
+      return
+    }
+    const w = new BrowserWindow({
+      width: 960,
+      height: 680,
+      minWidth: 820,
+      minHeight: 560,
+      show: false,
+      title: '设置',
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 18, y: 19 },
+      backgroundColor: windowColor(),
+      webPreferences: {
+        preload: PRELOAD,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        spellcheck: false,
+        backgroundThrottling: false
+      }
+    })
+    settingsWindow = w
+    w.on('closed', () => {
+      if (settingsWindow === w) settingsWindow = undefined
+    })
+    if (!TEST) w.once('ready-to-show', () => w.show())
+    void w.loadURL(`${ORIGIN}/settings.html`)
+  }
   const showWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return
     windowHidden = false
@@ -216,7 +328,14 @@ function start(): void {
     }
     await shell.trashItem(dir)
   }
-  const taskRunner = new TaskRunner(place, makeBrain, { now: () => nowOverride ?? Date.now() })
+  // 例行任务和用量统计共用主进程时钟：测试模式可以拨（CREWDECK_NOW 或 __crewdeckSetNow）。
+  let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
+  const clock = () => new Date(nowOverride ?? Date.now())
+  ;(globalThis as unknown as { __crewdeckSetNow: (iso: string | null) => void }).__crewdeckSetNow = (iso) => {
+    nowOverride = iso ? new Date(iso).getTime() : undefined
+  }
+  const usage = createUsageStatistics({ place, now: clock, spawnScan: spawnUsageScan })
+  const taskRunner = new TaskRunner(place, makeBrain, { now: () => nowOverride ?? Date.now(), usage })
   const tasks = new TaskScheduler(taskRunner, {
     wake: ({ employee }) => {
       try {
@@ -240,8 +359,11 @@ function start(): void {
       }
     }
   })
+  // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新
+  const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本 }))
   const relay = new Relay(place, makeBrain, (employee, e) => {
     send({ 员工: employee, ...e })
+    if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型) modelVersions.report(e.info.模型)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
     try {
       if (e.t === 'turn' && !e.不通知) notifier.turnEnded(employee, e.结果, e.结果.结果 === '问了你' || e.结果.结果 === '做完了' ? lastSaid(employee, e.结果.结果 === '问了你') : undefined)
@@ -251,14 +373,9 @@ function start(): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash, refresh: new BrainRefresh(), tasks })
+  }, { trash, refresh: new BrainRefresh(), tasks, usage })
 
-  // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟（CREWDECK_NOW 或 __crewdeckSetNow）、手动看一遍（__crewdeckTickRoutines）
-  let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
-  const clock = () => new Date(nowOverride ?? Date.now())
-  ;(globalThis as unknown as { __crewdeckSetNow: (iso: string | null) => void }).__crewdeckSetNow = (iso) => {
-    nowOverride = iso ? new Date(iso).getTime() : undefined
-  }
+  // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟、手动看一遍（__crewdeckTickRoutines）
   const routines = new Routines({
     place,
     now: clock,
@@ -302,6 +419,7 @@ function start(): void {
   ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => routines.tick()
   // 关窗口不退出（员工接着干、干完照样通知），⌘Q 才退出；有员工在干活时退出先问一句
   let quitting = false
+  let closing = false
   let windowHidden = false
   let viewingId: string | undefined
   // 测试模式窗口一直不显示、拿不到焦点：默认算在前面，测试用 __crewdeckSetFront 摆出「不在前面」
@@ -318,9 +436,15 @@ function start(): void {
   const versionTimer = setInterval(checkBrainVersions, 10 * 60 * 1000)
   versionTimer.unref()
   app.on('before-quit', (ev) => {
+    // 已经在收尾（等子活或等上一轮残留）：这一段里的退出请求都先拦住，收完自己叫最后一次退出
+    if (closing) {
+      ev.preventDefault()
+      return
+    }
     if (quitting) return
     // 照带话那边真在干的算（文件夹刚被挪走的也算）
     const childBusy = tasks.busy()
+    const cleaning = taskRunner.cleaning()
     const busy = [...new Set([...relay.busy(), ...childBusy])]
     if (busy.length) {
       const names = busy.map((id) => {
@@ -344,9 +468,15 @@ function start(): void {
     clearInterval(versionTimer)
     tasks.stopTaking()
     relay.shutdown()
-    if (childBusy.length) {
+    usage.stop()
+    // 上一次异常退出留下的帮手还在收：等收完再走，别刚重开就退出、把孤儿留在机器上
+    if (childBusy.length || cleaning) {
       ev.preventDefault()
-      void taskRunner.shutdown().finally(() => app.quit())
+      closing = true
+      void taskRunner.shutdown().finally(() => {
+        closing = false
+        app.quit()
+      })
     }
   })
   app.on('activate', () => showWindow())
@@ -369,7 +499,9 @@ function start(): void {
 
   const trusted = (event: IpcMainInvokeEvent): boolean => {
     const frame = event.senderFrame
-    const ok = !!frame && !!mainWindow && event.sender === mainWindow.webContents && frame.url.startsWith(`${ORIGIN}/`)
+    const fromMain = !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+    const fromSettings = !!settingsWindow && !settingsWindow.isDestroyed() && event.sender === settingsWindow.webContents
+    const ok = !!frame && (fromMain || fromSettings) && frame.url.startsWith(`${ORIGIN}/`)
     if (!ok) console.error(`[crewdeck] 丢弃一条不是 Crewdeck 窗口发来的消息：${frame?.url ?? '（没有来源）'}`)
     return ok
   }
@@ -421,6 +553,14 @@ function start(): void {
     return list
   })
   handle('crewdeck:detail', (id) => service.detail(place, String(id)))
+  // 侧栏拖出来的先后：记在现有的 员工顺序.json 里；返回那份名册（带状态，跟 list 一样）
+  handle('crewdeck:reorder', (ids) => {
+    const list = withTaskCounts(service.reorder(place, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []).map((s) => ({
+      ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答
+    })))
+    syncChief(list)
+    return list
+  })
   handle('crewdeck:send', (id, text, files) => relay.send(String(id), text, files))
   handle('crewdeck:submit', (id, text, files) => relay.submit(String(id), text, files))
   handle('crewdeck:queue-action', (id, key, action) => relay.queueAction(String(id), key, action))
@@ -480,7 +620,7 @@ function start(): void {
       ...(info ? { 大脑: info } : {}),
       ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: [...BRAIN_IDS] } : {}),
       ...(eff ? { 选的: chosen } : {}),
-      ...(eff?.脑 === 'claude' ? { 能选: FIXED_CHOICES.claude } : {})
+      ...(eff?.脑 === 'claude' ? { 能选: { ...FIXED_CHOICES.claude, 版本: modelVersions.get() } } : {})
     }
   })
   handle('crewdeck:switch', async (id, to) => {
@@ -502,6 +642,23 @@ function start(): void {
   })
   handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
   handle('crewdeck:settings', () => readNotify(place.state))
+  handle('crewdeck:open-settings', () => openSettings())
+  // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
+  // 读不出来（不是「名册是空的」）时窗口不标已离职。
+  let usageRoster: 名册结果 | undefined
+  handle('crewdeck:usage-roster', () => {
+    try {
+      usageRoster = rosterOf(place)
+    } catch {
+      usageRoster = { 读不出: true, 名单: [] }
+    }
+    return usageRoster
+  })
+  handle('crewdeck:usage-page', (查询) => {
+    const q = (查询 && typeof 查询 === 'object' ? 查询 : {}) as 用量查询
+    return readUsagePage(place, q, { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) })
+  })
+  handle('crewdeck:about', () => ({ 版本: app.getVersion(), 员工文件夹: shortHome(rootDirs(place.root).employees) }))
   // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
   // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）
   handle('crewdeck:viewing', (id) => {
@@ -777,6 +934,10 @@ function start(): void {
         }
       }
       relay.startup()
+      // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
+      setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
+      // 用量统计：正式模式一直跑；测试模式只有设了 CREWDECK_USAGE_TICK_MS 才自己转。
+      if (!TEST || process.env.CREWDECK_USAGE_TICK_MS) usage.start()
       // ZCode 下线后留下的状态目录（配置副本、会话库）清掉；排在关残留进程之后，免得刚删又被写回。
       // 只认 Crewdeck 状态目录下这一个，绝不碰用户家目录的 ~/.zcode。
       try {
@@ -824,6 +985,7 @@ function start(): void {
     })
     nativeTheme.on('updated', () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowColor())
+      if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.setBackgroundColor(windowColor())
     })
     // 测试时窗口一直不显示，也不进程序坞。
     if (!TEST) mainWindow.once('ready-to-show', () => mainWindow?.show())
@@ -835,11 +997,14 @@ function start(): void {
     mainWindow.on('close', (ev) => {
       if (quitting) return
       ev.preventDefault()
+      // 主窗口收起来时设置窗口一起关：不留一个回不到主窗口的窗口
+      if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
       mainWindow?.hide()
       windowHidden = true
       tellViewing()
     })
     mainWindow.on('closed', () => {
+      if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
       for (const v of viewers.values()) if (!v.w.isDestroyed()) v.w.close()
     })
     mainWindow.webContents.once('did-finish-load', () => {

@@ -13,6 +13,13 @@ export const FAKE_CLAUDE = path.join(REPO, 'tests', 'fakes', 'fake-claude.mjs')
 
 export const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), `crewdeck-e2e-${tag}-`))
 
+/** 假大脑的进程记号放在测试临时根目录外面、按「这次测试」分文件夹：临时文件夹删掉也还找得到。 */
+export const fakeBrainsDir = () => {
+  const base = process.env.CREWDECK_TMP_BASE ?? os.tmpdir()
+  const run = path.basename(process.env.CREWDECK_RUN_TMP ?? `crewdeck-run-${process.pid}-adhoc`)
+  return path.join(base, '.crewdeck-test-brains', run)
+}
+
 export interface Launched {
   app: ElectronApplication
   page: Page
@@ -56,6 +63,7 @@ export async function launch(
       CREWDECK_DSH_HOME: dshHome,
       FAKE_LOG: fakeLog,
       FAKE_MARK_DIR: mark,
+      FAKE_BRAIN_PIDS: fakeBrainsDir(),
       CODEX_HOME: codexHome,
       // 家目录也换成临时的：测试不碰你电脑上的真实文件（全局技能之类只在临时家目录里找）
       HOME: path.join(fakeDir, 'home'),
@@ -68,6 +76,21 @@ export async function launch(
   await page.waitForSelector('.app')
   const read = () => (fs.existsSync(fakeLog) ? fs.readFileSync(fakeLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [])
   return { app, page, root, state, logs, dshHome, fake: { log: fakeLog, mark, read } }
+}
+
+/** 从主窗口侧栏点「设置」：已经开着就返回原来那个窗口，没开就等新窗口出来。 */
+export async function openSettings(L: Pick<Launched, 'app' | 'page'>): Promise<Page> {
+  const existing = L.app.windows().find((p) => !p.isClosed() && p.url().includes('settings.html'))
+  if (existing) {
+    await L.page.getByRole('button', { name: '设置' }).click()
+    return existing
+  }
+  // 先挂上「等新窗口」再点，免得窗口建出来得比等待还快
+  const next = L.app.waitForEvent('window', { predicate: (p) => p.url().includes('settings.html') })
+  await L.page.getByRole('button', { name: '设置' }).click()
+  const settings = await next
+  await settings.waitForSelector('.sw-win')
+  return settings
 }
 
 export function seedEmployee(root: string, folder: string, config: Record<string, unknown>, whoami: string, lines: unknown[] = []): string {

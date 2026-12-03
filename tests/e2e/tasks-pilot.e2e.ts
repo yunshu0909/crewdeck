@@ -53,6 +53,24 @@ function rows(dir: string): Array<{ 编号: number; 标题: string; 状态: stri
 
 const states = (dir: string) => rows(dir).map(({ 状态 }) => 状态)
 const readNotices = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+// 等后台活做完：排着的那件要等前一件收尾、再起一个假大脑进程做完，主员工还要跑一轮汇报。
+// 一串进程，电脑忙时默认 5 秒不够；只给这几处加长，断言不变。
+const BACKGROUND_DONE = { timeout: 30_000 }
+
+/** 记下侧栏某位员工那一行出现过的每一句。「在看后台的活」只亮几百毫秒，隔一秒看一眼会漏掉，所以盯着页面变化记。 */
+async function watchRow(page: Page, employee: string): Promise<() => Promise<string>> {
+  await page.evaluate((employee) => {
+    const seen: string[] = []
+    ;(window as unknown as { __rowSeen: string[] }).__rowSeen = seen
+    const look = () => {
+      const text = document.querySelector(`.row[data-emp="${employee}"]`)?.textContent ?? ''
+      if (seen.at(-1) !== text) seen.push(text)
+    }
+    look()
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true })
+  }, employee)
+  return () => page.evaluate(() => (window as unknown as { __rowSeen: string[] }).__rowSeen.join('\n'))
+}
 
 test('边聊边派：侧栏写在做的事名和排着的件数，主聊天继续，结果由员工汇报', async () => {
   const { page, app, a, b, fake, notices } = await start()
@@ -79,9 +97,9 @@ test('边聊边派：侧栏写在做的事名和排着的件数，主聊天继�
   await expect(page.locator('.say').last()).toContainText('收到：主聊天仍然可用')
   expect(JSON.stringify(logLines(a))).not.toContain('【Crewdeck 后台资料】')
   for (const title of ['甲写一', '甲写二', '甲读', '乙读']) fs.writeFileSync(path.join(fake.mark, '放行-' + title), '')
-  await expect.poll(() => states(a)).toEqual(['做完', '做完', '做完'])
-  await expect.poll(() => states(b)).toEqual(['做完'])
-  await expect(page.getByText(/员工汇报：.*结果-甲/).first()).toBeVisible()
+  await expect.poll(() => states(a), BACKGROUND_DONE).toEqual(['做完', '做完', '做完'])
+  await expect.poll(() => states(b), BACKGROUND_DONE).toEqual(['做完'])
+  await expect(page.getByText(/员工汇报：.*结果-甲/).first()).toBeVisible(BACKGROUND_DONE)
   await expect(page.locator('.row[data-emp="甲"]')).not.toContainText('件在做')
   expect(JSON.stringify(logLines(a))).not.toContain('这是内部子活文字')
   expect(readNotices(notices)).not.toContain('这是内部子活文字')
@@ -91,10 +109,11 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   const f = fixture()
   let live = await start(f, true, true)
   const { page, a } = live
+  const rowSeen = await watchRow(page, '甲')
   await say(page, '试派 核对题面')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在看后台的活')
-  await expect.poll(() => states(a)).toEqual(['做完'])
-  await expect(page.getByText(/员工汇报：.*结果-题面续答/).first()).toBeVisible()
+  await expect.poll(rowSeen, BACKGROUND_DONE).toContain('在看后台的活')
+  await expect.poll(() => states(a), BACKGROUND_DONE).toEqual(['做完'])
+  await expect(page.getByText(/员工汇报：.*结果-题面续答/).first()).toBeVisible(BACKGROUND_DONE)
   expect(JSON.stringify(logLines(a))).not.toMatch(/这个题面只给员工|无需打扰/)
   await say(page, '试派 别自动重开')
   await expect.poll(() => states(a)).toEqual(['做完', '在做'])
@@ -107,6 +126,8 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   await live.app.evaluate(({ app }) => { app.quit() })
   await expect.poll(() => readNotices(live.notices)).toContain('还有 1 个员工在干活')
   await expect(page.getByLabel('输入框')).toBeVisible()
+  // 先等这件的假进程真的记下这一轮再数：电脑忙时它晚记一笔，会被数成重开后又起了一次
+  await expect.poll(() => live.fake.read().filter((event) => event.内容 === '别自动重开').length, BACKGROUND_DONE).toBeGreaterThan(0)
   const priorLaunches = live.fake.read().filter((event) => event.内容 === '别自动重开').length
   const stopped = once(live.app.process(), 'exit')
   live.app.process().kill('SIGKILL')

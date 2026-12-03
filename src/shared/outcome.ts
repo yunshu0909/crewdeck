@@ -27,9 +27,337 @@ export function codexWriterLock(text: string): boolean {
   return WRITER_LOCK.test(text) || WRITER_LOCK_ZH.test(text)
 }
 
-/** 只把写锁这一句换成人话；别的原因原样。 */
-export function friendlyBrainError(message: string): string {
-  return codexWriterLock(message) ? CODEX_WRITER_LOCK_ZH : message
+/** 译成中文时可以带的信息。 */
+export interface BrainErrorOptions {
+  /** 大脑面板里给这位员工的其他大脑选过模型的，写它们的显示名（按想提示的顺序）。 */
+  别的大脑?: string[]
+  /** 报错的是哪一个大脑：登录失效时按它说清怎么恢复。 */
+  脑?: 'claude' | 'codex' | 'dsh'
+}
+
+/** 三家大脑报「额度/用量上限」的说法。 */
+const QUOTA = [
+  // 只认「你（确实）撞上了…上限」；「你没有撞上用量上限」这种临时限流报文里的否定句不算。
+  /you(?:'ve|’ve| have)\s+hit your[^.\n]{0,40}?limit/i,
+  /\busage limit (?:reached|exceeded|exhausted)\b/i,
+  /\b(?:5-hour|weekly|daily|monthly)[ _-]?limit\b/i,
+  /insufficient[_ ]?(?:balance|quota|funds|credits?)/i,
+  /\bquota (?:exceeded|exhausted)\b/i,
+  /\brate[ _-]?limit(?:ed)?\b/i,
+  /\btoo many requests\b/i,
+  // 只认「try again at/after」后面跟着钟点或日期的；「（稍后）再试」是服务临时故障，不算额度。
+  /\btry again (?:at|after)\s+(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|[A-Z][a-z]+\.?\s+\d{1,2})/i,
+  /\bout of credits?\b/i,
+  /\bcredit balance is too low\b/i,
+  /\bcredits? (?:have )?(?:run out|ran out)\b/i,
+  /\bspend (?:cap|limit)\b/i,
+  /余额不足/,
+  // DeepSeek 网关只留 HTTP 状态码时也认；要求前面是「请求失败/HTTP/状态」这类报文位置，路径里的 402/429 不算。
+  /(?:request failed|request rejected|http|status|error|code|failed)\s*[:=(]?\s*\b(?:402|429)\b/i
+]
+
+/** 三家大脑报「登录失效」的说法（只认英文原文；Crewdeck 自己写好的中文不动）。 */
+const LOGIN = [
+  /please (?:run |use )?[^\n]{0,20}\blog ?in\b/i,
+  /\bnot logged in\b/i,
+  /\blogin required\b/i,
+  /\bauthentication[_ ](?:error|fails|failed)\b/i,
+  /\binvalid (?:api[ _-]?key|x-api-key)\b/i,
+  /\bunauthorized\b/i,
+  /\boauth[^\n]{0,24}(?:expired|invalid|revoked)\b/i,
+  /\btoken[^\n]{0,16}expired\b/i,
+  /\bsession[^\n]{0,16}expired\b/i,
+  // 登录本身到期（不是临时刷新失败）。
+  /\blogin[^\n]{0,24}(?:expired|reached its time limit|hit its time limit)\b/i,
+  /\bthis login reached its time limit\b/i,
+  // Codex 已登录会话里刷新令牌失败的说法：撤销、已被用过、换了账号、未知原因。
+  /\brefresh token\b[^\n]{0,80}\b(?:revoked|expired|invalid|used)\b/i,
+  /\baccess token\b[^\n]{0,60}(?:could not|can't|failed)[^\n]{0,30}refresh/i,
+  /\berror refreshing your authentication token\b/i,
+  /\bsigned in (?:to )?another account\b/i,
+  // 真登录失效才认；「另一个 Claude Code 进程正在刷新」「磁盘满了」这类同句里带 sign in again 的提示不能当成登录失效。
+  /\bauthentication required\b/i,
+  /^sign in again to continue\b/i,
+  // HTTP 401 只在明确的报文位置认；路径或编号里正好有 401 的普通报错不当登录失效。
+  /^API Error:\s*401\b/i,
+  /\bHTTP\s*401\b/i,
+  /\b401\s+Unauthorized\b/i,
+  /(?:request failed|request rejected|http|status|error|code|failed)\s*[:=(]?\s*\b401\b/i
+]
+
+/** 已经是我们写好的中文说明：不再翻一遍（重开页面、同一句话反复认时要原样）。 */
+const OUR_NOTICE = /^(?:额度用完了|大脑登录失效了)/
+
+/** 登录刷新撞上别的进程、磁盘满：这是临时故障，后面哪怕跟着「重新登录」也不能当成登录失效。 */
+const AUTH_TRANSIENT = [
+  /could not refresh your login because another claude code process is refreshing it/i,
+  /another claude code process is refreshing it or exited mid-refresh/i,
+  /could not refresh your login: the disk that holds the claude code config directory/i,
+  /failed to refresh oauth token: the disk that holds the claude code config directory/i
+]
+
+const MONTHS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12
+}
+const WEEKDAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
+
+interface ResetAt {
+  year?: number
+  month?: number
+  day?: number
+  /** 只写了星期几（resets Mon 12:00am）时的 0～6，0 是周日。 */
+  weekday?: number
+  hour: number
+  minute: number
+  /** 报错里写的时区；没写就用这台电脑的时区。 */
+  zone?: string
+}
+
+function zoneOf(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const s = raw.trim().toLowerCase()
+  const named: Record<string, string> = {
+    utc: 'UTC',
+    gmt: 'UTC',
+    'asia/shanghai': 'Asia/Shanghai',
+    'asia/chongqing': 'Asia/Shanghai',
+    'asia/harbin': 'Asia/Shanghai',
+    beijing: 'Asia/Shanghai',
+    'china standard time': 'Asia/Shanghai',
+    cst: 'Asia/Shanghai',
+    pt: 'America/Los_Angeles',
+    pst: 'America/Los_Angeles',
+    pdt: 'America/Los_Angeles',
+    'pacific time': 'America/Los_Angeles',
+    'america/los_angeles': 'America/Los_Angeles',
+    et: 'America/New_York',
+    est: 'America/New_York',
+    edt: 'America/New_York',
+    'eastern time': 'America/New_York',
+    'america/new_york': 'America/New_York',
+    jst: 'Asia/Tokyo',
+    'asia/tokyo': 'Asia/Tokyo',
+    sgt: 'Asia/Singapore',
+    'asia/singapore': 'Asia/Singapore',
+    cet: 'Europe/Berlin',
+    cest: 'Europe/Berlin',
+    'europe/berlin': 'Europe/Berlin',
+    'gmt+1': 'Europe/London',
+    bst: 'Europe/London',
+    'europe/london': 'Europe/London'
+  }
+  if (named[s]) return named[s]
+  // 别的 IANA 名字（Asia/…、America/… 之类）交给 Intl 认；认不出会抛，下面接住。
+  if (/^[a-z]+(?:\/[a-z_+-]+)+$/.test(s)) return raw.trim()
+  return undefined
+}
+
+function localZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function wallClock(date: Date, zone: string): { year: number; month: number; day: number; hour: number; minute: number } {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  })
+  const p: Record<string, string> = {}
+  for (const part of fmt.formatToParts(date)) if (part.type !== 'literal') p[part.type] = part.value
+  return { year: Number(p.year), month: Number(p.month), day: Number(p.day), hour: Number(p.hour), minute: Number(p.minute) }
+}
+
+function localClock(date: Date): { year: number; month: number; day: number; hour: number; minute: number } {
+  return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(), hour: date.getHours(), minute: date.getMinutes() }
+}
+
+/** 把「某时区看到的某年某月某日几点」换成那一刻真正的时间点。 */
+function instantOf(year: number, month: number, day: number, hour: number, minute: number, zone: string): Date {
+  const target = Date.UTC(year, month - 1, day, hour, minute)
+  let at = target
+  for (let i = 0; i < 4; i++) {
+    const seen = wallClock(new Date(at), zone)
+    const offset = Date.UTC(seen.year, seen.month - 1, seen.day, seen.hour, seen.minute) - at
+    const next = target - offset
+    if (next === at) break
+    at = next
+  }
+  return new Date(at)
+}
+
+/** 秋季拨钟时同一个钟点会出现两次：把可能的几个时间点都找出来，按先后排。 */
+function wallOccurrences(year: number, month: number, day: number, hour: number, minute: number, zone: string): Date[] {
+  const base = instantOf(year, month, day, hour, minute, zone)
+  const found = new Map<number, Date>()
+  for (const delta of [-2 * 3600_000, -3600_000, -1800_000, 0, 1800_000, 3600_000, 2 * 3600_000]) {
+    const at = new Date(base.getTime() + delta)
+    const w = wallClock(at, zone)
+    if (w.year === year && w.month === month && w.day === day && w.hour === hour && w.minute === minute) found.set(at.getTime(), at)
+  }
+  return [...found.values()].sort((a, b) => a.getTime() - b.getTime())
+}
+
+function shiftDay(year: number, month: number, day: number, n: number): { year: number; month: number; day: number } {
+  const d = new Date(Date.UTC(year, month - 1, day + n))
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() }
+}
+
+function weekdayOf(year: number, month: number, day: number): number {
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+}
+
+function nextDay(year: number, month: number, day: number): { year: number; month: number; day: number } {
+  return shiftDay(year, month, day, 1)
+}
+
+/** 只有钟点、没有日期：取报错之后最近的那一次；当天已经过了就用第二天。 */
+function nextWallInstant(year: number, month: number, day: number, hour: number, minute: number, zone: string, now: number): Date {
+  const today = wallOccurrences(year, month, day, hour, minute, zone)
+  const future = today.find((x) => x.getTime() >= now - 60_000)
+  if (future) return future
+  const next = nextDay(year, month, day)
+  return wallOccurrences(next.year, next.month, next.day, hour, minute, zone)[0] ?? instantOf(next.year, next.month, next.day, hour, minute, zone)
+}
+
+function hour24(hour: number, meridiem?: string): number {
+  if (!meridiem) return hour
+  const afternoon = /^p/i.test(meridiem)
+  const h = hour % 12
+  return afternoon ? h + 12 : h
+}
+
+/** 从「resets …」「try again …」那一截里认出恢复的钟点，能认出日期、时区就一起带上。 */
+function parseReset(message: string): ResetAt | undefined {
+  const clause = /(?:reset(?:s)?|try again|available again|retry after)\b([^\n]{0,100})/i.exec(message)?.[1]
+  if (!clause) return undefined
+  let hour: number | undefined
+  let minute = 0
+  let meridiem: string | undefined
+  // 先找带冒号的钟点（2:10）；日期里的日号不带冒号，不会被当成钟点。
+  const clock = /\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?/i.exec(clause)
+  if (clock) {
+    hour = Number(clock[1])
+    minute = Number(clock[2])
+    meridiem = clock[3]
+  } else {
+    // 没有冒号的「2am」「11 PM」。
+    const bare = /\b(\d{1,2})\s*(a\.?m\.?|p\.?m\.?)\b/i.exec(clause)
+    if (!bare) return undefined
+    hour = Number(bare[1])
+    meridiem = bare[2]
+  }
+  if (hour > 23 || minute > 59) return undefined
+
+  let zone: string | undefined
+  const paren = /\(([^)]{1,40})\)/.exec(clause)
+  if (paren) zone = zoneOf(paren[1])
+  if (!zone) {
+    const named = /\b(UTC|GMT|Asia\/[A-Za-z_+-]+|America\/[A-Za-z_+-]+|Europe\/[A-Za-z_+-]+|PT|PST|PDT|ET|EST|EDT|JST|SGT|CET|CEST|BST|CST)\b/i.exec(clause)
+    if (named) zone = zoneOf(named[1])
+  }
+
+  let year: number | undefined
+  let month: number | undefined
+  let day: number | undefined
+  // 「Jul 31」「Dec 5th, 2026」「September 1」。
+  const monthDay = /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i.exec(clause)
+  if (monthDay) {
+    month = MONTHS[monthDay[1]!.slice(0, 3).toLowerCase()]
+    day = Number(monthDay[2])
+    if (monthDay[3]) year = Number(monthDay[3])
+  } else {
+    const iso = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/.exec(clause)
+    if (iso) {
+      year = Number(iso[1])
+      month = Number(iso[2])
+      day = Number(iso[3])
+    }
+  }
+  if (month !== undefined && (month < 1 || month > 12)) month = day = year = undefined
+  if (day !== undefined && (day < 1 || day > 31)) month = day = year = undefined
+  let weekday: number | undefined
+  const namedDay = /\b(Sun(?:day)?|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?)\b/i.exec(clause)
+  if (namedDay) weekday = WEEKDAYS[namedDay[1]!.slice(0, 3).toLowerCase()]
+  return { year, month, day, weekday, hour: hour24(hour, meridiem), minute, zone }
+}
+
+/** 恢复时间换成北京时间几点；认不出的时区、换算不了就照原钟点。 */
+function beijingClock(at: ResetAt): { hour: number; minute: number } {
+  const zone = at.zone ?? localZone()
+  if (!zone || zone === 'Asia/Shanghai') return { hour: at.hour, minute: at.minute }
+  try {
+    const here = at.zone ? wallClock(new Date(), at.zone) : localClock(new Date())
+    const year = at.year ?? here.year
+    const month = at.month ?? here.month
+    const day = at.day ?? here.day
+    const knownDate = at.year !== undefined && at.month !== undefined && at.day !== undefined
+    let instant: Date
+    if (knownDate) {
+      instant = wallOccurrences(year, month, day, at.hour, at.minute, zone)[0] ?? instantOf(year, month, day, at.hour, at.minute, zone)
+    } else if (at.weekday !== undefined) {
+      // 「resets Mon 12:00am」：下个星期一那一刻，不是今天的同一钟点。
+      const now = Date.now()
+      const ahead = (at.weekday - weekdayOf(here.year, here.month, here.day) + 7) % 7
+      const target = shiftDay(here.year, here.month, here.day, ahead)
+      const thisWeek = wallOccurrences(target.year, target.month, target.day, at.hour, at.minute, zone)
+      const future = thisWeek.find((x) => x.getTime() >= now - 60_000)
+      if (future) instant = future
+      else {
+        const next = shiftDay(target.year, target.month, target.day, 7)
+        instant = wallOccurrences(next.year, next.month, next.day, at.hour, at.minute, zone)[0] ?? instantOf(next.year, next.month, next.day, at.hour, at.minute, zone)
+      }
+    } else {
+      // 只有钟点：取报错之后最近的一次（当天已过、秋季拨钟重复的钟点都算进去）。
+      instant = nextWallInstant(here.year, here.month, here.day, at.hour, at.minute, zone, Date.now())
+    }
+    const bj = wallClock(instant, 'Asia/Shanghai')
+    return { hour: bj.hour, minute: bj.minute }
+  } catch {
+    return { hour: at.hour, minute: at.minute }
+  }
+}
+
+function quotaNotice(message: string): string {
+  const at = parseReset(message)
+  if (at) {
+    const bj = beijingClock(at)
+    return `额度用完了，约 ${bj.hour}:${String(bj.minute).padStart(2, '0')} 恢复`
+  }
+  return '额度用完了，等它恢复再接着干'
+}
+
+function loginNotice(opts: BrainErrorOptions): string {
+  const how =
+    opts.脑 === 'dsh' ? '在 DeepSeek Harness 里填好 DeepSeek 钥匙'
+      : opts.脑 === 'claude' ? '在终端里跑一次 claude，照它说的登录'
+        : opts.脑 === 'codex' ? '在终端里跑一次 codex login'
+          : '去终端重新登录'
+  return `大脑登录失效了，${how}`
+}
+
+function withAlternative(text: string, opts: BrainErrorOptions): string {
+  const alt = opts.别的大脑?.find((x) => typeof x === 'string' && x.trim())
+  return alt ? `${text}，可以在输入框下面那行换成 ${alt} 接着干` : text
+}
+
+/** 只把写锁、额度用完、登录失效这几句换成人话；别的原因原样。 */
+export function friendlyBrainError(message: string, opts: BrainErrorOptions = {}): string {
+  // 已经是写好的中文（旧记录重读、通知再取一次）：原样，别翻第二遍。
+  if (OUR_NOTICE.test(message)) return message
+  if (codexWriterLock(message)) return CODEX_WRITER_LOCK_ZH
+  if (AUTH_TRANSIENT.some((re) => re.test(message))) return message
+  if (LOGIN.some((re) => re.test(message))) return withAlternative(loginNotice(opts), opts)
+  if (QUOTA.some((re) => re.test(message))) return withAlternative(quotaNotice(message), opts)
+  return message
 }
 
 /** 末尾不算的记号：引号、括号（中英文、方括号）、Markdown 的粗体斜体代码记号、空白。 */

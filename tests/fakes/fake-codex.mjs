@@ -5,9 +5,22 @@
 // 关键词：越界（要确认跑一条建标记文件的命令）、改文件（要确认改文件）、看不清（要额外权限）、
 // 选择（问一道选择题）、慢（慢慢说，等你停下）、退出（说到一半自己退出）、记住（回一段带「记住：」「进度：」的话）、
 // 等很久（要确认，2 秒后自己说不等了）。别的话回「收到：……」。
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+
+const PIDS = process.env.FAKE_BRAIN_PIDS
+if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-session-persistence') && process.argv[2] !== 'auth') {
+  try {
+    fs.mkdirSync(PIDS, { recursive: true })
+    const mine = path.join(PIDS, String(process.pid))
+    // 记下自己这一份的启动时间：万一进程号以后被系统分给别人，清理时不会认错
+    const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(process.pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim()
+    fs.writeFileSync(mine, started)
+    process.on('exit', () => { try { fs.rmSync(mine, { force: true }) } catch { /* 已经没了 */ } })
+  } catch { /* 记不下也不要紧 */ }
+}
 
 if (process.argv[2] === '--version') {
   console.log('codex-cli 0.0.0-fake')
@@ -310,9 +323,10 @@ function runTurn(turnId, text) {
     return
   }
   if (text.includes('出错')) {
-    // 一轮没做成：大脑报失败、带原因（0.8 侧栏「出错了」、出错块用）
+    // 一轮没做成：大脑报失败、带原因（0.8 侧栏「出错了」、出错块用）。FAKE_CODEX_TURN_ERROR 换原话。
     if (current?.turnId === turnId) current = null
-    note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: '找不到「笔记」文件夹' } } })
+    const message = process.env.FAKE_CODEX_TURN_ERROR ?? '找不到「笔记」文件夹'
+    note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message } } })
     return
   }
   if (text.includes('记住')) {

@@ -268,10 +268,24 @@ interface StepContent {
   输出?: string
   文件?: string[]
 }
-const VERB: Record<string, string> = { 命令: '跑命令', 改文件: '改文件', 其他: '做了' }
+const VERB: Record<string, string> = { 命令: '跑命令', 读文件: '读文件', 改文件: '改文件', 其他: '做了' }
+
+/** 过程摘要里的一步：命令只露摘要；没做成、没跑完的注明（退出码这些在原始记录里）。 */
+export function stepNote(c: { 种类?: string; 标题?: string; 结果?: string }): string {
+  const t = c.种类 === '命令' ? bareCommand(c.标题 ?? '') : (c.标题 ?? '')
+  const r = c.结果 ?? ''
+  return `${VERB[c.种类 ?? ''] ?? '做了'} ${t}${/^没跑完/.test(r) ? '（没跑完）' : /^(失败|没做)/.test(r) ? '（没做成）' : ''}`
+}
 
 /** 一轮里的真步骤（命令、改文件这些；「进度：」那几句不算）。 */
 export const realSteps = (steps: LogEntry[]) => steps.filter((e) => (e.内容 as StepContent)?.种类 !== '进度')
+
+/** 过程摘要的几行：有「进度：」时照旧列进度，但被打断的那一步不能藏起来——要让人看到停在哪个文件。 */
+export function stepNotes(notes: string[], steps: Array<{ 内容?: unknown }>): string[] {
+  const real = steps.filter((e) => (e.内容 as StepContent)?.种类 !== '进度')
+  if (!notes.length) return real.map((e) => stepNote(e.内容 as StepContent))
+  return [...notes, ...real.filter((e) => /^没跑完/.test((e.内容 as StepContent)?.结果 ?? '')).map((e) => stepNote(e.内容 as StepContent))]
+}
 
 /** 用了多久：「45 秒」「3 分钟」「1 小时 5 分」。 */
 function took(ms: number): string {
@@ -287,14 +301,7 @@ export function StepsLine(props: { steps: LogEntry[]; from?: string; to?: string
   const real = realSteps(props.steps)
   const notes = props.steps.filter((e) => (e.内容 as StepContent)?.种类 === '进度').map((e) => String((e.内容 as StepContent).标题 ?? ''))
   const ms = props.from && props.to ? new Date(props.to).getTime() - new Date(props.from).getTime() : NaN
-  const items = notes.length
-    ? notes
-    : real.map((e) => {
-        const c = e.内容 as StepContent
-        const t = c.种类 === '命令' ? bareCommand(c.标题 ?? '') : (c.标题 ?? '')
-        // 结果只写没做成的（退出码这些在原始记录里）
-        return `${VERB[c.种类 ?? ''] ?? '做了'} ${t}${/^(失败|没做)/.test(c.结果 ?? '') ? '（没做成）' : ''}`
-      })
+  const items = stepNotes(notes, props.steps)
   const n = real.length
   return (
     <details className="steps">

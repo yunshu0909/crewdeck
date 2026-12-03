@@ -24,7 +24,7 @@ import { clearSession } from './brains/sessions'
 import { isMoved, noticeEmployee } from './employees/moved'
 import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './handoff/build'
 import { startSegment } from './conversation/log'
-import { BRAIN_NAMES } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES } from '../shared/types'
 import { turnOutcome, friendlyBrainError, type TurnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { attachmentPath, checkAttachments, removeStored, storeAttachments } from './attachments'
@@ -35,6 +35,7 @@ import { forgetLook } from './employees/look'
 import { forgetRoutines } from './routines/scheduler'
 import { employeeDirOf } from './paths'
 import type { AttachFile } from './brains/attach'
+import type { UsageHooks } from './usage/types'
 import { messageText, SendQueue, type QueueItem } from './send-queue'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { hasPublic, isSilence, publicText, saidSilence } from './tasks/silence'
@@ -174,17 +175,19 @@ export class Relay {
   private trash?: (dir: string) => Promise<void>
   private refresh?: BrainRefresh
   private tasks?: TaskScheduler
+  private usage?: UsageHooks
 
   constructor(
     private place: Place,
     private make: MakeBrain,
     private emit: RelayEmit,
-    opts: { stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh; tasks?: TaskScheduler } = {}
+    opts: { stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh; tasks?: TaskScheduler; usage?: UsageHooks } = {}
   ) {
     this.stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS
     this.trash = opts.trash
     this.refresh = opts.refresh
     this.tasks = opts.tasks
+    this.usage = opts.usage
   }
 
   checkBrainVersions(): void {
@@ -289,7 +292,9 @@ export class Relay {
         ? {
             ...extra,
             ...(extra.附件 ? { 附件: scrub(extra.附件, r.secrets) as typeof extra.附件 } : {}),
-            ...(extra.选择 ? { 选择: scrub(extra.选择, r.secrets) as typeof extra.选择 } : {})
+            ...(extra.选择 ? { 选择: scrub(extra.选择, r.secrets) as typeof extra.选择 } : {}),
+            // 原始报错里也可能回显你答过的保密值：和正文一样先打掉再落盘。
+            ...(extra.原文 ? { 原文: scrub(extra.原文, r.secrets) as string } : {})
           }
         : extra
       entry = appendEntry(r.dir, kind, r.secrets.size ? scrub(content, r.secrets) : content, undefined, safeExtra)
@@ -552,7 +557,8 @@ export class Relay {
       }
       await this.sendTurn(id, r, rec, '')
     } catch (err) {
-      this.archiveInternal(r, '失败', friendlyBrainError((err as Error).message))
+      const raw = (err as Error).message
+      this.archiveInternal(r, '失败', this.friendly(r, raw), raw)
     } finally {
       if (!r.turnOpen) {
         r.internal = undefined
@@ -586,11 +592,12 @@ export class Relay {
     notices.input = undefined
   }
 
-  private archiveInternal(r: Runtime, 类: string, 内容: unknown): void {
+  private archiveInternal(r: Runtime, 类: string, 内容: unknown, 原文?: string): void {
     if (r.身份 !== employeeIdentity(r.dir)) return
     try {
       const safe = redactDeep(scrub(内容, r.secrets))
-      appendInside(r.dir, '活/内部轮.jsonl', JSON.stringify({ 时间: new Date().toISOString(), 类, 内容: safe }) + '\n', { alreadyRedacted: true })
+      const raw = 原文 ? redactDeep(scrub(原文, r.secrets)) : undefined
+      appendInside(r.dir, '活/内部轮.jsonl', JSON.stringify({ 时间: new Date().toISOString(), 类, 内容: safe, ...(raw ? { 原文: raw } : {}) }) + '\n', { alreadyRedacted: true })
     } catch (err) {
       console.error(`[crewdeck] 内部轮没记下：${(err as Error).message}`)
     }
@@ -614,9 +621,24 @@ export class Relay {
     this.pushStatus(id)
   }
 
-  private turnMark(id: string, r: Runtime, text: string): void {
-    if (r.internal && !r.internal.public) this.archiveInternal(r, '标记', text)
-    else this.log(id, '标记', text)
+  private turnMark(id: string, r: Runtime, text: string, extra?: { 原文?: string }): void {
+    if (r.internal && !r.internal.public) this.archiveInternal(r, '标记', text, extra?.原文)
+    else this.log(id, '标记', text, undefined, extra)
+  }
+
+  /** 面板里给这位员工别的 brain 选过模型的显示名（按固定顺序）；额度用完时提示可以换过去。 */
+  private otherBrainNames(r: Runtime): string[] {
+    try {
+      const settings = readBrainSettings(r.dir)
+      return BRAIN_IDS.filter((b) => b !== r.info?.脑 && settings[b]?.模型).map((b) => BRAIN_NAMES[b])
+    } catch {
+      return []
+    }
+  }
+
+  /** 大脑报错换成给人看的话：写锁、额度用完、登录失效说中文，能换的别的大脑一并提示。 */
+  private friendly(r: Runtime, raw: string): string {
+    return friendlyBrainError(raw, { 别的大脑: this.otherBrainNames(r), 脑: r.info?.脑 })
   }
 
   private noteTaskSpeech(r: Runtime, text: string): void {
@@ -889,9 +911,10 @@ export class Relay {
       }
       if (r.stopping) await r.brain?.interrupt()
     } catch (err) {
+      const raw = (err as Error).message
+      const reason = this.friendly(r, raw)
       if (queued) {
         r.buffered = undefined
-        const reason = friendlyBrainError((err as Error).message)
         const unknown = acknowledged || (dispatched && !(err instanceof MissingResume || err instanceof SendRejected))
         if (!unknown) removeStored(stored.新存)
         else {
@@ -919,12 +942,12 @@ export class Relay {
         if (this.rt.get(id) !== r) throw err
       }
       try {
-        this.turnMark(id, r, `大脑没接上：${friendlyBrainError((err as Error).message)}`)
+        this.turnMark(id, r, `大脑没接上：${reason}`, reason !== raw ? { 原文: raw } : undefined)
       } catch {
         // 连记录都写不进去：至少把状态放开
       }
       this.endTurn(id, r, true, true)
-      throw new Error(friendlyBrainError((err as Error).message))
+      throw new Error(reason)
     }
     return entry
   }
@@ -1026,6 +1049,12 @@ export class Relay {
     const remember = (sessionId: string) => {
       r.sessionId = sessionId
       saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}) })
+      // 用量账只记会话号；写不进也绝不挡住开会话。
+      try {
+        this.usage?.noteSession({ 员工: id, 文件夹: rec.dir, 大脑: eff.脑, 会话号: sessionId, 来路: '主对话' })
+      } catch {
+        // 记账失败只影响统计，不影响这一轮
+      }
       const fallback = canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
       const link = handoffFile ? ` · 交接要点：交接/${handoffFile}` : ''
       if (r.upgrade && r.info) {
@@ -1228,12 +1257,20 @@ export class Relay {
         if (e.状态 !== '完成') this.flushPartial(id, r)
         if (e.状态 === '被打断' && r.stopping) this.turnMark(id, r, '你停下了')
         else if (e.状态 === '被打断') this.turnMark(id, r, '被打断')
-        else if (e.状态 === '失败') this.turnMark(id, r, `这一轮没做成：${friendlyBrainError(e.错误 ?? '大脑报错')}`)
+        else if (e.状态 === '失败') {
+          const raw = e.错误 ?? '大脑报错'
+          const text = this.friendly(r, raw)
+          this.turnMark(id, r, `这一轮没做成：${text}`, text !== raw ? { 原文: raw } : undefined)
+        }
         this.endTurn(id, r, true, false, false, e.状态 === '完成')
         return
       case 'error':
         if (r.notices?.input) r.notices.failed = true
-        this.turnMark(id, r, `大脑报错：${friendlyBrainError(e.message)}`)
+        {
+          const raw = e.message
+          const text = this.friendly(r, raw)
+          this.turnMark(id, r, `大脑报错：${text}`, text !== raw ? { 原文: raw } : undefined)
+        }
         return
       case 'session-lost': {
         // 接上的会话其实没了：丢掉旧会话号和这个大脑，下一句新开一段（对话里有往来，自然带交接要点）
@@ -1857,6 +1894,17 @@ export class Relay {
   private recordPid(id: string, brain: Brain): void {
     this.track(id, brain)
     if (!brain.pid) return
+    try {
+      this.usage?.brainProcess({
+        员工: id,
+        ...(this.rt.get(id)?.dir ? { 文件夹: this.rt.get(id)!.dir } : {}),
+        大脑: brain.id,
+        进程号: brain.pid,
+        启动: startTime(brain.pid)
+      })
+    } catch {
+      // 记不下只影响进程归属，不影响大脑
+    }
     try {
       const all = this.readPids()
       all[id] = { pid: brain.pid, 启动: startTime(brain.pid), 脑: brain.id }

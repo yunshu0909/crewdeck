@@ -79,8 +79,8 @@ interface StepContent {
   文件?: string[]
 }
 
-const STEP_VERB: Record<string, string> = { 命令: '跑命令', 改文件: '改文件', 进度: '进度', 其他: '做了' }
-const DONE_VERB: Record<string, string> = { 命令: '刚跑完命令', 改文件: '刚改完文件', 其他: '刚做完' }
+const STEP_VERB: Record<string, string> = { 命令: '跑命令', 读文件: '读文件', 改文件: '改文件', 进度: '进度', 其他: '做了' }
+const DONE_VERB: Record<string, string> = { 命令: '刚跑完命令', 读文件: '刚读完文件', 改文件: '刚改完文件', 其他: '刚做完' }
 
 const CARD_END: Record<string, string> = { 你允许了: '你允许了这一次', 你拒绝了: '你拒绝了', 你回答了: '你回答了', 作废: '已作废' }
 
@@ -201,6 +201,7 @@ const skippedResult = (r: string) => /^(没做|.*拒绝|.*作废)/.test(r)
 function doneLabel(种类: string, 结果?: string): string {
   const r = 结果 ?? ''
   if (种类 === '命令') return failedResult(r) ? '命令没做成' : skippedResult(r) ? '没跑命令' : /打断/.test(r) ? '命令没跑完' : '刚跑完命令'
+  if (种类 === '读文件') return failedResult(r) ? '读文件没做成' : skippedResult(r) ? '没读文件' : /打断/.test(r) ? '文件没读完' : '刚读完文件'
   if (种类 === '改文件') return failedResult(r) ? '改文件没做成' : skippedResult(r) ? '没改文件' : /打断/.test(r) ? '文件没改完' : '刚改完文件'
   return failedResult(r) ? '没做成' : skippedResult(r) ? '没做' : /打断/.test(r) ? '没做完' : '刚做完'
 }
@@ -208,6 +209,7 @@ function doneLabel(种类: string, 结果?: string): string {
 function shortLabel(种类: string, 结果?: string): string {
   const r = 结果 ?? ''
   if (种类 === '命令') return failedResult(r) ? '没跑成' : skippedResult(r) ? '没跑' : '跑完'
+  if (种类 === '读文件') return failedResult(r) ? '没读成' : skippedResult(r) ? '没读' : '读完'
   if (种类 === '改文件') return failedResult(r) ? '没改成' : skippedResult(r) ? '没改' : '改完'
   return failedResult(r) ? '没做成' : skippedResult(r) ? '没做' : '做完'
 }

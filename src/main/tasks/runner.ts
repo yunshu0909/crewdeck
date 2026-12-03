@@ -13,6 +13,7 @@ import { resolveWorkDir, type Place } from '../paths'
 import { assertUsable } from '../service'
 import { tasksEnabled } from './enabled'
 import { TaskProcesses, type ProcessOptions, type WatchProcess } from './processes'
+import type { UsageHooks } from '../usage/types'
 
 const QUIET_MS = 15 * 60 * 1000
 const EXIT_GRACE_MS = 2000
@@ -44,7 +45,7 @@ export interface TaskRunResult {
   released: Promise<void>
 }
 
-export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess) => Brain
+export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess, token?: string) => Brain
 
 interface Lane {
   employee: string
@@ -67,20 +68,35 @@ export class TaskRunner {
   private readonly processes: TaskProcesses
   private readonly now: () => number
   private readonly enabled: (brain: BrainId) => boolean
+  private readonly usage?: UsageHooks
   private timer?: NodeJS.Timeout
   private closing = false
+  private recovery?: Promise<void>
+  private recovering = false
+  private reclaiming = new Set<string>()
 
   constructor(private place: Place, private make: MakeTaskBrain, options: ProcessOptions & {
     now?: () => number
     enabled?: (brain: BrainId) => boolean
+    usage?: UsageHooks
   } = {}) {
     this.processes = new TaskProcesses(place.state, options)
     this.now = options.now ?? Date.now
     this.enabled = options.enabled ?? tasksEnabled
+    this.usage = options.usage
   }
 
   /** 清理外壳上次异常退出留下的、本机登记里可确认归属的进程。 */
-  recover(): Promise<void> { return this.processes.recover() }
+  recover(): Promise<void> {
+    if (!this.recovery) {
+      this.recovering = true
+      this.recovery = this.processes.recover().finally(() => { this.recovering = false })
+    }
+    return this.recovery
+  }
+
+  /** 上一次异常退出留下的进程还在收：退出前要等它，不然刚重开就退出会把孤儿留在机器上。 */
+  cleaning(): boolean { return this.recovering }
 
   /** 子活仍在执行、等待退出或处于退出宽限期。 */
   busy(employee: string): boolean {
@@ -98,17 +114,33 @@ export class TaskRunner {
     this.closing = true
     const lanes = [...this.lanes.values()]
     for (const lane of lanes) lane.stop()
-    await Promise.allSettled(lanes.map((lane) => lane.done))
+    const settled = await Promise.allSettled(lanes.map((lane) => lane.done))
+    // 这一次还没收干净（收尾期又起了后代）：退出前再收一轮，别拿着 exited: false 就走
+    await Promise.all(lanes.map(async (lane, i) => {
+      const done = settled[i]
+      if (done?.status !== 'fulfilled' || done.value?.exited !== false || this.reclaiming.has(lane.token)) return
+      this.reclaiming.add(lane.token)
+      try {
+        if (await this.processes.drain(lane.token)) lane.release()
+      } finally {
+        this.reclaiming.delete(lane.token)
+      }
+    }))
+    await this.recovery
     clearInterval(this.timer)
   }
 
   pulse(): void {
     if ([...this.lanes.values()].some((lane) => lane.releaseAt === undefined)) {
+      const scanned = this.now()
       this.processes.poll(() => {
         for (const lane of this.lanes.values()) {
-          if (lane.draining && lane.releaseAt === undefined && this.processes.release(lane.token)) {
-            lane.releaseAt = this.now() + EXIT_GRACE_MS
-          }
+          if (!lane.draining || lane.releaseAt !== undefined || this.reclaiming.has(lane.token)) continue
+          // 收尾期又认领到新后代：接着扫、接着等，别让它一直占着名字或活过退出
+          this.reclaiming.add(lane.token)
+          void this.processes.drain(lane.token).then((exited) => {
+            if (exited) lane.releaseAt = scanned + EXIT_GRACE_MS
+          }).finally(() => this.reclaiming.delete(lane.token))
         }
       })
     }
@@ -148,6 +180,16 @@ export class TaskRunner {
     const sameEmployee = () => employeeIdentity(employee.dir) === identity
     const token = crypto.randomUUID()
     const watch = this.processes.watch(token, kind)
+    // 后台帮手的大脑也算「活大脑」，让用量统计认得它和它另起的命令行。
+    const watched: WatchProcess = (pid, ownsGroup) => {
+      watch(pid, ownsGroup)
+      if (!pid) return
+      try {
+        this.usage?.brainProcess({ 员工: input.employee, 文件夹: employee.dir, 大脑: kind, 进程号: pid })
+      } catch {
+        // 用量记账不影响派活
+      }
+    }
     let release!: () => void
     const released = new Promise<void>((resolve) => { release = resolve })
     let finish!: (result: End) => void
@@ -221,6 +263,11 @@ export class TaskRunner {
             if (event.sessionId) {
               if (input.resume && event.sessionId !== input.resume.id) return end({ 状态: '失败', 错误: '原来的会话接不上了' })
               session = { brain: kind, id: event.sessionId }
+              try {
+                this.usage?.noteSession({ 员工: input.employee, 文件夹: employee.dir, 大脑: kind, 会话号: event.sessionId, 来路: '后台帮手', 活编号: input.uuid })
+              } catch {
+                // 用量的会话账写不下也不挡这一件活
+              }
             }
             break
           case 'turn-end':
@@ -245,7 +292,7 @@ export class TaskRunner {
       // 按「原会话接不上」处理：调度会带上原交代新开一段，还算同一件事
       if (unpicked) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
-      brain = this.make(input.employee, kind, watch)
+      brain = this.make(input.employee, kind, watched, token)
       brain.onEvent(onEvent)
       const info = await brain.open()
       if (result) return
@@ -257,7 +304,14 @@ export class TaskRunner {
       })
       if (result) return
       if (resume && (!attach.resumed || (attach.sessionId !== undefined && attach.sessionId !== resume))) throw new Error('原来的会话接不上了')
-      if (attach.sessionId) session = { brain: kind, id: attach.sessionId }
+      if (attach.sessionId) {
+        session = { brain: kind, id: attach.sessionId }
+        try {
+          this.usage?.noteSession({ 员工: input.employee, 文件夹: employee.dir, 大脑: kind, 会话号: attach.sessionId, 来路: '后台帮手', 活编号: input.uuid })
+        } catch {
+          // 用量的会话账写不下也不挡这一件活
+        }
+      }
       if (!sameEmployee()) throw new Error('员工文件夹已经换了')
       // 帮手用什么模型、思考等级由 Crewdeck 定死：和这位员工本人在大脑面板选的一样（主对话每轮也这样设）。
       // 设不上就不发话，不悄悄落回各家默认模型（曾因此走了别的计费账户）。

@@ -1,0 +1,101 @@
+/* 设置窗口：左边分区、右边一张卡（照设计样机的设置窗口）。颜色全用 tokens.css 的变量。 */
+
+.sw-win { position: fixed; inset: 0; display: flex; background: var(--win); }
+
+.sw-nav {
+  width: 188px; flex: none; padding: 48px 10px 12px; display: flex; flex-direction: column; gap: 2px;
+  position: relative; -webkit-app-region: drag;
+}
+.sw-nav .sw-nav-top { position: absolute; left: 0; top: 0; right: 0; height: 48px; }
+.sw-nav button {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; font-size: 13.5px;
+  color: var(--text); text-align: left; -webkit-app-region: no-drag;
+}
+.sw-nav button:hover { background: var(--hover); }
+.sw-nav button.on { background: var(--bg); box-shadow: 0 0 0 1px var(--border); font-weight: 600; }
+.sw-nav .ver { margin-top: auto; font-size: 11.5px; color: var(--text3); padding: 6px 10px; }
+
+.sw-main {
+  flex: 1; min-width: 0; margin: 8px 8px 8px 0; background: var(--bg); border-radius: 16px;
+  box-shadow: var(--card); display: flex; flex-direction: column; overflow: hidden;
+}
+
+.sw-head {
+  display: flex; align-items: center; gap: 10px; padding: 16px 22px 8px;
+  -webkit-app-region: drag; flex: none;
+}
+.sw-head h2 { margin: 0; font-size: 17px; }
+.sw-head button { -webkit-app-region: no-drag; }
+.sw-head .sum { margin-left: auto; font-size: 12.5px; color: var(--text2); text-align: right; line-height: 1.35; }
+.sw-head .sum b { color: var(--text); }
+
+.sw-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 4px 22px 18px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.sw-plain { padding: 4px 22px 18px; display: flex; flex-direction: column; gap: 16px; }
+.sw-empty { padding: 24px 22px; color: var(--text3); font-size: 13px; }
+/* ───── 用量：柱子 ───── */
+.chart { position: relative; padding: 0 0 0 46px; }
+.chart .cap { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.chart .cap h4 { margin: 0; font-size: 12px; color: var(--text3); font-weight: 600; }
+.chart .cap > span { display: flex; gap: 4px; }
+.chart .cap .round { width: 26px; height: 26px; }
+.chart .plot { position: relative; height: 118px; border-bottom: 1px solid var(--border); }
+.chart .grid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border); }
+.chart .yl { position: absolute; left: -46px; width: 40px; text-align: right; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.chart .cols { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 4px; }
+.chart .col { flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; position: relative; cursor: pointer; padding: 0; background: none; border: 0; }
+.chart .col i { display: block; width: 100%; max-width: 18px; border-radius: 4px 4px 0 0; background: var(--accent); opacity: 0.32; transition: opacity var(--fast); }
+.chart .col:hover i { opacity: 0.6; }
+.chart .col.sel i { opacity: 1; }
+.chart .col .lab { position: absolute; font-size: 11px; font-weight: 600; color: var(--text); transform: translateY(-4px); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chart .col.miss i { background: transparent; border: 1.5px dashed var(--text3); opacity: 1; height: 14px; border-bottom: 0; }
+.chart .col.zero i { height: 2px; background: var(--text3); opacity: 0.5; border-radius: 1px; }
+.chart .col.before { cursor: default; }
+.chart .xl { display: flex; gap: 4px; margin-top: 5px; }
+.chart .xl span { flex: 1; text-align: center; font-size: 10.5px; color: var(--text3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chart .xl span.t { color: var(--accent); font-weight: 600; }
+
+/* ───── 用量：选中那天的大数字、大脑 ───── */
+.day-sec { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.vsum { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.vsum .n { font-size: 24px; font-weight: 650; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
+.vsum .t { font-size: 14px; font-weight: 600; }
+.vsum .m { font-size: 12.5px; color: var(--text2); }
+.vsum .r { margin-left: auto; font-size: 12px; color: var(--text3); }
+.blist { font-size: 12.5px; color: var(--text2); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.blist b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ───── 用量：谁用的 ───── */
+.sw-sec h4 { margin: 0 0 8px; font-size: 12px; color: var(--text3); font-weight: 600; }
+.elist { max-height: 262px; overflow-y: auto; }
+.crow {
+  display: grid; grid-template-columns: 22px minmax(0, 150px) 1fr 52px 38px; align-items: center; gap: 8px;
+  padding: 6px 10px; width: 100%; text-align: left; font-size: 12.5px;
+}
+.crow + .crow { border-top: 1px solid var(--border); }
+button.crow:hover { background: var(--hover); }
+button.crow.open { background: var(--hover); }
+.crow .av { transform: scale(0.85); }
+.crow .nm { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.crow .nm small { font-weight: 400; color: var(--text3); margin-left: 4px; }
+.crow .bar { height: 5px; border-radius: 3px; background: var(--bubble); overflow: hidden; }
+.crow .bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.crow .v { text-align: right; color: var(--text2); font-variant-numeric: tabular-nums; }
+.crow .pc { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.crow .src { grid-column: 2 / 6; margin: 4px 0 2px; display: flex; flex-direction: column; gap: 5px; text-align: left; }
+.crow .src .r { font-size: 12px; }
+.crow .src .r .k { display: flex; justify-content: space-between; color: var(--text); font-weight: 550; gap: 12px; }
+.crow .src .r .k span:last-child { font-variant-numeric: tabular-nums; flex: none; }
+.src-label { font-size: 11.5px; color: var(--text3); }
+.restline { font-size: 12px; color: var(--text3); padding: 8px 10px; border-top: 1px solid var(--border); }
+.restline.more { display: block; width: 100%; text-align: left; color: var(--accent); font-weight: 550; }
+.restline.more:hover { background: var(--hover); }
+.minib { display: flex; align-items: flex-end; gap: 2px; height: 34px; margin-top: 2px; }
+.minib i { flex: 1; background: var(--accent); opacity: 0.35; border-radius: 2px 2px 0 0; min-height: 1px; }
+.minib i.t { opacity: 1; }
+
+/* ───── 设置窗口底部小字（自检） ───── */
+.sw-foot { padding: 6px 22px 12px; font-size: 11.5px; color: var(--text3); flex: none; }
+.sw-foot .ok { color: var(--accent); }
