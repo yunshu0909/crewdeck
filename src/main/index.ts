@@ -12,6 +12,7 @@ import { linkKind } from '../shared/markdown'
 import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
 import { CodexBrain } from './brains/codex'
 import { employeeIdentity } from './brains/current'
+import { receiptsDir, withReceipts } from './usage/receipts'
 import { DshBrain, dshPatch } from './brains/dsh'
 import { FIXED_CHOICES, readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
@@ -149,12 +150,16 @@ function start(): void {
   const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
     // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
     let env: NodeJS.ProcessEnv = process.env
+    let receipts: string | undefined
     try {
-      const cfg = service.assertUsable(place, employee).config
-      if (cfg) env = envFor(cfg, b, process.env)
+      const rec = service.assertUsable(place, employee)
+      if (rec.config) env = envFor(rec.config, b, process.env)
+      receipts = receiptsDir(place, employeeIdentity(rec.dir))
     } catch {
       env = process.env
     }
+    // 用量回执目录（#54）：员工另起的审核员靠它记到这位员工名下；外面继承来的同名变量一律不带
+    env = withReceipts(env, receipts)
     // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
     if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
     // 测试模式没指定假大脑，绝不回落到你真的程序（免得跑测试花你的额度）

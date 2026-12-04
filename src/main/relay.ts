@@ -13,7 +13,8 @@ import { MASK, redact, redactDeep } from './conversation/redact'
 import crypto from 'node:crypto'
 import os from 'node:os'
 import { userOnlyFiles } from './employees/guard'
-import { listEmployees, type EmployeeRecord } from './employees/store'
+import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
+import { ingestReceipts } from './usage/receipts'
 import { addMemory, addWorkNote, listMemory } from './memory/store'
 import { resolveWorkDir, rootDirs, type Place } from './paths'
 import { assertUsable } from './service'
@@ -2068,6 +2069,12 @@ export class Relay {
       for (const p of mine.keys()) if (same(p) && !(await waitGone(p))) throw new Error('它的大脑进程关不掉，先不删（过一会儿再试）')
       this.spawned.delete(id)
       this.forgetPid(id) // 都确认退出了才把进程记录清掉
+      // 挪走以后按名册就找不到它的用量回执了（#54）：先把已送审的那几笔记进账，记不下也不挡删除
+      try {
+        ingestReceipts(this.place, { 员工: id, 名字: readEmployee(id, dir).config?.名字 ?? id, 员工身份: employeeIdentity(dir) }, new Date())
+      } catch {
+        // 不挡删除
+      }
       await this.trash(dir)
       // 挪成功了：清 Crewdeck 自己记的
       const rm = (f: string) => {

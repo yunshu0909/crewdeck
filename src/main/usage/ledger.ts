@@ -6,6 +6,7 @@ import { employeeIdentity } from '../brains/current'
 import { listEmployees, readEmployee } from '../employees/store'
 import type { Place } from '../paths'
 import { atomicWrite, brainProcessFile, ensureUsageDir, ledgerFile } from './day'
+import { ingestReceipts } from './receipts'
 import type { BrainProcessEntry, BrainProcessNote, LedgerEntry, SessionNote, UsageRoute } from './types'
 
 const ROUTES: UsageRoute[] = ['主对话', '后台帮手', '另起命令行']
@@ -157,6 +158,8 @@ export function backfillSessions(place: Place, opts: BackfillOptions = {}): Ledg
     } catch {
       // 没有台账或读不了：跳过
     }
+    // 3) 包装脚本另起审核员时留下的回执（#54）
+    ingestReceipts(place, { 员工: rec.id, 名字: name, 员工身份: identity }, at)
   }
   return readLedger(place)
 }

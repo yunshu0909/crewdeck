@@ -17,7 +17,7 @@ const DROP = [
   /^CLAUDE_(PID|EFFORT)$/,
   /^AWS_BEARER_TOKEN_BEDROCK$/,
   /^(GOOGLE|GEMINI)_API_KEY$/,
-  /^CREWDECK_(?!TASK_TOKEN$)/ // 后台活的清理记号要带给它起的后代，别的 Crewdeck 变量不带
+  /^CREWDECK_(?!(TASK_TOKEN|USAGE_RECEIPTS)$)/ // 后台活的清理记号、用量回执目录要带给它起的后代，别的 Crewdeck 变量不带
 ]
 
 export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

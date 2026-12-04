@@ -55,6 +55,10 @@ test('崩溃重开后马上退出：上一轮留下的后台帮手进程也要�
   orphan = Number(first.fake.read().find((e) => e.类 === '试用子活进程' && e.标题 === '别自动重开')!.pid)
   // 清理靠这个记号找到换过进程组的后代：它必须真的带到假大脑的环境里
   expect(first.fake.read().some((e) => e.类 === '起' && Array.isArray(e.环境) && (e.环境 as string[]).includes('CREWDECK_TASK_TOKEN'))).toBe(true)
+  // 用量回执目录（#54）：主对话和后台帮手的大脑都要带上，员工另起的审核员才记得到它名下
+  const starts = first.fake.read().filter((e) => e.类 === '起')
+  expect(starts.length).toBeGreaterThan(0)
+  expect(starts.every((e) => Array.isArray(e.环境) && (e.环境 as string[]).includes('CREWDECK_USAGE_RECEIPTS'))).toBe(true)
   const record = path.join(state, '子活进程.json')
   await expect.poll(() => fs.existsSync(record) && fs.readFileSync(record, 'utf8').includes(String(orphan)))
     .toBe(true)
