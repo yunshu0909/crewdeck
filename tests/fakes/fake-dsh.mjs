@@ -174,6 +174,58 @@ function runPrompt(id, sessionId, text) {
     }
     return // 等你停下
   }
+  if (text.includes('分段汇报')) {
+    // 说一句 → 跑一步 → 再说一句 → 跑一步 → 再说一句 → 停一会儿（第三步在跑）→ 收尾
+    const s = sessionId
+    const step = (n, command, delay, then) => {
+      const toolCallId = `call-${id}-seg-${n}`
+      update(s, { sessionUpdate: 'tool_call', toolCallId, title: 'bash', kind: 'other', status: 'in_progress', rawInput: { command } })
+      current.timer = setTimeout(() => {
+        if (!current) return
+        update(s, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] })
+        then()
+      }, delay)
+    }
+    say(s, '先看第一处。')
+    setTimeout(() => step(1, 'npm test', 80, () => {
+      if (!current) return
+      say(s, '第一处看完了。')
+      // 留一段只有流式正文、还没归档的时间：这段里第一步的摘要就该出来了
+      setTimeout(() => step(2, 'npm run build', 80, () => {
+        if (!current) return
+        say(s, '第二处也看完了，还剩最后一处。')
+        setTimeout(() => step(3, 'npm run lint', 1500, () => {
+          if (!current) return
+          say(s, '都看完了。')
+          finish()
+        }), 60)
+      }), 1200)
+    }), 60)
+    return
+  }
+  if (text.includes('进度夹两步')) {
+    // 两步之间只流出一句「进度：……」，还没归档时不能当成员工正文把上一段封口
+    const s = sessionId
+    const step = (n, command, delay, then) => {
+      const toolCallId = `call-${id}-p-${n}`
+      update(s, { sessionUpdate: 'tool_call', toolCallId, title: 'bash', kind: 'other', status: 'in_progress', rawInput: { command } })
+      current.timer = setTimeout(() => {
+        if (!current) return
+        update(s, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] })
+        then()
+      }, delay)
+    }
+    step(1, 'npm test', 80, () => {
+      if (!current) return
+      say(s, '进度：第一步跑完了，等第二步')
+      setTimeout(() => step(2, 'npm run build', 80, () => {
+        if (!current) return
+        say(s, '两步都跑完了。')
+        finish()
+      }), 1200)
+    })
+    return
+  }
   if (text.includes('慢')) {
     let n = 0
     const messageId = 'm-slow'

@@ -63,6 +63,8 @@ export function Sidebar(props: {
   emps: EmployeeSummary[]
   sel?: string
   onSelect: (id: string) => void
+  closingClone?: string
+  onCloseClone?: (id: string, anchor: HTMLButtonElement) => void
   /** 每个员工正在干的那一步（侧栏「正在干活」后面那句），拆成可省略的前半截和不省略的后半截。 */
   doing: Record<string, DoingParts>
   /** 加号：跳到总管、预填「我想要一个新员工：」。没有总管时不出现。 */
@@ -82,7 +84,7 @@ export function Sidebar(props: {
 }) {
   const drafts = props.drafts ?? []
   const chief = props.emps.find((e) => e.总管)
-  const rest = props.emps.filter((e) => !e.总管)
+  const rest = props.emps.filter((e) => !e.总管 && !e.分身)
   const cs = chief ? rowStatus(chief, props.doing[chief.id], drafts) : undefined
   // 按住员工一行上下拖：只认指针事件，不引第三方库。4 像素以内算单击，照常选中。
   // 落点是「插到第几行上面」：0 就是第一个员工上面（总管在另一个块里，拖不到它上面）。
@@ -104,7 +106,7 @@ export function Sidebar(props: {
   const spotAt = (y: number): { over: number; top: number } => {
     const el = list.current
     if (!el) return { over: 0, top: 0 }
-    const rows = Array.from(el.querySelectorAll<HTMLElement>('.row'))
+    const rows = Array.from(el.querySelectorAll<HTMLElement>('.employee-family'))
     const lr = el.getBoundingClientRect()
     const boxes = rows.map((r) => r.getBoundingClientRect())
     // 看得见的第一行和最后一行：落在边缘时只能插到这两条线之间，不能插到视口外面
@@ -242,33 +244,57 @@ export function Sidebar(props: {
         {drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
         {rest.map((e) => {
           const s = rowStatus(e, props.doing[e.id], drafts)
+          const clones = props.emps.filter((clone) => clone.分身?.本人 === e.id)
           return (
-            <button
-              type="button"
-              key={e.id}
-              className={rowCls(e)}
-              onClick={() => {
-                if (swallow.current) {
-                  const id = swallow.current
-                  swallow.current = undefined
-                  if (id === e.id) return
-                }
-                props.onSelect(e.id)
-              }}
-              onPointerDown={(ev) => onDown(ev, e.id)}
-              onPointerMove={onMove}
-              onPointerUp={(ev) => endDrag(ev, true)}
-              onPointerCancel={(ev) => endDrag(ev, false)}
-              onDragStart={(ev) => ev.preventDefault()}
-              data-emp={e.id}
-            >
-              <Avatar e={e} state={s.av} />
-              <span className="txt">
-                <span className="name">{e.名字}</span>
-                <Preview s={s} />
-              </span>
-              {props.unseen?.includes(e.id) && <i className={`dot${s.bad ? ' bad' : ''}`} aria-label="有没看的" />}
-            </button>
+            <div className="employee-family" key={e.id}>
+              <button
+                type="button"
+                className={rowCls(e)}
+                onClick={() => {
+                  if (swallow.current) {
+                    const id = swallow.current
+                    swallow.current = undefined
+                    if (id === e.id) return
+                  }
+                  props.onSelect(e.id)
+                }}
+                onPointerDown={(ev) => onDown(ev, e.id)}
+                onPointerMove={onMove}
+                onPointerUp={(ev) => endDrag(ev, true)}
+                onPointerCancel={(ev) => endDrag(ev, false)}
+                onDragStart={(ev) => ev.preventDefault()}
+                data-emp={e.id}
+              >
+                <Avatar e={e} state={s.av} />
+                <span className="txt">
+                  <span className="name">{e.名字}</span>
+                  <Preview s={s} />
+                </span>
+                {props.unseen?.includes(e.id) && <i className={`dot${s.bad ? ' bad' : ''}`} aria-label="有没看的" />}
+              </button>
+              {!!clones.length && (
+                <div className="clone-rows">
+                  {clones.map((clone) => {
+                    const state = rowStatus(clone, props.doing[clone.id], drafts)
+                    const preview = clone.分身?.做完就关 ? { ...state, st: '做完就关' } : state
+                    return (
+                      <div className="clone-slot" key={clone.id}>
+                        <button type="button" className={`${rowCls(clone)} clone-row`} data-emp={clone.id} onClick={() => props.onSelect(clone.id)}>
+                          <Avatar e={clone} state={state.av} />
+                          <span className="txt">
+                            <span className="name">{clone.名字}</span>
+                            <Preview s={preview} />
+                          </span>
+                          {props.unseen?.includes(clone.id) && <i className={`dot${state.bad ? ' bad' : ''}`} aria-label="有没看的" />}
+                        </button>
+                        <button type="button" className="clone-x" aria-label={`关掉 ${clone.名字}`}
+                          aria-haspopup="dialog" aria-expanded={props.closingClone === clone.id} onClick={(ev) => props.onCloseClone?.(clone.id, ev.currentTarget)}>×</button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           )
         })}
       </div>

@@ -23,6 +23,7 @@ export function instructionSections(o: {
   方法: string[]
   记忆: string[]
   派活?: boolean
+  分身目录?: string
   /** 员工本人的大脑（派活说明里写它能派给谁） */
   大脑?: BrainId
 }): InstructionSection[] {
@@ -36,9 +37,11 @@ export function instructionSections(o: {
     文: [
       '## 在哪干活',
       `- 你在 ${o.工作目录} 干活。`,
-      `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
+      o.分身目录
+        ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。里面的东西由 Crewdeck 管，你不要改。`
+        : `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
       `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
-      `- 你和老板的完整对话在 ${path.join(o.文件夹, '对话')}，需要更早的细节可以去读。`
+      `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
     ].join('\n')
   })
   if (o.方法.length) {
@@ -53,7 +56,7 @@ export function instructionSections(o: {
       文: ['## 你记得的事（最近的）', ...o.记忆.map((m) => `- ${m}`)].join('\n')
     })
   }
-  sections.push({
+  if (!o.分身目录) sections.push({
     名: '例行任务',
     文: [
       '## 例行任务（老板说「每天几点……」「每周一……」这类要定时做的事）',

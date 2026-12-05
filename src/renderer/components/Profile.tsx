@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BRAIN_IDS, BRAIN_NAMES, type EmployeeDetail, type EmployeeSummary } from '../../shared/types'
 import { Avatar } from './Avatar'
+import { rowStatus } from './Sidebar'
 
 // 资料（设计规范 7.4）：从右边滑出来的第二张卡。关闭钮、大头像、名字（点一下改名）、头衔；
 // 它是谁（「我是谁」原文 +「想改？跟它说」）；它记住的；在访达里打开它的文件夹；最下面照实列出不在它文件夹里的、
@@ -18,6 +19,10 @@ export function Profile(props: {
   detail: EmployeeDetail
   face: EmployeeSummary
   onClose: () => void
+  clones: EmployeeSummary[]
+  onOpenClone?: () => void
+  onCloseClone: (id: string, anchor: HTMLButtonElement) => void
+  openingClone: boolean
   onOpenFolder: () => void
   /** 「想改？跟它说」：往输入框里预填半句。 */
   onAskChange: () => void
@@ -105,49 +110,80 @@ export function Profile(props: {
           </div>
         </section>
       )}
-      <section aria-label="例行任务">
-        <h4>例行任务</h4>
-        <div className="box">
-          {detail.例行任务.length ? (
-            detail.例行任务.map((r) => (
-              <div className="line routine" key={r.id} data-routine={r.id}>
-                {r.问题 ? (
+      {!props.face.总管 && (
+        <section aria-label="分身">
+          <h4>分身</h4>
+          <div className="box">
+            {props.clones.map((clone) => {
+              const state = rowStatus(clone, undefined, [])
+              return (
+                <div className="line profile-clone" key={clone.id}>
+                  <Avatar e={clone} state={state.av} size="sm" />
                   <span className="grow">
-                    <span className="bad-text">读不懂：{r.问题}</span>
-                    <span className="muted rt-what">{r.事}</span>
-                  </span>
-                ) : (
-                  <>
-                    <span className="grow">
-                      <span className="rt-when">{r.时间}</span>
-                      <span className="rt-what">{r.事}</span>
+                    <span className="profile-clone-name">
+                      {clone.名字}{clone.id === props.face.id && <small>这个</small>}
                     </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={r.开着}
-                      aria-label={`${r.开着 ? '停用' : '开启'}例行任务：${r.事}`}
-                      className={`sw${r.开着 ? ' on' : ''}`}
-                      onClick={() => void props.onToggleRoutine?.(r.id, !r.开着).catch((e) => setNameErr(errText(e)))}
-                    />
-                  </>
-                )}
+                    <span className="note">{clone.分身?.做完就关 ? '做完就关' : state.st ?? '空着'}</span>
+                  </span>
+                  <button type="button" className="btn clone-profile-close"
+                    aria-label={`关掉 ${clone.名字}`} onClick={(ev) => props.onCloseClone(clone.id, ev.currentTarget)}>关掉</button>
+                </div>
+              )
+            })}
+            {props.onOpenClone && (
+              <button type="button" className="line clone-open" disabled={props.openingClone} onClick={props.onOpenClone}>
+                ＋ 开一个分身
+              </button>
+            )}
+          </div>
+          <div className="note">分身和它共用记忆和做事方法，忙完关掉就行。</div>
+        </section>
+      )}
+      {!props.face.分身 && (
+        <section aria-label="例行任务">
+          <h4>例行任务</h4>
+          <div className="box">
+            {detail.例行任务.length ? (
+              detail.例行任务.map((r) => (
+                <div className="line routine" key={r.id} data-routine={r.id}>
+                  {r.问题 ? (
+                    <span className="grow">
+                      <span className="bad-text">读不懂：{r.问题}</span>
+                      <span className="muted rt-what">{r.事}</span>
+                    </span>
+                  ) : (
+                    <>
+                      <span className="grow">
+                        <span className="rt-when">{r.时间}</span>
+                        <span className="rt-what">{r.事}</span>
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={r.开着}
+                        aria-label={`${r.开着 ? '停用' : '开启'}例行任务：${r.事}`}
+                        className={`sw${r.开着 ? ' on' : ''}`}
+                        onClick={() => void props.onToggleRoutine?.(r.id, !r.开着).catch((e) => setNameErr(errText(e)))}
+                      />
+                    </>
+                  )}
+                </div>
+              ))
+            ) : (
+              <div className="line">
+                <span className="grow muted">还没有</span>
               </div>
-            ))
-          ) : (
-            <div className="line">
-              <span className="grow muted">还没有</span>
-            </div>
-          )}
-          {props.onCreateRoutine && (
-            <button type="button" className="line" onClick={props.onCreateRoutine}>
-              <span className="grow">创建例行任务</span>
-              <Chev />
-            </button>
-          )}
-        </div>
-        <div className="note">想加、想改时间，跟它说一句。</div>
-      </section>
+            )}
+            {props.onCreateRoutine && (
+              <button type="button" className="line" onClick={props.onCreateRoutine}>
+                <span className="grow">创建例行任务</span>
+                <Chev />
+              </button>
+            )}
+          </div>
+          <div className="note">想加、想改时间，跟它说一句。</div>
+        </section>
+      )}
       <section>
         <h4>它是谁</h4>
         <div className="box">
@@ -259,6 +295,15 @@ export function Profile(props: {
         </div>
         <div className="note">这些在你电脑上是所有员工共用的，Crewdeck 隔不开。大脑本身也能读你电脑上别的文件；Crewdeck 只把它自己的记忆和对话交给它。</div>
       </section>
+      {props.face.分身 && (
+        <section>
+          <div className="box">
+            <button type="button" className="line" onClick={(ev) => props.onCloseClone(props.face.id, ev.currentTarget)}>
+              关掉这个分身
+            </button>
+          </div>
+        </section>
+      )}
       {props.onDelete && (
         <section aria-label="删除">
           <div className="box">

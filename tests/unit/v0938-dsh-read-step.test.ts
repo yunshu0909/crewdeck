@@ -77,12 +77,12 @@ describe('#40 DSH 读文件的步骤显示成读', () => {
     expect(stepNote({ 种类: '命令', 标题: 'sleep 20', 结果: '失败' })).toBe('跑命令 sleep 20（没做成）')
   })
 
-  it('R5 有进度行时，被打断的读文件步骤也要列出来', () => {
+  it('R5 有进度行时，真步骤也照列（连没读完的那一步一起）', () => {
     const done = { 内容: { 种类: '读文件', 标题: '1.txt', 结果: '做完了' } }
     const cut = { 内容: { 种类: '读文件', 标题: '2.txt', 结果: '没跑完' } }
-    expect(stepNotes([], [done, cut])).toEqual(['读文件 1.txt', '读文件 2.txt（没跑完）'])
-    expect(stepNotes(['进度：先报一句'], [done, cut])).toEqual(['进度：先报一句', '读文件 2.txt（没跑完）'])
-    expect(stepNotes(['进度：先报一句'], [done])).toEqual(['进度：先报一句'])
+    const note = { 内容: { 种类: '进度', 标题: '先报一句' } }
+    expect(stepNotes([done, cut])).toEqual(['读文件 1.txt', '读文件 2.txt（没跑完）'])
+    expect(stepNotes([note, done, cut])).toEqual(['先报一句', '读文件 1.txt', '读文件 2.txt（没跑完）'])
   })
 
   it('R6 停下时 DSH 先报工具失败：记成没跑完，不是没做成；这一轮按被打断收', async () => {

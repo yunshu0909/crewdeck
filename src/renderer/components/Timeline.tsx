@@ -4,7 +4,7 @@ import { Avatar } from './Avatar'
 import { ApprovalCard, type CardContent } from './ApprovalCard'
 import { LinkOwner, Markdown } from './Markdown'
 import { SentAttachments } from './Attachments'
-import { bareCommand, DeliveryCards, ErrorBlock, ResumeButton, StepsLine, Typing } from './Cards'
+import { bareCommand, DeliveryCards, ErrorBlock, realSteps, ResumeButton, StepsLine, Typing } from './Cards'
 export { bareCommand } from './Cards'
 import { friendlyBrainError, turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
 import { choiceState, withoutChoiceLines } from '../../shared/choice'
@@ -307,6 +307,47 @@ function turnsOf(entries: LogEntry[]): { turns: Turn[]; at: Map<number, Turn> } 
   return { turns, at }
 }
 
+interface Segment {
+  steps: LogEntry[]
+  /** 这一段挂在哪条员工话后面（序号）；第一段挂在这一轮开始处，是 -1。 */
+  after: number
+}
+
+/** 把一轮的过程按“真正显示出来的员工话”切成段：话之前的步骤归上一段，话之后的归下一段。 */
+function segmentsOf(turn: Turn, entries: LogEntry[], visible: Set<number>, end: number, live: boolean): Segment[] {
+  const segments: Segment[] = [{ steps: [], after: -1 }]
+  const start = turn.s >= 0 ? turn.s : 0
+  for (let i = start; i < end; i++) {
+    const e = entries[i]
+    if (!e) continue
+    if (e.类 === '员工' && visible.has(e.序号)) segments.push({ steps: [], after: e.序号 })
+    if (e.类 === '过程') segments.at(-1)!.steps.push(e)
+  }
+  // 正在流式显示、还没归档的员工话也算一条封口：它前面的步骤已经可以出摘要了
+  if (live) segments.push({ steps: [], after: -2 })
+  return segments
+}
+
+interface StepLine {
+  steps: LogEntry[]
+  用时?: number
+  after: number
+}
+
+/**
+ * 一轮要出的灰字行：每段一行，挂在上一段话（或这一轮开头）后面；只有「进度」的段不出。
+ * 还在干的最后一轮只出已经被后一句员工话（含正在流式显示的）封口的段。
+ * 总用时挂在这一轮最后一条真出了的行上；缺「结束」标的历史轮次不出用时。
+ */
+function linesOf(turn: Turn, entries: LogEntry[], visible: Set<number>, opts: { end: number; open: boolean; live: boolean }): StepLine[] {
+  const segments = segmentsOf(turn, entries, visible, opts.end, opts.live)
+  const usable = opts.open ? segments.slice(0, -1) : segments
+  const shown = usable.filter((s) => realSteps(s.steps).length > 0)
+  if (!shown.length) return []
+  const ms = turn.s >= 0 && turn.e >= 0 ? new Date(entries[turn.e]!.时间).getTime() - new Date(entries[turn.s]!.时间).getTime() : NaN
+  return shown.map((s, i) => ({ steps: s.steps, after: s.after, ...(i === shown.length - 1 && Number.isFinite(ms) ? { 用时: ms } : {}) }))
+}
+
 /** 大脑正式问、只有一道题、给了选项、不保密的：出成一句话 + 一排选项按钮（设计规范 7.2「它问我」）。 */
 export function isChoice(c: CardContent): boolean {
   const qs = c.问题 ?? []
@@ -432,6 +473,8 @@ export function Timeline(props: {
   onResume?: () => Promise<void>
   /** 写锁时「重试」最后一句（只给最后一轮出错停住的）。 */
   onRetry?: () => Promise<void>
+  /** 你在对话里做了一件事（发一句、回答、接着做、重试）就加一：聊天区回到最底下、接着跟。 */
+  jump?: number
   /** 写锁时「换大脑」：打开大脑面板（只给最后一轮出错停住的）。 */
   onSwitchBrain?: () => void
   /** 往上翻到顶：再往前取一段。 */
@@ -457,36 +500,108 @@ export function Timeline(props: {
   }, [ticking, period, props.live?.last?.结束])
   const { detail } = props
   const box = useRef<HTMLDivElement>(null)
-  const end = useRef<HTMLDivElement>(null)
-  const liveLen = (props.live?.text.length ?? 0) + (props.live?.steps.length ?? 0)
-  const lastSeq = detail.对话.at(-1)?.序号 ?? 0
-  useEffect(() => {
-    // 新的一条、正在说的字：滚到最下面（往上翻载入更早的不算，最后一条没变）
-    // 新版 Chromium 的 scrollIntoView 会返回一个 Promise，不能直接当成清理函数返回给 React
-    // 「你打开了…」这类记一笔不算新消息：你正往上翻旧话时不把你拽到底
-    const last = detail.对话.at(-1)
-    const el = box.current
-    const note = last?.类 === '标记' && typeof last.内容 === 'string' && last.内容.startsWith('你打开了 ')
-    if (note && el && el.scrollHeight - el.scrollTop - el.clientHeight > 120) return
-    void end.current?.scrollIntoView({ block: 'end' })
-  }, [lastSeq, liveLen, !!props.tail, props.extras?.length])
-  // 往上翻：滚到顶就往前取一段，载进来以后看着的那一条不跳
+  const inner = useRef<HTMLDivElement>(null)
+  // 跟着底部：你在最底下时，底下变长（新消息、流出来的字、「正在干」那行、图片晚到）就跟着滚到底。
+  // 你往上翻了（哪怕一点点）、或点开了一份过程清单，就不动；滑回最底下（差 40px 以内）再接着跟。
+  // 换了员工、你自己做了一件事（发一句、回答、接着做、重试：props.jump 加一），不管翻到哪都回到最底下。
+  const follow = useRef(true)
+  const lastTop = useRef(0) // 上一次看到的滚动位置：比它靠上又不在底，就是你往上翻了（滚动事件可能还没发出来）
   const loading = useRef(false)
   const keep = useRef<number | undefined>(undefined)
+  const gapOf = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight
+  const toBottom = () => {
+    const el = box.current
+    if (!el || !follow.current || keep.current !== undefined) return
+    if (el.scrollTop < lastTop.current - 0.5 && gapOf(el) > 2) {
+      follow.current = false
+      return
+    }
+    el.scrollTop = el.scrollHeight
+    lastTop.current = el.scrollTop
+  }
+  const backToBottom = () => {
+    follow.current = true
+    lastTop.current = 0
+    keep.current = undefined // 正在往前取旧话也不再恢复旧位置：你后来的操作优先
+  }
+  const empId = detail.概要.id
+  const seen = useRef<{ id: string; jump: number } | undefined>(undefined)
+  useLayoutEffect(() => {
+    const prev = seen.current
+    const now = { id: empId, jump: props.jump ?? 0 }
+    seen.current = now
+    if (!prev || prev.id !== now.id || prev.jump !== now.jump) backToBottom()
+  }, [empId, props.jump])
+  // 往上翻：滚到顶就往前取一段，载进来以后看着的那一条不跳
   const firstSeq = detail.对话[0]?.序号
   useLayoutEffect(() => {
     const el = box.current
     if (el && keep.current !== undefined) {
       el.scrollTop = el.scrollHeight - keep.current
+      lastTop.current = el.scrollTop
       keep.current = undefined
     }
   }, [firstSeq])
-  const onScroll = () => {
+  // 每次画到屏幕之前：跟着就滚到底
+  useLayoutEffect(toBottom)
+  // 不经过重画的变长（图片加载完、字体晚到）和聊天区自己变矮（输入框变高）：跟着就滚到底。
+  // 你点开一份过程清单是要从头读：先不跟，免得清单撑高时把你点的那行推上去
+  useEffect(() => {
     const el = box.current
-    if (!el || el.scrollTop > 80 || loading.current || !props.onOlder || !detail.还有更早) return
+    const body = inner.current
+    if (!el || !body) return
+    // 点下去那一刻就停（展开后的「toggle」事件比撑高晚一步，等它就已经被拽走了）；键盘回车、空格也是点
+    const onClick = (ev: Event) => {
+      const head = ev.target instanceof Element ? ev.target.closest('summary') : null
+      const box_ = head?.parentElement
+      if (!(box_ instanceof HTMLDetailsElement)) return
+      if (!box_.open) follow.current = false
+      else
+        // 收起：收完以后又在最底下，就接着跟（贴底时收起不一定发滚动事件）
+        requestAnimationFrame(() => {
+          if (gapOf(el) > 40) return
+          follow.current = true
+          lastTop.current = el.scrollTop
+          toBottom()
+        })
+    }
+    el.addEventListener('click', onClick, true)
+    // 滚轮、触控板往上推：不管推了多少，马上不跟（轻推的位移可能小到被下一次刷新抵消）
+    const onWheel = (ev: WheelEvent) => {
+      if (ev.deltaY < 0 && el.scrollHeight > el.clientHeight) follow.current = false
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    const ro = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => toBottom())
+    ro?.observe(el)
+    ro?.observe(body)
+    return () => {
+      el.removeEventListener('click', onClick, true)
+      el.removeEventListener('wheel', onWheel)
+      ro?.disconnect()
+    }
+    // toBottom 只读 ref，挂一次就行
+  }, [])
+  const older = () => {
+    const el = box.current
+    if (!el || loading.current || !props.onOlder) return
+    follow.current = false // 你是要往上看
     loading.current = true
     keep.current = el.scrollHeight - el.scrollTop
     props.onOlder().finally(() => (loading.current = false))
+  }
+  const onScroll = () => {
+    const el = box.current
+    if (!el) return
+    const gap = gapOf(el)
+    if (el.scrollTop < lastTop.current - 0.5 && gap > 2) follow.current = false // 往上翻了（哪怕 1px，触控板慢慢挪也算）
+    else if (el.scrollTop >= lastTop.current - 0.5 && gap <= 40) {
+      // 往下滑回最底下：接着跟；还在等的旧话不再恢复旧位置（往上推的那一下不算回来）
+      follow.current = true
+      keep.current = undefined
+    }
+    lastTop.current = el.scrollTop
+    if (el.scrollTop > 80 || !detail.还有更早) return
+    older()
   }
   const cards = new Map<string, { 状态: string; 原因?: string; 回答?: Record<string, string>; 时间: string }>()
   for (const e of detail.对话) {
@@ -501,6 +616,39 @@ export function Timeline(props: {
   const face = props.face ?? detail.概要
   const { turns, at } = turnsOf(detail.对话)
   const lastTurn = turns.at(-1)
+  // 正在说、还没归档的字也算员工话；它前面的步骤先出摘要。只有「进度：」的流式字不算话
+  const liveRaw = props.live?.text ?? ''
+  const liveText = withoutProgressLines(liveRaw, props.live?.进度 ?? null)
+  const liveSay = !!props.working && liveRaw.split('\n').some((l) => l.trim() && !/^\s*进度[:：]/.test(l))
+  // 真正显示出来的员工话：正文为空（只写了「进度：」）的不算，不当段边界
+  const visible = new Set<number>()
+  const shownBody = new Map<number, string>()
+  for (const e of detail.对话) {
+    if (e.类 !== '员工') continue
+    if (typeof e.内容 !== 'string') {
+      visible.add(e.序号)
+      continue
+    }
+    const showChoice = !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
+    const body = withoutProgressLines(showChoice ? withoutChoiceLines(e.内容, e.选择!) : e.内容)
+    if (body.trim()) {
+      visible.add(e.序号)
+      shownBody.set(e.序号, body)
+    }
+  }
+  const startLine = new Map<Turn, StepLine>()
+  const afterLine = new Map<number, StepLine>()
+  for (let k = 0; k < turns.length; k++) {
+    const t = turns[k]!
+    const next = turns[k + 1]
+    // 上一轮缺「结束」时，下一轮「开始」就是它的边界；有后续轮次的不算还在干
+    const end = t.e >= 0 ? t.e : next && next.s >= 0 ? next.s : detail.对话.length
+    const open = t.e < 0 && k === turns.length - 1
+    for (const line of linesOf(t, detail.对话, visible, { end, open, live: open && liveSay })) {
+      if (line.after < 0) startLine.set(t, line)
+      else afterLine.set(line.after, line)
+    }
+  }
   // 员工连着说的一串（话、过程、卡）最前面一行「小头像 + 名字」；我插了话、居中小字、时间之后它再说，再出一行
   const who = (key: string) => (
     <div className="who" key={key}>
@@ -535,16 +683,23 @@ export function Timeline(props: {
   }
   detail.对话.forEach((e, i) => {
     flushExtras(e.时间)
-    const turn = at.get(i)
-    // 还没结束的最后一轮（在干活、在等你回答）：过程先不收成一行
-    const open = !!turn && turn.e < 0 && turn === lastTurn
-    const failed = turn?.outcome?.结果 === '出错停住'
-    if (e.类 === '过程') {
-      // 一轮干完收成一行，放在这一轮第一步的位置；还在干的这一轮先不出
-      if (!turn || open || turn.steps[0] !== e) return
-      put('side', `s${e.序号}`, <StepsLine key={`s${e.序号}`} steps={turn.steps} {...(turn.s >= 0 ? { from: detail.对话[turn.s]!.时间 } : {})} {...(turn.e >= 0 ? { to: detail.对话[turn.e]!.时间 } : {})} onRaw={(s) => props.onRaw?.(s)} />, e.时间)
+    if (e.分身开场) {
+      put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号}>{asText(e.内容)} · {stamp(e.时间)}</div>)
+      prevTime = new Date(e.时间).getTime()
       return
     }
+    const turn = at.get(i)
+    // 这一轮第一段（第一句员工话之前）的灰字：挂在员工这一串的开头，后续话和卡片都排在它下面
+    const start = turn ? startLine.get(turn) : undefined
+    if (turn && start) {
+      startLine.delete(turn)
+      // 键用记录序号，不用列表下标：往上翻加载更早的记录时展开状态不会跑到别的轮次上
+      const key = `lstart${turn.s >= 0 ? detail.对话[turn.s]!.序号 : e.序号}`
+      // 时间分隔按这一段第一步自己的时间算；灰字本身不另占一格时间
+      put('side', key, <StepsLine key={key} steps={start.steps} {...(start.用时 !== undefined ? { 用时: start.用时 } : {})} onRaw={(s) => props.onRaw?.(s)} />, start.steps[0]!.时间)
+    }
+    const failed = turn?.outcome?.结果 === '出错停住'
+    if (e.类 === '过程') return
     if (e.类 === '标记' && typeof e.内容 === 'string') {
       if (e.内容 === '开始') return
       // 出错停住的一轮：出错那几句并进最后的红块，不再单独出一遍
@@ -599,7 +754,7 @@ export function Timeline(props: {
     const showChoice = e.类 === '员工' && !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
     const isEmpText = e.类 === '员工' && typeof e.内容 === 'string'
     const raw = showChoice && typeof e.内容 === 'string' ? withoutChoiceLines(e.内容, e.选择!) : typeof e.内容 === 'string' ? e.内容 : ''
-    const body = isEmpText ? withoutProgressLines(raw) : raw // 进度句给过程清单和下面灰色那行，不在员工的气泡里再占一遍
+    const body = isEmpText ? (shownBody.get(e.序号) ?? '') : raw // 进度句不在员工的气泡里再占一遍（给段里的灰字清单）
     const hide = isEmpText && !body.trim() // 员工只说了进度：不出空气泡（你只发附件、没打字的那种照常显示）
     if (!hide) {
       const shown = isEmpText ? { ...e, 内容: body } : e
@@ -629,60 +784,57 @@ export function Timeline(props: {
     }
     // 交付卡照旧从原话找链接：正文气泡里藏掉的进度行、选项行里也可能是交付文件
     if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} onOpen={props.onOpen} />)
+    // 这一段做完的步骤：挂在上一句话（和它的选项、交付卡）下面，不借用步骤自己的时间做分隔
+    const after = e.类 === '员工' ? afterLine.get(e.序号) : undefined
+    if (after)
+      put(
+        'side',
+        `l${e.序号}`,
+        <StepsLine key={`l${e.序号}`} steps={after.steps} {...(after.用时 !== undefined ? { 用时: after.用时 } : {})} onRaw={(s) => props.onRaw?.(s)} />
+      )
   })
   flushExtras()
   // 等你确认时灰色那行收起了、过程清单要等这一轮结束才出：最新进度在这儿留一处
   if (!props.working && pending.size > 0 && props.live?.进度) put('side', 'progress-now', <div className="marker progress-now">进度：{props.live.进度}</div>)
   for (const x of extras) put('side', x.key, <div key={x.key} className="extra">{x.node}</div>)
   const step = props.live?.steps.at(-1)
-  // 流式时只去掉灰色那行已经显示出来的同一句进度；还没归档的进度句先留在气泡里，别丢
-  const liveText = withoutProgressLines(props.live?.text ?? '', props.live?.进度 ?? null)
   return (
     <LinkOwner.Provider value={detail.概要.id}>
       <div className="log" aria-label="对话" ref={box} onScroll={onScroll}>
-        {detail.还有更早 && (
-          <button
-            type="button"
-            className="older"
-            onClick={() => {
-              if (loading.current || !props.onOlder) return
-              loading.current = true
-              const el = box.current
-              if (el) keep.current = el.scrollHeight - el.scrollTop
-              props.onOlder().finally(() => (loading.current = false))
-            }}
-          >
-            往上翻看更早的对话
-          </button>
-        )}
-        {detail.对话.length === 0 && first && (
-          <>
-            {who('intro')}
-            <div className="say">{first}</div>
-          </>
-        )}
-        {rows}
-        {props.working && (
-          <>
-            {(prev as Side) !== 'side' && who('live')}
-            {liveText && (
-              <div className="say md live">
-                <Markdown text={liveText} />
-              </div>
-            )}
-            <Typing
-              text={props.busyText ?? `${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
-            />
-          </>
-        )}
-        {detail.对话出错.map((m) => (
-          <div key={m} className="marker">
-            {m}
-          </div>
-        ))}
-        {detail.读不出的行 > 0 && <div className="marker">对话记录里有 {detail.读不出的行} 行读不出，已跳过</div>}
-        {props.tail}
-        <div ref={end} />
+        <div className="log-in" ref={inner}>
+          {detail.还有更早 && (
+            <button type="button" className="older" onClick={older}>
+              往上翻看更早的对话
+            </button>
+          )}
+          {detail.对话.length === 0 && first && (
+            <>
+              {who('intro')}
+              <div className="say">{first}</div>
+            </>
+          )}
+          {rows}
+          {props.working && (
+            <>
+              {(prev as Side) !== 'side' && who('live')}
+              {liveText && (
+                <div className="say md live">
+                  <Markdown text={liveText} />
+                </div>
+              )}
+              <Typing
+                text={props.busyText ?? `${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
+              />
+            </>
+          )}
+          {detail.对话出错.map((m) => (
+            <div key={m} className="marker">
+              {m}
+            </div>
+          ))}
+          {detail.读不出的行 > 0 && <div className="marker">对话记录里有 {detail.读不出的行} 行读不出，已跳过</div>}
+          {props.tail}
+        </div>
       </div>
     </LinkOwner.Provider>
   )

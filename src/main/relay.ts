@@ -2,7 +2,7 @@ import { readBrainSettings, type BrainSetting } from './employees/brain-settings
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Attachment, BrainId, LogEntry, QueuedMessage, WorkStatus } from '../shared/types'
+import type { Attachment, BrainId, CloneCloseResult, Live, LogEntry, QueuedMessage, WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
 import { loadSession, saveSession, sessionWasZCode } from './brains/sessions'
@@ -15,9 +15,14 @@ import os from 'node:os'
 import { userOnlyFiles } from './employees/guard'
 import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
 import { ingestReceipts } from './usage/receipts'
-import { addMemory, addWorkNote, listMemory } from './memory/store'
+import { addMemory, addWorkNote, listMemory, memorySince } from './memory/store'
+import {
+  closeClone as commitCloneClose, clonesForRemoval, findClone, interruptedRemovals, isClone,
+  listClones, markOwnerRemoval, memoryBaseline, settleOwnerRemoval, type CloneTarget
+} from './clones/store'
+import { cloneRecord, conversationDirOf } from './conversation/target'
 import { resolveWorkDir, rootDirs, type Place } from './paths'
-import { assertUsable } from './service'
+import { assertUsable, openClone as createClone } from './service'
 import { appendInside, readInside } from './employees/writer'
 import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
 import { sessionOlderThanFolder } from './brains/sessions'
@@ -26,7 +31,7 @@ import { isMoved, noticeEmployee } from './employees/moved'
 import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './handoff/build'
 import { startSegment } from './conversation/log'
 import { BRAIN_IDS, BRAIN_NAMES } from '../shared/types'
-import { turnOutcome, friendlyBrainError, type TurnOutcome } from '../shared/outcome'
+import { turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { attachmentPath, checkAttachments, removeStored, storeAttachments } from './attachments'
 import { forgetCurrentBrain } from './brains/current'
@@ -47,6 +52,9 @@ import type { TaskScheduler, TaskTurn } from './tasks/scheduler'
 
 /** 推给页面的实时消息（流式的字、正在跑的命令、状态变化、新记下的一条）。 */
 export type LiveEvent =
+  | Omit<Extract<Live, { t: 'clone-deferred' }>, '员工'>
+  | Omit<Extract<Live, { t: 'clone-closed' }>, '员工'>
+  | Omit<Extract<Live, { t: 'clone-error' }>, '员工'>
   | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
@@ -92,6 +100,13 @@ interface Runtime {
   info?: BrainInfo
   sessionId?: string
   confirmSession?: (sessionId: string) => void
+  memoryCursor?: string
+  sentMemoryCursor?: string
+  ownerDir?: string
+  ownerId?: string
+  deferredClose?: boolean
+  stepCount?: number
+  lastStep?: string
   /** 起这个大脑时的设置；设置变了就关掉、下一句按新设置重起。 */
   configKey?: string
   launchStamp?: string
@@ -168,6 +183,7 @@ const inside = (parent: string, child: string) => {
 
 export class Relay {
   private rt = new Map<string, Runtime>()
+  private shuttingDown = false
   private broker = new Broker()
   /** 正在提交的选项（员工:提问序号）：确认回来之前不接第二次，切走再切回也拦得住。 */
   private picking = new Set<string>()
@@ -272,7 +288,7 @@ export class Relay {
   /** 记一条进对话并推给窗口；shown 是给你看的那份（卡上的目录用大脑报的原样真路径），不给就照记下的推（卡上目录换回真路径）。 */
   /** 调度自己的记事（例行任务没跑成、被打断）：不看这位员工现在能不能说话，直接记一笔并推给窗口。 */
   mark(id: string, text: string): void {
-    const dir = employeeDirOf(this.place, id)
+    const dir = conversationDirOf(this.place, id)
     this.runtime(id, dir)
     this.log(id, '标记', text)
   }
@@ -341,7 +357,7 @@ export class Relay {
         }
       }
     }
-    return JSON.stringify([rec.config, rec.whoami, userOnlyFiles(rec.dir), stamps, eff?.脑])
+    return JSON.stringify([rec.config, rec.whoami, userOnlyFiles(rec.clone?.ownerDir ?? rec.dir), stamps, eff?.脑])
   }
 
   /** 能不能自动建这个工作目录：最近一级已有的上层（去掉链接后）在数据根里，而且不在员工数据、Crewdeck 状态里。 */
@@ -465,13 +481,15 @@ export class Relay {
       const kind = this.effective(rec).脑
       const stamp = this.refresh?.stamp(kind)
       const brain = this.make(id, kind)
+      r.ownerDir = rec.clone?.ownerDir
+      r.ownerId = rec.clone?.ownerId
       brain.onEvent((e) => this.onEvent(id, brain, e))
       r.brain = brain
       r.sessionId = undefined
       r.configKey = this.configKey(rec)
       try {
         r.info = await withTimeout(brain.open(), 30000, '大脑 30 秒没响应')
-        if (this.rt.get(id) !== r) throw new Error('大脑已关掉')
+        if (this.rt.get(id) !== r || r.removing && isClone(id)) throw new Error('大脑已关掉')
         r.launchStamp = stamp
         r.launchVersion = this.refresh?.opened(kind, stamp, r.info.版本)
       } catch (err) {
@@ -524,7 +542,7 @@ export class Relay {
 
   /** 由后台调度提交给这位员工。取得主轮发话权时再取这一批资料。 */
   notifyTask(id: string, text: string): void {
-    if (!tasksOn() || !text.trim()) return
+    if (isClone(id) || !tasksOn() || !text.trim()) return
     const rec = assertUsable(this.place, id)
     if (!tasksEnabled(this.effective(rec).脑)) return
     const r = this.runtime(id, rec.dir)
@@ -658,7 +676,7 @@ export class Relay {
 
   queueState(id: string): { 队列: QueuedMessage[]; 等你回答: boolean } {
     try {
-      const q = this.queueFor(this.runtime(id, employeeDirOf(this.place, id)))
+      const q = this.queueFor(this.runtime(id, conversationDirOf(this.place, id)))
       return { 队列: q.snapshot(), 等你回答: q.waiting }
     } catch {
       return { 队列: [], 等你回答: false }
@@ -666,7 +684,7 @@ export class Relay {
   }
 
   routineWaiting(id: string): boolean {
-    const r = this.runtime(id, employeeDirOf(this.place, id))
+    const r = this.runtime(id, conversationDirOf(this.place, id))
     const q = this.queueFor(r)
     return r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting || !!r.notices?.wake
   }
@@ -681,12 +699,142 @@ export class Relay {
     if (r.queue) this.emit(id, { t: 'queue', 队列: r.queue.snapshot(), 等你回答: r.queue.waiting })
   }
 
+  openClone(owner: string): string {
+    if (this.shuttingDown || this.isRemoving(owner)) throw new Error('这位员工正在关闭')
+    return createClone(this.place, owner)
+  }
+
+  cloneDeferred(id: string): boolean {
+    return this.rt.get(id)?.deferredClose === true
+  }
+
+  private deferClose(id: string, r: Runtime, deferred: boolean): void {
+    if (!!r.deferredClose === deferred) return
+    r.deferredClose = deferred
+    this.emit(id, { t: 'clone-deferred', 开着: deferred })
+  }
+
+  /** 重新取状态。空着时直接关，正在做或等答时交给窗口确认。 */
+  async closeClone(id: string, mode?: unknown): Promise<CloneCloseResult> {
+    if (mode !== undefined && mode !== 'later' && mode !== 'now') throw new Error('关闭方式不对')
+    const clone = findClone(this.place, id)
+    const r = this.runtime(id, clone.dir)
+    if (r.removing || this.shuttingDown) throw new Error('这个分身正在关闭')
+    const status = this.status(id)
+    const waiting = status === '等你确认' || this.queueFor(r).waiting
+    if (mode === undefined && (waiting || status !== '空闲')) {
+      const owner = readEmployee(clone.ownerId, clone.ownerDir).config?.名字 ?? clone.ownerId
+      return {
+        状态: waiting ? '等你回答' : '在干活',
+        名字: `${owner} · ${clone.number}`,
+        本人: owner,
+        进度: r.lastStep,
+        步数: r.stepCount
+      }
+    }
+    if (mode === 'later' && status !== '等你确认' && (status !== '空闲' || this.queueFor(r).next())) {
+      this.deferClose(id, r, true)
+      this.releaseQueue(id, r)
+      return { 状态: '做完就关' }
+    }
+    await this.finishCloneClose(clone, r)
+    return { 状态: '已关' }
+  }
+
+  private async finishCloneClose(clone: CloneTarget, r: Runtime): Promise<void> {
+    const id = clone.id
+    r.removing = true
+    this.deferClose(id, r, false)
+    let rollback: (() => void) | undefined
+    try {
+      await this.retireClone(clone, r)
+      this.assertRemovingClone(clone, r)
+      rollback = this.queueFor(r).archiveUnsent(clone.dir)
+      commitCloneClose(this.place, clone)
+    } catch (err) {
+      rollback?.()
+      r.removing = false
+      r.stopping = false
+      this.pushStatus(id)
+      throw err
+    }
+    this.clearCloneState(clone)
+    this.emit(id, { t: 'clone-closed', 本人: clone.ownerId })
+  }
+
+  private assertRemovingClone(clone: CloneTarget, r: Runtime): void {
+    if (this.shuttingDown || this.rt.get(clone.id) !== r || findClone(this.place, clone.id).identity !== r.身份) {
+      throw new Error('这个分身的记录已换，请重新选择')
+    }
+  }
+
+  private async retireClone(clone: CloneTarget, r: Runtime): Promise<void> {
+    const id = clone.id
+    r.stopping = true
+    const brain = r.brain
+    if (brain) this.track(id, brain)
+    r.brain = undefined
+    r.info = undefined
+    brain?.close()
+    await r.opening?.catch(() => undefined)
+    const deadline = Date.now() + 30000
+    while (r.sending || r.switching || this.pickingFor(id)) {
+      this.assertRemovingClone(clone, r)
+      if (Date.now() >= deadline) throw new Error('分身这一轮还在收尾，过一会儿再关')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    this.assertRemovingClone(clone, r)
+    await this.waitForBrains(id, brain?.pid)
+    this.assertRemovingClone(clone, r)
+    if (r.turnOpen) {
+      if (r.partial.size || r.running.size) this.flushPartial(id, r)
+      else this.recoverPartial(r)
+      this.turnMark(id, r, '你停下了')
+      this.endTurn(id, r)
+    } else this.recoverPartial(r)
+    this.expire(id, () => true, '这个分身关掉了')
+    r.stopping = false
+  }
+
+  private clearCloneState(clone: CloneTarget): void {
+    const { id, dir, identity } = clone
+    const r = this.rt.get(id)
+    if (r?.stopTimer) clearTimeout(r.stopTimer)
+    if (r) {
+      clearTimeout(this.partialTimers.get(r))
+      this.partialTimers.delete(r)
+    }
+    this.rt.delete(id)
+    this.broker.expire((c) => c.员工 === id)
+    const cleanup = [
+      () => SendQueue.forgetIdentity(this.place.state, identity),
+      () => clearSession(this.place.state, dir),
+      () => forgetCurrentBrain(this.place.state, dir),
+      () => forgetNotice(this.place.state, dir),
+      () => fs.rmSync(this.partialFile(dir), { force: true }),
+      () => fs.rmSync(`${this.partialFile(dir)}.补记中`, { force: true }),
+      () => fs.rmSync(this.unloggedFile(dir), { force: true })
+    ]
+    for (const clean of cleanup) {
+      try { clean() } catch (err) {
+        console.error(`[crewdeck] 分身关掉后清状态没清干净：${(err as Error).message}`)
+      }
+    }
+  }
+
   private releaseQueue(id: string, r: Runtime): void {
     queueMicrotask(() => {
-      if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing || this.status(id) !== '空闲') return
-      const item = r.queue?.next()
+      if (this.shuttingDown || this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing) return
+      const status = this.status(id)
+      if (status !== '空闲' && !(r.deferredClose && status === '等你确认')) return
+      const item = status === '空闲' ? r.queue?.next() : undefined
       if (item) void this.deliverQueued(id, r, item)
-      else this.armInternal(id, r)
+      else if (r.deferredClose) {
+        void this.closeClone(id, 'now').catch((err: unknown) => {
+          this.deferClose(id, r, false)
+          this.emit(id, { t: 'clone-error', 错误: (err as Error).message })
+        })
+      } else this.armInternal(id, r)
     })
   }
 
@@ -698,6 +846,7 @@ export class Relay {
     if (this.status(id) === '空闲' && !q.next()) return { 已送: await this.send(id, raw, files) }
     const text = scrubText(messageText(raw), r.secrets)
     q.enqueue(text, checkAttachments(files), lastSeq(rec.dir))
+    this.deferClose(id, r, false)
     this.queueUpdate(id, r, () => undefined)
     this.releaseQueue(id, r)
     return { 已入队: true }
@@ -705,7 +854,7 @@ export class Relay {
 
   async queueAction(id: string, key: unknown, action: unknown): Promise<void> {
     if (typeof key !== 'string' || (action !== 'withdraw' && action !== 'send')) throw new Error('待发消息操作不对')
-    const r = this.runtime(id, employeeDirOf(this.place, id))
+    const r = this.runtime(id, conversationDirOf(this.place, id))
     if (r.removing) throw new Error('这位员工正在被删除')
     const q = this.queueFor(r)
     const item = q.get(key)
@@ -717,6 +866,7 @@ export class Relay {
     }
     if (this.status(id) !== '空闲') throw new Error('等员工这一轮结束再发出')
     if (!item.reason || item.intent) throw new Error('这条消息目前不能手动发出')
+    this.deferClose(id, r, false)
     await this.deliverQueued(id, r, item)
   }
 
@@ -741,7 +891,12 @@ export class Relay {
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能再发话')
     if (this.status(id) !== '空闲') throw new Error('它还在干活，先停下或等它做完')
+    if (meta && rec.clone) throw new Error('例行任务由本人运行')
     if (meta && r.notices?.wake) throw new Error('员工还有后台资料要看')
+    if (r.deferredClose && !queued) {
+      const clean = messageText(text)
+      if (clean.trim() || checkAttachments(files, keep).length) this.deferClose(id, r, false)
+    }
     r.sending = true
     try {
       return (await this.sendTurn(id, r, rec, text, files, meta, mark, keep, queued))!
@@ -754,6 +909,11 @@ export class Relay {
 
   private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry | undefined> {
     const internal = r.internal
+    r.ownerDir = rec.clone?.ownerDir
+    r.ownerId = rec.clone?.ownerId
+    r.stepCount = undefined
+    r.lastStep = undefined
+    r.sentMemoryCursor = undefined
     const clean = messageText(text)
     const checked = checkAttachments(files, keep)
     if (!internal && !clean.trim() && !checked.length) throw new Error('消息是空的')
@@ -799,7 +959,7 @@ export class Relay {
       if (!r.brain) await this.openBrain(id, r, rec)
       if (r.upgrade) this.assertUpgradeTurn(id, r)
       if (r.info?.登录 === '没登录' || !r.brain) throw new Error(`${r.info?.程序 ?? '大脑'} 没登录：在终端里跑一次它的登录命令，登录好了再发`)
-      if (!r.turnOpen || r.身份 !== employeeIdentity(r.dir)) throw new Error('这一轮已经停下')
+      if (!r.turnOpen || r.removing || r.身份 !== employeeIdentity(r.dir)) throw new Error('这一轮已经停下')
       r.beforeTurn = r.sessionId ? undefined : readLog(rec.dir).entries.length
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
@@ -821,6 +981,7 @@ export class Relay {
       throw err
     }
     let dispatched = false
+    let attempted = false
     let acknowledged = false
     try {
       if (!queued && !internal) start()
@@ -835,7 +996,7 @@ export class Relay {
         // 起会话期间附件可能被挪走；说明更新附在原话之后，留住工具检查的第一行。
         if (files !== undefined) checkAttachments(files, keep)
         const body = entry ? String(entry.内容) : redact(clean)
-        if (this.tasks && tasksEnabled(kind)) {
+        if (!rec.clone && this.tasks && tasksEnabled(kind)) {
           const origin = internal ? 'internal' : meta ? 'routine' : !mark && clean.trim() ? 'user' : 'other'
           let work: string | undefined
           try { work = this.workDir(rec) } catch { work = undefined }
@@ -847,7 +1008,7 @@ export class Relay {
           r.taskReports = new Set()
           r.taskSaid = undefined
         }
-        const material = tasksEnabled(kind) && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
+        const material = !rec.clone && tasksEnabled(kind) && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
         if (internal) this.archiveInternal(r, '输入', material)
         const withMaterial = material ? (internal ? material : `${body}\n\n${material}`) : body
         const toSend = r.说明更新 ? `${withMaterial}\n\n${r.说明更新}` : withMaterial
@@ -856,7 +1017,9 @@ export class Relay {
           dispatched = true
           r.buffered = []
         }
-        return brain.send(toSend, stored.给.length ? stored.给 : undefined)
+        const input = !internal && !meta ? this.withSharedMemory(r, rec, toSend) : toSend
+        attempted = true
+        return brain.send(input, stored.给.length ? stored.给 : undefined)
       }
       let sent: Awaited<ReturnType<typeof dispatch>> = undefined
       try {
@@ -878,6 +1041,7 @@ export class Relay {
         if (queued) throw new SendRejected('你停下了（还没发给大脑）')
         if (r.turnOpen) {
           this.turnMark(id, r, '你停下了（还没发给大脑）')
+          if (r.removing && entry) this.turnMark(id, r, '关掉时没发出')
           this.endTurn(id, r)
         }
         return entry && { ...entry, 未发出: true }
@@ -944,6 +1108,7 @@ export class Relay {
       }
       try {
         this.turnMark(id, r, `大脑没接上：${reason}`, reason !== raw ? { 原文: raw } : undefined)
+        if (r.removing && entry && (!attempted || err instanceof SendRejected)) this.turnMark(id, r, '关掉时没发出')
       } catch {
         // 连记录都写不进去：至少把状态放开
       }
@@ -988,15 +1153,18 @@ export class Relay {
   private async startSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, requireSession?: string, fresh = false): Promise<void> {
     const cfg = rec.config!
     const eff = this.effective(rec)
+    const ownerDir = rec.clone?.ownerDir ?? rec.dir
+    const memory = listMemory(ownerDir, 20)
     const sections = instructionSections({
-      名字: cfg.名字,
+      名字: rec.clone ? `${cfg.名字} · ${rec.clone.number}` : cfg.名字,
       头衔: cfg.头衔,
       我是谁: rec.whoami,
-      文件夹: rec.dir,
+      文件夹: ownerDir,
+      分身目录: rec.clone?.dir,
       工作目录: work,
-      方法: userOnlyFiles(rec.dir).filter((f) => f.startsWith('方法/')),
-      记忆: listMemory(rec.dir, 20).map((m) => m.一句话),
-      派活: !!this.tasks && tasksEnabled(eff.脑),
+      方法: userOnlyFiles(ownerDir).filter((f) => f.startsWith('方法/')),
+      记忆: memory.map((m) => m.一句话),
+      派活: !rec.clone && !!this.tasks && tasksEnabled(eff.脑),
       大脑: eff.脑
     })
     const instructions = renderInstructions(sections)
@@ -1021,7 +1189,7 @@ export class Relay {
     // 文件之后可能被改过：发之前再打一次码，你答过的保密值也去掉
     const switched = readBack === undefined ? undefined : redact(r.secrets.size ? scrubText(readBack, r.secrets) : readBack)
     const handoffReason = (eff.搬来的 ? '搬家' : zcodeBefore ? '换大脑' : '新开会话') as '搬家' | '换大脑' | '新开会话'
-    const handoffOptions = { dir: rec.dir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), ...(upTo !== undefined ? { upTo } : {}) }
+    const handoffOptions = { dir: rec.dir, memoryDir: ownerDir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), ...(upTo !== undefined ? { upTo } : {}) }
     const handoff = switched ?? (history ? buildHandoff(handoffOptions) : undefined)
     const brain = r.brain!
     const opening = brain.start({
@@ -1037,10 +1205,14 @@ export class Relay {
     })
     const s = r.upgrade ? await withTimeout(opening, 30000, '新版大脑 30 秒没接上会话，请重试') : await opening
     if (r.upgrade) this.assertUpgradeTurn(id, r, brain)
+    if (r.removing || this.rt.get(id) !== r) throw new Error('这一轮已经停下')
     // 接上旧会话才提醒说明变了：新会话本来就把新说明完整交给它。
     const notice = s.resumed ? changedInstructionNotice(last?.说明, sections) : undefined
     r.说明更新 = notice ? redact(notice) : undefined
     r.说明指纹 = 指纹
+    const baseline = rec.clone ? '' : memoryBaseline(this.place, rec.id, rec.dir)
+    r.memoryCursor = s.resumed ? last?.记忆游标 ?? baseline
+      : baseline === undefined ? undefined : memory.at(-1)?.文件 ?? ''
     this.recordPid(id, brain) // Claude 开会话时才起进程。
     const keep = s.resumed ? last?.说明 : 指纹
     const handoffFile = !s.resumed && handoff && !switched
@@ -1049,10 +1221,10 @@ export class Relay {
     const pending = (r.upgrade ? handoffFile : undefined) ?? pendingSession
     const remember = (sessionId: string) => {
       r.sessionId = sessionId
-      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}) })
+      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}), ...(r.memoryCursor !== undefined ? { 记忆游标: r.memoryCursor } : {}) })
       // 用量账只记会话号；写不进也绝不挡住开会话。
       try {
-        this.usage?.noteSession({ 员工: id, 文件夹: rec.dir, 大脑: eff.脑, 会话号: sessionId, 来路: '主对话' })
+        this.usage?.noteSession({ 员工: rec.clone?.ownerId ?? id, 文件夹: ownerDir, 大脑: eff.脑, 会话号: sessionId, 来路: '主对话' })
       } catch {
         // 记账失败只影响统计，不影响这一轮
       }
@@ -1067,6 +1239,29 @@ export class Relay {
     r.handoffSent = switched !== undefined || !!pending
     if (s.sessionId) remember(s.sessionId)
     else r.confirmSession = remember
+  }
+
+  private withSharedMemory(r: Runtime, rec: EmployeeRecord, input: string): string {
+    const ownerDir = rec.clone?.ownerDir ?? rec.dir
+    const after = r.memoryCursor ?? (rec.clone ? '' : memoryBaseline(this.place, rec.id, ownerDir))
+    if (after === undefined) return input
+    const update = memorySince(ownerDir, after, rec.clone ? rec.id : '本人')
+    r.sentMemoryCursor = update?.cursor
+    if (!update?.lines.length) return input
+    const lines = update.lines.map((line) => '- ' + scrubText(line, r.secrets))
+    return input + `\n\n（你的其他分身刚记下：\n${lines.join('\n')}\n）`
+  }
+
+  private settleMemory(r: Runtime): void {
+    if (r.sentMemoryCursor === undefined) return
+    r.memoryCursor = r.sentMemoryCursor
+    r.sentMemoryCursor = undefined
+    try {
+      const last = loadSession(this.place.state, r.dir)
+      if (last?.会话 === r.sessionId && last) saveSession(this.place.state, r.dir, { ...last, 记忆游标: r.memoryCursor })
+    } catch {
+      // 磁盘恢复后最多重送这几条，发话照常。
+    }
   }
 
   /** 这一轮真把说明送到它手里了：才把新指纹写进会话文件、不再重复提醒。 */
@@ -1144,6 +1339,7 @@ export class Relay {
       e.t === 'step-output' ||
       e.t === 'ask'
     ) {
+      if (r.turnOpen && (e.t !== 'ask' || !e.turnId || !r.turnId || e.turnId === r.turnId)) this.settleMemory(r)
       this.settleNotice(r)
     }
     if (r.internal && this.captureInternal(id, r, e)) return
@@ -1166,6 +1362,8 @@ export class Relay {
         return
       }
       case 'step-start':
+        if (!r.running.has(e.itemId)) r.stepCount = (r.stepCount ?? 0) + 1
+        r.lastStep = plainLine(e.标题)
         r.running.set(e.itemId, { 种类: e.种类, 标题: e.标题 })
         this.rewritePartial(r)
         this.emit(id, e)
@@ -1229,6 +1427,7 @@ export class Relay {
           throw err
         }
         this.pushStatus(id)
+        if (r.deferredClose) this.releaseQueue(id, r)
         return
       }
       case 'ask-gone':
@@ -1255,7 +1454,8 @@ export class Relay {
       }
       case 'turn-end':
         if (!r.turnOpen || (r.turnId && e.turnId && r.turnId !== e.turnId)) return
-        if (e.状态 !== '完成') this.flushPartial(id, r)
+        if (e.状态 === '完成') this.settleMemory(r)
+        else this.flushPartial(id, r)
         if (e.状态 === '被打断' && r.stopping) this.turnMark(id, r, '你停下了')
         else if (e.状态 === '被打断') this.turnMark(id, r, '被打断')
         else if (e.状态 === '失败') {
@@ -1307,12 +1507,15 @@ export class Relay {
     for (const line of text.split('\n')) {
       const memory = MEMORY_LINE.exec(line)
       if (memory) {
-        if (target !== 'conversation') addMemory(r.dir, scrubText(memory[1]!, r.secrets))
+        if (target !== 'conversation') {
+          const source = r.ownerDir ? id : memoryBaseline(this.place, id, r.dir) !== undefined ? '本人' : undefined
+          addMemory(r.ownerDir ?? r.dir, scrubText(memory[1]!, r.secrets), new Date(), source)
+        }
         if (target !== 'files') this.log(id, '记住', memory[1]!)
       }
       const progress = PROGRESS_LINE.exec(line)
       if (progress) {
-        if (target !== 'conversation') addWorkNote(r.dir, scrubText(progress[1]!, r.secrets))
+        if (target !== 'conversation') addWorkNote(r.ownerDir ?? r.dir, scrubText(progress[1]!, r.secrets))
         if (target !== 'files' && progressInConversation) this.log(id, '过程', { 种类: '进度', 标题: progress[1]! })
       }
     }
@@ -1587,7 +1790,7 @@ export class Relay {
 
   /** 你点了卡。只认发出它的员工、只认一次、只认这张卡允许的回答；作废的、答过的都不算。 */
   answer(id: string, 卡: unknown, a: unknown): void {
-    if (typeof 卡 !== 'string') throw new Error('这张卡已经作废了')
+    if (this.isRemoving(id) || typeof 卡 !== 'string') throw new Error('这张卡已经作废了')
     const ans = parseAnswer(a)
     const peek = this.broker.peek(卡, id)
     if (peek.ask.种类 === '选择题') {
@@ -1651,6 +1854,7 @@ export class Relay {
   async pickChoice(id: string, 序号: number, answers: unknown): Promise<LogEntry> {
     const rec = assertUsable(this.place, id)
     const r = this.runtime(id, rec.dir)
+    if (r.removing) throw new Error('这段对话正在关闭')
     if (this.effective(rec).脑 !== 'codex') throw new Error('这道题是 Codex 问的，现在的大脑不是 Codex，答不回原来的会话了')
     const entries = readLog(rec.dir).entries
     const q = entries.find((e) => e.序号 === 序号)
@@ -1693,6 +1897,7 @@ export class Relay {
           throw new Error(`答案没插进去：${(err as Error).message}。等它这一轮做完再点。`)
         }
         if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir)) throw new Error('员工已换，请重新选择')
+        this.deferClose(id, r, false)
         this.queueUpdate(id, r, (queue) => queue.sent(answeredThrough + 1))
         const entry = this.log(id, '你', text, undefined, { 答题: 序号 })
         this.markAnswered(id, 序号)
@@ -1771,12 +1976,13 @@ export class Relay {
       }
       // 握手期间你可能改过设置：写状态前按已过目的设置再核对一次
       const now = assertUsable(this.place, id)
+      if (r.removing) throw new Error('这段对话正在关闭')
       if (!allowedBrains(now.config!).includes(target)) throw new Error(`${BRAIN_NAMES[target]} 已经不在这位员工可选的大脑里了，没换`)
       if (身份 !== employeeIdentity(now.dir)) {
         throw new Error('这位员工的文件夹已经换了，请重新选择大脑')
       }
       // 顺序：先写交接文件，再改状态（现在的大脑、清会话号），最后记一笔；前两步失败就整个不换
-      const handoff = buildHandoff({ dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
+      const handoff = buildHandoff({ dir: rec.dir, memoryDir: rec.clone?.ownerDir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
       const file = writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
       try {
         // 先记新大脑（原子换名）；这一步失败就清掉刚写的交接，旧会话和旧选择都还在
@@ -1896,9 +2102,11 @@ export class Relay {
     this.track(id, brain)
     if (!brain.pid) return
     try {
+      const r = this.rt.get(id)
+      const dir = r?.ownerDir ?? r?.dir
       this.usage?.brainProcess({
-        员工: id,
-        ...(this.rt.get(id)?.dir ? { 文件夹: this.rt.get(id)!.dir } : {}),
+        员工: r?.ownerId ?? id,
+        ...(dir ? { 文件夹: dir } : {}),
         大脑: brain.id,
         进程号: brain.pid,
         启动: startTime(brain.pid)
@@ -1946,7 +2154,19 @@ export class Relay {
   /** 启动时：清掉上次留下的大脑进程；没结束的一轮补「被打断」，还挂着的卡补「作废（重启过）」。 */
   startup(): void {
     this.killLeftovers()
-    for (const rec of listEmployees(this.place)) {
+    try {
+      for (const removal of interruptedRemovals(this.place)) {
+        for (const clone of removal.clones) this.clearCloneState(clone)
+        settleOwnerRemoval(this.place, removal.id, removal.identity, true)
+      }
+    } catch (err) {
+      console.error(`[crewdeck] 没能补完分身回收：${(err as Error).message}`)
+    }
+    const records = listEmployees(this.place).flatMap((owner) => [
+      owner,
+      ...listClones(this.place, owner.id, owner.dir).map((clone) => cloneRecord(owner, clone))
+    ])
+    for (const rec of records) {
       if (rec.problems.length) continue // 链接员工、格式错的不碰
       try {
         // 老员工的当前大脑记着 ZCode（或员工.json 的旧主脑是 ZCode）：换成还能用的大脑，在主对话里说明一次。
@@ -2004,12 +2224,31 @@ export class Relay {
     }
   }
 
+  private async waitForBrains(id: string, alreadyClosing?: number): Promise<void> {
+    const old = this.readPids()[id]
+    const mine = new Map(this.spawned.get(id) ?? [])
+    if (old?.启动) mine.set(old.pid, old.启动)
+    const own = (pid: number) => !!mine.get(pid) && startTime(pid) === mine.get(pid)
+    for (const pid of mine.keys()) {
+      if (pid !== alreadyClosing && own(pid)) {
+        try { process.kill(pid, 'SIGTERM') } catch { /* 刚退出了 */ }
+      }
+    }
+    for (const pid of mine.keys()) {
+      if (own(pid) && !(await waitGone(pid, () => own(pid))) && own(pid)) {
+        throw new Error('它的大脑进程关不掉，过一会儿再试')
+      }
+    }
+    this.spawned.delete(id)
+    this.forgetPid(id)
+  }
+
   /**
    * 删除员工：它的文件夹挪进废纸篓（不是彻底删掉）。先锁住不接新活，忙或在等你确认就拦下；放掉大脑、等进程退出，再挪；
    * 挪不动就恢复原样（解锁、什么都不清，下一句话重新起大脑、接回原来的会话）；挪成功才清 Crewdeck 自己记的关于它的状态。
    * 各家大脑自己存的原始记录不动。
    */
-  async remove(id: string): Promise<void> {
+  async remove(id: string, confirmedClones: string[] = []): Promise<void> {
     if (!this.trash) throw new Error('这里没有废纸篓可用')
     const dir = employeeDirOf(this.place, id)
     const r = this.runtime(id, dir)
@@ -2019,7 +2258,20 @@ export class Relay {
       return this.status(id) !== '空闲'
     }
     if (busy()) throw new Error('它在干活，先让它停下')
+    const clones = clonesForRemoval(this.place, id, dir)
+    if (clones.length !== confirmedClones.length || !clones.every((clone) => confirmedClones.includes(clone.id))) {
+      throw new Error('开着的分身有变化，请重新确认删除')
+    }
+    const children = clones.map((clone) => ({ clone, runtime: this.runtime(clone.id, clone.dir) }))
+    if (children.some(({ runtime }) => runtime.removing)) throw new Error('有分身正在关闭，稍后再删')
     r.removing = true
+    const rollbacks: Array<() => void> = []
+    let removalIdentity: string | undefined
+    let moved = false
+    for (const { clone, runtime } of children) {
+      runtime.removing = true
+      this.deferClose(clone.id, runtime, false)
+    }
     try {
       // 起大脑的那一次要收尾干净
       if (r.opening) await r.opening.catch(() => undefined)
@@ -2037,38 +2289,19 @@ export class Relay {
       const rel = path.relative(native(dir), native(this.place.state))
       if (rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))) throw new Error('Crewdeck 的状态目录放在它的文件夹里，删它会把别人的状态一起带走，先把状态目录挪出去')
       const b = r.brain
-      // 以前放掉了引用、可能还没退的进程（停下超时、换脑）：记下的进程号也要等它退出
-      const old = this.readPids()[id]
-      const oldPid = old && old.启动 && startTime(old.pid) === old.启动 ? old.pid : undefined
       r.brain = undefined
       r.info = undefined
       r.sessionId = undefined
       r.configKey = undefined
       if (b) this.track(id, b)
       b?.close()
-      // 这个员工起过的大脑进程（换脑、停下超时放掉过引用的也算）：还活着、而且确实是当时那个进程的，叫它退出再等
-      const mine = new Map(this.spawned.get(id) ?? [])
-      if (oldPid) mine.set(oldPid, old!.启动)
-      const same = (p: number) => {
-        try {
-          process.kill(p, 0)
-        } catch {
-          return false
-        }
-        return startTime(p) === mine.get(p)
+      await this.waitForBrains(id, b?.pid)
+      for (const { clone, runtime } of children) {
+        await this.retireClone(clone, runtime)
+        rollbacks.push(this.queueFor(runtime).archiveUnsent(clone.dir))
       }
-      for (const p of mine.keys()) {
-        if (p !== b?.pid && same(p)) {
-          try {
-            process.kill(p, 'SIGTERM')
-          } catch {
-            // 已经没了
-          }
-        }
-      }
-      for (const p of mine.keys()) if (same(p) && !(await waitGone(p))) throw new Error('它的大脑进程关不掉，先不删（过一会儿再试）')
-      this.spawned.delete(id)
-      this.forgetPid(id) // 都确认退出了才把进程记录清掉
+      if (this.shuttingDown || r.身份 !== employeeIdentity(dir)) throw new Error('员工的文件夹已换，请重新确认删除')
+      removalIdentity = markOwnerRemoval(this.place, id, dir)
       // 挪走以后按名册就找不到它的用量回执了（#54）：先把已送审的那几笔记进账，记不下也不挡删除
       try {
         ingestReceipts(this.place, { 员工: id, 名字: readEmployee(id, dir).config?.名字 ?? id, 员工身份: employeeIdentity(dir) }, new Date())
@@ -2076,6 +2309,16 @@ export class Relay {
         // 不挡删除
       }
       await this.trash(dir)
+      moved = true
+      for (const { clone } of children) {
+        this.clearCloneState(clone)
+        this.emit(clone.id, { t: 'clone-closed', 本人: id })
+      }
+      if (removalIdentity) {
+        try { settleOwnerRemoval(this.place, id, removalIdentity, true) } catch (err) {
+          console.error(`[crewdeck] 删除意图留到重开清理：${(err as Error).message}`)
+        }
+      }
       // 挪成功了：清 Crewdeck 自己记的
       const rm = (f: string) => {
         try {
@@ -2108,6 +2351,17 @@ export class Relay {
       this.broker.expire((c) => c.员工 === id)
       this.rt.delete(id)
     } catch (err) {
+      if (!moved) {
+        for (const undo of rollbacks) undo()
+        if (removalIdentity) {
+          try { settleOwnerRemoval(this.place, id, removalIdentity, false) } catch { /* 下次仍可按原目录核对 */ }
+        }
+        for (const { clone, runtime } of children) {
+          runtime.removing = false
+          runtime.stopping = false
+          this.pushStatus(clone.id)
+        }
+      }
       r.removing = false
       this.pushStatus(id)
       throw err
@@ -2148,6 +2402,7 @@ export class Relay {
   }
 
   shutdown(): void {
+    this.shuttingDown = true
     for (const [id, r] of this.rt.entries()) {
       const b = r.brain
       r.brain = undefined

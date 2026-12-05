@@ -280,11 +280,12 @@ export function stepNote(c: { 种类?: string; 标题?: string; 结果?: string 
 /** 一轮里的真步骤（命令、改文件这些；「进度：」那几句不算）。 */
 export const realSteps = (steps: LogEntry[]) => steps.filter((e) => (e.内容 as StepContent)?.种类 !== '进度')
 
-/** 过程摘要的几行：有「进度：」时照旧列进度，但被打断的那一步不能藏起来——要让人看到停在哪个文件。 */
-export function stepNotes(notes: string[], steps: Array<{ 内容?: unknown }>): string[] {
-  const real = steps.filter((e) => (e.内容 as StepContent)?.种类 !== '进度')
-  if (!notes.length) return real.map((e) => stepNote(e.内容 as StepContent))
-  return [...notes, ...real.filter((e) => /^没跑完/.test((e.内容 as StepContent)?.结果 ?? '')).map((e) => stepNote(e.内容 as StepContent))]
+/** 过程摘要的几行：按顺序列这一段的每一句进度和每一步（真步骤不再因为有进度就被藏掉）。 */
+export function stepNotes(steps: Array<{ 内容?: unknown }>): string[] {
+  return steps.map((e) => {
+    const c = (e.内容 ?? {}) as StepContent
+    return c.种类 === '进度' ? String(c.标题 ?? '') : stepNote(c)
+  })
 }
 
 /** 用了多久：「45 秒」「3 分钟」「1 小时 5 分」。 */
@@ -296,21 +297,31 @@ function took(ms: number): string {
   return `${Math.floor(m / 60)} 小时 ${m % 60} 分`
 }
 
-/** 过程行：「› 干了 12 步 · 用了 3 分钟」，点开一步一句，最下面「看原始记录」。 */
-export function StepsLine(props: { steps: LogEntry[]; from?: string; to?: string; onRaw: (steps: LogEntry[]) => void }) {
+/** 过程行：「⎿ 跑了 5 条命令，改了 1 个文件 · 用了 3 分钟」，点开一步一句，最下面「看原始记录」。 */
+export function StepsLine(props: { steps: LogEntry[]; 用时?: number; onRaw: (steps: LogEntry[]) => void }) {
   const real = realSteps(props.steps)
-  const notes = props.steps.filter((e) => (e.内容 as StepContent)?.种类 === '进度').map((e) => String((e.内容 as StepContent).标题 ?? ''))
-  const ms = props.from && props.to ? new Date(props.to).getTime() - new Date(props.from).getTime() : NaN
-  const items = stepNotes(notes, props.steps)
-  const n = real.length
+  if (!real.length) return null
+  const n = { 命令: 0, 改文件: 0, 读文件: 0, 其他: 0 }
+  for (const e of real) {
+    const k = (e.内容 as StepContent)?.种类
+    if (k === '命令' || k === '改文件' || k === '读文件') n[k]++
+    else n.其他++
+  }
+  const parts = [
+    n.命令 ? `跑了 ${n.命令} 条命令` : '',
+    n.改文件 ? `改了 ${n.改文件} 个文件` : '',
+    n.读文件 ? `读了 ${n.读文件} 个文件` : '',
+    n.其他 ? `还有 ${n.其他} 步` : ''
+  ].filter(Boolean)
+  const ms = props.用时
   return (
     <details className="steps">
       <summary>
-        {n ? `干了 ${n} 步` : `记了 ${notes.length} 句进度`}
-        {Number.isFinite(ms) ? ` · 用了 ${took(ms)}` : ''}
+        {parts.join('，')}
+        {typeof ms === 'number' && Number.isFinite(ms) ? ` · 用了 ${took(ms)}` : ''}
       </summary>
       <ol>
-        {items.map((x, i) => (
+        {stepNotes(props.steps).map((x, i) => (
           <li key={i}>{x}</li>
         ))}
       </ol>

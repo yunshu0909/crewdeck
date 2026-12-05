@@ -17,9 +17,9 @@ export function slugOf(text: string): string {
   return s || '一条'
 }
 
-const INDEX_LINE = /^- (.*) · (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (\S+\.md)$/
+const INDEX_LINE = /^- (.*) · (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (\S+\.md)(?: · (本人|\.clone-[a-f0-9-]+))?$/
 
-export function addMemory(dir: string, text: string, now: Date = new Date()): MemoryItem {
+export function addMemory(dir: string, text: string, now: Date = new Date(), source?: string): MemoryItem {
   const clean = redact(text.trim())
   if (!clean) throw new Error('要记的内容是空的')
   const one = clean.replace(/\s+/g, ' ').slice(0, 200)
@@ -28,12 +28,13 @@ export function addMemory(dir: string, text: string, now: Date = new Date()): Me
   for (let i = 2; fs.existsSync(path.join(dir, '记忆', name)); i++) name = `${base}-${i}.md`
   createInside(dir, path.join('记忆', name), `${clean}\n`)
   if (readInside(dir, path.join('记忆', 'MEMORY.md')) === undefined) createInside(dir, path.join('记忆', 'MEMORY.md'), '# 记忆\n\n')
-  appendInside(dir, path.join('记忆', 'MEMORY.md'), `- ${one} · ${human(now)} · ${name}\n`)
+  appendInside(dir, path.join('记忆', 'MEMORY.md'), `- ${one} · ${human(now)} · ${name}${source ? ` · ${source}` : ''}\n`)
   return { 文件: name, 一句话: one, 时间: now.toISOString() }
 }
 
-/** 最近几条（按记下的先后）。 */
-export function listMemory(dir: string, limit = 10): MemoryItem[] {
+type IndexedMemory = MemoryItem & { source?: string }
+
+function memoryIndex(dir: string): IndexedMemory[] {
   let text: string | undefined
   try {
     text = readInside(dir, path.join('记忆', 'MEMORY.md'))
@@ -41,12 +42,26 @@ export function listMemory(dir: string, limit = 10): MemoryItem[] {
     return []
   }
   if (!text) return []
-  const items: MemoryItem[] = []
+  const items: IndexedMemory[] = []
   for (const line of text.split('\n')) {
     const m = INDEX_LINE.exec(line.trim())
-    if (m) items.push({ 一句话: m[1]!, 时间: m[2]!, 文件: m[3]! })
+    if (m) items.push({ 一句话: m[1]!, 时间: m[2]!, 文件: m[3]!, ...(m[4] ? { source: m[4] } : {}) })
   }
-  return items.slice(-limit)
+  return items
+}
+
+/** 最近几条（按记下的先后）。 */
+export function listMemory(dir: string, limit = 10): MemoryItem[] {
+  return memoryIndex(dir).slice(-limit).map(({ 文件, 时间, 一句话 }) => ({ 文件, 时间, 一句话 }))
+}
+
+export function memorySince(dir: string, after: string, source: string): { cursor: string; lines: string[] } | undefined {
+  const index = memoryIndex(dir)
+  const newer = index.slice(index.findIndex((item) => item.文件 === after) + 1)
+  const last = newer.at(-1)
+  if (!last) return undefined
+  const lines = newer.filter((item) => item.source !== source).slice(-20).map((item) => item.一句话)
+  return { cursor: last.文件, lines }
 }
 
 export function addWorkNote(dir: string, text: string, now: Date = new Date()): void {

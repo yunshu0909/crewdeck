@@ -4,9 +4,11 @@ import type { EmployeeConfig } from '../../shared/types'
 import { rootDirs, type Place } from '../paths'
 import { parseConfig } from './format'
 import { readInside } from './writer'
+import type { CloneTarget } from '../clones/store'
 
 export interface EmployeeRecord {
   id: string
+  clone?: CloneTarget
   dir: string
   config?: EmployeeConfig
   /** 员工.json 里写着已下线的 ZCode 的地方（只在内存里，不写回文件）。 */

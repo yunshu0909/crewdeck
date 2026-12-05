@@ -12,6 +12,7 @@ import { listMemory } from '../memory/store'
 
 export interface HandoffOptions {
   dir: string
+  memoryDir?: string
   /** Crewdeck 数据根：交接文件里写成 {根}，不写死本机路径。 */
   root?: string
   名字: string
@@ -132,7 +133,7 @@ export function buildHandoff(o: HandoffOptions): string {
     used += line.length
     refusedLines.unshift(line)
   }
-  const memory = listMemory(o.dir, 20)
+  const memory = listMemory(o.memoryDir ?? o.dir, 20)
   const from = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : undefined)
   const head = `# 交接要点（${from ? `${from} → ` : ''}${BRAIN_NAMES[o.到]}，${when((o.now ?? new Date()).toISOString())}）`
   const why =

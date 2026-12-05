@@ -51,6 +51,7 @@ export interface GuardChange {
 
 export interface EmployeeSummary {
   id: string
+  分身?: { 本人: string; 编号: number; 做完就关?: boolean }
   名字: string
   头衔: string
   颜色: string
@@ -139,6 +140,9 @@ export type TextResult =
 
 /** 主进程推给页面的实时消息。 */
 export type Live = { 员工: string } & (
+  | { t: 'clone-deferred'; 开着: boolean }
+  | { t: 'clone-closed'; 本人: string }
+  | { t: 'clone-error'; 错误: string }
   | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
@@ -198,6 +202,7 @@ export interface QueuedMessage {
 }
 
 export interface LogEntry {
+  分身开场?: true
   消息ID?: string
   序号: number
   时间: string
@@ -272,6 +277,10 @@ export interface NotifySettings {
 }
 
 /** 预载脚本给页面开的口，页面只能用这些。 */
+export type CloneCloseResult =
+  | { 状态: '已关' | '做完就关' }
+  | { 状态: '在干活' | '等你回答'; 名字: string; 本人: string; 进度?: string; 步数?: number }
+
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
@@ -288,11 +297,13 @@ export interface CrewdeckApi {
   thumb(id: string, 序号: number, 第几个: number): Promise<{ 图?: string; 没了?: boolean }>
   /** 点对话里「你」那条的图片缩略图：照记录认出原图，用系统默认程序打开；原文件不在了给 没了。 */
   openImage(id: string, 序号: number, 第几个: number): Promise<{ ok?: true; 没了?: true; 打不开?: string }>
+  openClone(id: string): Promise<{ id: string; 员工: EmployeeSummary[] }>
+  closeClone(id: string, 时机?: 'later' | 'now'): Promise<CloneCloseResult>
   createDemo(): Promise<EmployeeSummary[]>
   /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>
   /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
-  removeEmployee(id: string): Promise<EmployeeSummary[]>
+  removeEmployee(id: string, 分身?: string[]): Promise<EmployeeSummary[]>
   /** 把删掉的总管照模板叫回来（没有总管时侧栏底下「+ 总管」用）；已经有「总管」文件夹就认它。新建返回 新建: true。 */
   restoreChief(): Promise<{ 员工: EmployeeSummary[]; 新建: boolean }>
   /** 你在档案里给员工改名（不用再过目）。 */

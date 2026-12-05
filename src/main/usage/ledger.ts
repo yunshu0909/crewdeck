@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { BRAIN_IDS, type BrainId } from '../../shared/types'
 import { employeeIdentity } from '../brains/current'
+import { listClones } from '../clones/store'
 import { listEmployees, readEmployee } from '../employees/store'
 import type { Place } from '../paths'
 import { atomicWrite, brainProcessFile, ensureUsageDir, ledgerFile } from './day'
@@ -114,23 +115,22 @@ export function backfillSessions(place: Place, opts: BackfillOptions = {}): Ledg
     } catch {
       continue
     }
-    // 1) 每个员工上次用的会话
-    try {
-      const saved = JSON.parse(fs.readFileSync(sessionStateFile(place.state, rec.dir), 'utf8')) as {
-        脑?: unknown
-        会话?: unknown
-        身份?: unknown
-      }
-      if (isBrain(saved.脑) && typeof saved.会话 === 'string' && saved.会话 &&
-          (saved.身份 === undefined || saved.身份 === identity)) {
-        try {
-          noteSession(place, { 员工: rec.id, 名字: name, 文件夹: rec.dir, 大脑: saved.脑, 会话号: saved.会话, 来路: '主对话' }, at)
-        } catch {
-          // 补记失败不影响这一轮扫库
+    // 1) 本人与分身各自上次用的会话，都记到本人的用量账。
+    const conversations = [{ dir: rec.dir, identity }, ...listClones(place, rec.id, rec.dir)]
+    for (const conversation of conversations) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(sessionStateFile(place.state, conversation.dir), 'utf8')) as {
+          脑?: unknown
+          会话?: unknown
+          身份?: unknown
         }
+        if (isBrain(saved.脑) && typeof saved.会话 === 'string' && saved.会话 &&
+            (saved.身份 === undefined || saved.身份 === conversation.identity)) {
+          noteSession(place, { 员工: rec.id, 名字: name, 文件夹: rec.dir, 大脑: saved.脑, 会话号: saved.会话, 来路: '主对话' }, at)
+        }
+      } catch {
+        // 找不到会话或补记失败均不影响其他会话。
       }
-    } catch {
-      // 没这个员工、或文件坏了：跳过
     }
     // 2) 后台活台账里的会话（含晚到 turn-start 没来得及写账的）
     try {

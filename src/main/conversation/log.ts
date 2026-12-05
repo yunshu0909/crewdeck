@@ -74,7 +74,7 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
+  extra: { 分身开场?: true; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
 ): LogEntry {
   const safeContent = redactDeep(content)
   const rawText = typeof content === 'string' ? content : ''
@@ -92,6 +92,7 @@ export function appendEntry(
     时间: now.toISOString(),
     类: kind,
     内容: safeContent,
+    ...(extra.分身开场 ? { 分身开场: true } : {}),
     ...(extra.附件?.length ? { 附件: redactDeep(extra.附件) as Attachment[] } : {}),
     ...(extra.例行任务 ? { 例行任务: redactDeep(extra.例行任务) as { 事: string; 补跑?: boolean; 时刻?: string } } : {}),
     ...(safeChoices?.length ? { 选择: redactDeep(safeChoices) as MessageChoice[] } : {}),

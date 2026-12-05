@@ -28,6 +28,7 @@ export interface SavedSession {
   说明?: Record<string, string>
   /** 新会话的交接要点，确认送达前随下一次接回重送。 */
   待交接?: string
+  记忆游标?: string
 }
 
 /** 旧会话记录比现在这个员工文件夹还早：多半是同路径换人前留下的，不能接。 */
@@ -41,9 +42,9 @@ export function sessionOlderThanFolder(state: string, dir: string): boolean {
 
 export function loadSession(state: string, dir: string): SavedSession | undefined {
   try {
-    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown }
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown; 记忆游标?: unknown }
     if (isBrain(o.脑) && typeof o.会话 === 'string' && o.会话)
-      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
+      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(typeof o.记忆游标 === 'string' ? { 记忆游标: o.记忆游标 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
   } catch {
     // 没有或坏了
   }

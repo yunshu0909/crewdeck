@@ -3,9 +3,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { LogEntry, QueuedMessage, SendFile } from '../shared/types'
 import { turnOutcome } from '../shared/outcome'
-import type { Checked } from './attachments'
+import { storeAttachments, removeStored, type Checked } from './attachments'
+import { safePath } from './employees/writer'
 import { readLog } from './conversation/log'
-import { redact } from './conversation/redact'
+import { redact, redactDeep } from './conversation/redact'
 
 const UNKNOWN = '送达未确认'
 const REOPENED = '重开过，请确认后发出'
@@ -59,8 +60,7 @@ export class SendQueue {
   private data: Saved
 
   constructor(state: string, dir: string, identity: string) {
-    const key = crypto.createHash('sha256').update(identity).digest('hex')
-    this.folder = path.join(state, '待发消息', key)
+    this.folder = SendQueue.folderOf(state, identity)
     let saved: Saved
     try {
       saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved
@@ -87,6 +87,15 @@ export class SendQueue {
       this.restore({ items, question: answered ? undefined : question })
       for (const id of confirmed.keys()) if (MESSAGE_ID.test(id)) this.cleanup(id)
     }
+  }
+
+  private static folderOf(state: string, identity: string): string {
+    const key = crypto.createHash('sha256').update(identity).digest('hex')
+    return path.join(state, '待发消息', key)
+  }
+
+  static forgetIdentity(state: string, identity: string): void {
+    fs.rmSync(SendQueue.folderOf(state, identity), { recursive: true, force: true })
   }
 
   private restore(data: Saved): void {
@@ -204,6 +213,32 @@ export class SendQueue {
       question: item.text.trim() && question !== undefined && question < seq ? undefined : question
     }, true)
     this.cleanup(id)
+  }
+
+  /** 关闭前把没送到的文字和粘贴内容存进这段对话的归档。返回挪废纸篓失败时的回退。 */
+  archiveUnsent(dir: string): () => void {
+    if (!this.data.items.length) return () => undefined
+    const file = safePath(dir, path.join('对话', '关掉时没发出.json'), { makeParents: true })
+    const temp = file + '.' + crypto.randomUUID() + '.tmp'
+    const copies: string[] = []
+    try {
+      const entries = this.data.items.map((item) => ({
+        文字: item.text,
+        附件: item.files.map((attachment, index) => {
+          if (attachment.路径) return attachment
+          const data = fs.readFileSync(this.pastePath(item.id, index))
+          const stored = storeAttachments(dir, [{ 来: 'paste', 名字: attachment.名字, 数据: data.toString('base64') }])
+          copies.push(...stored.新存)
+          return { ...stored.记[0]!, 名字: attachment.名字 }
+        })
+      }))
+      fs.writeFileSync(temp, JSON.stringify(redactDeep(entries), null, 2) + '\n', { flag: 'wx' })
+      fs.renameSync(temp, file)
+    } catch (err) {
+      removeStored([temp, ...copies])
+      throw err
+    }
+    return () => removeStored([file, ...copies])
   }
 
   forget(): void {

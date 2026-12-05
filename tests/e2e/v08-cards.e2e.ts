@@ -27,7 +27,7 @@ async function setup(lines: unknown[] = [], opts: { chief?: boolean; root?: stri
   return { ...L, root, state }
 }
 
-test('K1 过程：干完一轮只剩一行「干了 N 步」，点开是进度那几句，原始记录里有命令原文；干的时候是三个点 + 在干什么', async () => {
+test('K1 过程：干完一轮只剩一行按种类写的灰字（带用时），点开是进度 + 每一步，原始记录里有命令原文；干的时候是三个点 + 在干什么', async () => {
   const { page } = await setup([
     { 序号: 1, 时间: T(10), 类: '你', 内容: '跑一下测试' },
     { 序号: 2, 时间: T(10), 类: '标记', 内容: '开始' },
@@ -39,10 +39,11 @@ test('K1 过程：干完一轮只剩一行「干了 N 步」，点开是进度�
   ])
   const steps = page.locator('.steps')
   await expect(steps).toHaveCount(1)
-  await expect(steps.locator('summary')).toHaveText('干了 2 步 · 用了 3 分钟')
-  await expect(page.locator('.log')).not.toContainText('npm test')
+  await expect(steps.locator('summary')).toHaveText('跑了 2 条命令 · 用了 3 分钟')
+  await expect(steps.locator('summary')).not.toContainText('npm test')
+  expect(await steps.evaluate((el) => (el as HTMLDetailsElement).open)).toBe(false)
   await steps.locator('summary').click()
-  await expect(steps.locator('li')).toHaveText(['读了首页的代码'])
+  await expect(steps.locator('li')).toHaveText(['读了首页的代码', '跑命令 npm test', '跑命令 git status'])
   await steps.getByRole('button', { name: '看原始记录' }).click()
   const raw = page.getByRole('dialog', { name: '原始记录' })
   await expect(raw).toContainText('/bin/zsh -lc "npm test"')
@@ -200,7 +201,8 @@ test('K9 首审后补的：只有进度没有步骤写「记了 N 句进度」�
   await expect(page.locator('.err')).toContainText('连接断了')
   await expect(page.getByRole('button', { name: '接着做' })).toHaveCount(1)
   await page.getByRole('button', { name: '往上翻看更早的对话' }).click()
-  await expect(page.locator('.steps summary').first()).toContainText('记了 1 句进度')
+  await expect(page.locator('.steps')).toHaveCount(1)
+  await expect(page.locator('.steps summary')).toContainText('跑了 1 条命令')
   await expect(page.locator('.err')).toHaveCount(1)
   await expect(page.locator('.err')).not.toContainText('跑过')
 })

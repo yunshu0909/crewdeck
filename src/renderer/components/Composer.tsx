@@ -5,6 +5,7 @@ import { PendingRow, type PendingFile } from './Attachments'
 
 export function Composer(props: {
   name: string
+  autoFocus?: boolean
   blocked?: string
   draft: string
   onDraft: (text: string) => void
@@ -98,6 +99,7 @@ export function Composer(props: {
         <PendingRow items={props.files} onRemove={props.onRemoveFile} />
         <textarea
           ref={box}
+          autoFocus={props.autoFocus}
           rows={1}
           value={text}
           disabled={!!props.blocked}

@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
+import { findClone, isClone } from './clones/store'
+import { conversationDirOf } from './conversation/target'
 import { envFor } from './employees/extras'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { imageTarget } from './open-image'
@@ -154,8 +156,9 @@ function start(): void {
     try {
       const rec = service.assertUsable(place, employee)
       if (rec.config) env = envFor(rec.config, b, process.env)
-      receipts = receiptsDir(place, employeeIdentity(rec.dir))
-    } catch {
+      receipts = receiptsDir(place, employeeIdentity(rec.clone?.ownerDir ?? rec.dir))
+    } catch (err) {
+      if (isClone(employee)) throw err
       env = process.env
     }
     // 用量回执目录（#54）：员工另起的审核员靠它记到这位员工名下；外面继承来的同名变量一律不带
@@ -248,10 +251,31 @@ function start(): void {
       mainWindow.focus()
     }
   }
+  const nameOf = (id: string): string => {
+    try {
+      if (isClone(id)) {
+        const clone = findClone(place, id)
+        const name = readEmployee(clone.ownerId, clone.ownerDir).config?.名字 ?? clone.ownerId
+        return `${name} · ${clone.number}`
+      }
+      return readEmployee(id, employeeDirOf(place, id)).config?.名字 ?? id
+    } catch {
+      return id
+    }
+  }
+  const conversationExists = (id: string): boolean => {
+    try {
+      conversationDirOf(place, id)
+      return true
+    } catch {
+      return false
+    }
+  }
   const notifier = new Notifier({
     place,
     // 只看文件夹在不在（不读整份名册）；读不出不算它没了
     exists: (id) => {
+      if (isClone(id)) return conversationExists(id)
       try {
         return fs.existsSync(employeeDirOf(place, id))
       } catch (err) {
@@ -259,13 +283,7 @@ function start(): void {
       }
     },
     settings: () => readNotify(place.state),
-    nameOf: (id) => {
-      try {
-        return readEmployee(id, employeeDirOf(place, id)).config?.名字 ?? id
-      } catch {
-        return id
-      }
-    },
+    nameOf,
     show: (n: Shown, onClick) => {
       lastNotice = onClick
       noteLog({ 通知: n })
@@ -287,7 +305,7 @@ function start(): void {
     },
     changed: (ids) => send({ 员工: '', t: 'unseen', 名单: ids }),
     open: (id) => {
-      if (!fs.existsSync(path.join(rootDirs(place.root).employees, id))) return showWindow() // 它已经不在名册里：只把窗口叫回来
+      if (!conversationExists(id)) return showWindow() // 它已经不在名册里：只把窗口叫回来
       viewingId = id // 先认成在看它：窗口回到前面那一下不会把别的员工的点清掉
       showWindow()
       send({ 员工: id, t: 'go' })
@@ -297,7 +315,7 @@ function start(): void {
   const lastSaid = (id: string, ask = false): string | undefined => {
     try {
       // 只看这一轮（最后一个「开始」之后）它说的、真说了话的那条；「进度：」「记住：」那几行不进正文
-      const tail = readTail(employeeDirOf(place, id))
+      const tail = readTail(conversationDirOf(place, id))
       const start = tail.map((x) => x.类 === '标记' && x.内容 === '开始').lastIndexOf(true)
       const note = /^\s*(记住|进度)[:：]/
       const body = tail.slice(Math.max(0, start + 1))
@@ -368,6 +386,7 @@ function start(): void {
   const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本 }))
   const relay = new Relay(place, makeBrain, (employee, e) => {
     send({ 员工: employee, ...e })
+    if (e.t === 'clone-closed') notifier.forget(employee)
     if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型) modelVersions.report(e.info.模型)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
     try {
@@ -452,13 +471,7 @@ function start(): void {
     const cleaning = taskRunner.cleaning()
     const busy = [...new Set([...relay.busy(), ...childBusy])]
     if (busy.length) {
-      const names = busy.map((id) => {
-        try {
-          return readEmployee(id, employeeDirOf(place, id)).config?.名字 ?? id
-        } catch {
-          return id
-        }
-      })
+      const names = busy.map(nameOf)
       const msg = `还有 ${busy.length} 个员工在干活（${names.join('、')}），退出会打断它们。`
       noteLog({ 退出前问: msg })
       const stay = TEST
@@ -542,9 +555,14 @@ function start(): void {
   }
 
   const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
-    if (!tasksOn()) return list
     return list.map((s) => {
-      if (!s.当前大脑 || !tasksEnabled(s.当前大脑)) return s
+      if (s.分身) return {
+        ...s,
+        状态: relay.status(s.id),
+        等你回答: relay.queueState(s.id).等你回答,
+        分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) }
+      }
+      if (!tasksOn() || !s.当前大脑 || !tasksEnabled(s.当前大脑)) return s
       const { 件数, 在做 } = tasks.summary(s.id)
       return { ...s, 后台活: 件数, 后台在做: 在做 }
     })
@@ -558,6 +576,11 @@ function start(): void {
     return list
   })
   handle('crewdeck:detail', (id) => service.detail(place, String(id)))
+  handle('crewdeck:open-clone', (owner) => {
+    const id = relay.openClone(String(owner))
+    return { id, 员工: withTaskCounts(service.list(place)) }
+  })
+  handle('crewdeck:close-clone', (id, mode) => relay.closeClone(String(id), mode))
   // 侧栏拖出来的先后：记在现有的 员工顺序.json 里；返回那份名册（带状态，跟 list 一样）
   handle('crewdeck:reorder', (ids) => {
     const list = withTaskCounts(service.reorder(place, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []).map((s) => ({
@@ -575,7 +598,7 @@ function start(): void {
     if (typeof seq !== 'number' || typeof i !== 'number') return {}
     let file: string
     try {
-      const dir = employeeDirOf(place, String(id))
+      const dir = conversationDirOf(place, String(id))
       const r = imageTarget(readLog(dir).entries, dir, seq, i)
       if (!r) return {}
       if ('没了' in r) return { 没了: true }
@@ -606,7 +629,7 @@ function start(): void {
     if (typeof seq !== 'number' || typeof i !== 'number') return {}
     let file: string
     try {
-      const dir = employeeDirOf(place, String(id))
+      const dir = conversationDirOf(place, String(id))
       const r = imageTarget(readLog(dir).entries, dir, seq, i)
       if (!r) return {}
       if ('没了' in r) return { 没了: true }
@@ -653,7 +676,7 @@ function start(): void {
   handle('crewdeck:switch', async (id, to) => {
     const employee = String(id)
     await relay.switchBrain(employee, to)
-    if (tasksOn() && isBrain(to)) {
+    if (!isClone(employee) && tasksOn() && isBrain(to)) {
       const sum = tasksEnabled(to) ? tasks.summary(employee) : undefined
       send({ t: 'tasks', 员工: employee, 后台活: sum?.件数, 后台在做: sum?.在做 })
     }
@@ -708,9 +731,10 @@ function start(): void {
     return withTaskCounts(service.createDemo(place, TEMPLATES))
   })
   handle('crewdeck:set-routine', (id, 任务, 开着) => service.setRoutine(place, routines, String(id), 任务, 开着))
-  handle('crewdeck:remove', async (id) => {
+  handle('crewdeck:remove', async (id, confirmed) => {
     service.assertRemovable(place, String(id))
-    await relay.remove(String(id))
+    if (confirmed !== undefined && (!Array.isArray(confirmed) || confirmed.some((clone) => typeof clone !== 'string'))) throw new Error('关闭的分身名单不对')
+    await relay.remove(String(id), confirmed)
     notifier.forget(String(id)) // 它的没看的点不留
     return withTaskCounts(service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
   })
@@ -739,9 +763,13 @@ function start(): void {
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
     return withTaskCounts(list)
   })
-  handle('crewdeck:accept-guard', (id, token) => withTaskCounts(service.accept(place, String(id), token)))
+  handle('crewdeck:accept-guard', (id, token) => {
+    const who = String(id)
+    return withTaskCounts(service.accept(place, isClone(who) ? findClone(place, who).ownerId : who, token))
+  })
   handle('crewdeck:open-folder', async (id) => {
-    const dir = employeeDirOf(place, String(id))
+    const who = String(id)
+    const dir = isClone(who) ? findClone(place, who).ownerDir : employeeDirOf(place, who)
     if (!TEST) await shell.openPath(dir)
   })
   // 员工话里的链接：网页用系统浏览器打开；本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
@@ -792,7 +820,7 @@ function start(): void {
     const stamp = when && !Number.isNaN(when.getTime()) ? `，文件改于 ${when.toLocaleString('zh-CN', { hour12: false })}` : ''
     const text = `你打开了 ${file.replace(os.homedir(), '~')}（这一版指纹 ${指纹}${stamp}）`
     try {
-      employeeDirOf(place, who)
+      conversationDirOf(place, who)
       const key = `${who}\0${file}`
       if (seenText().get(key) === 指纹) return // 同一份同一版（内容一样、只是改了时间也算）不重复，重启后也认
       relay.note(who, text)

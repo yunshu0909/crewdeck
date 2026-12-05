@@ -3,6 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { EmployeeConfig, EmployeeDetail, EmployeeSummary, LogEntry, OutsideItem } from '../shared/types'
 import { appendEntry, readLog, readTail } from './conversation/log'
+import { cloneRecord, conversationDirOf, conversationRecord } from './conversation/target'
+import { listClones, openClone as createClone } from './clones/store'
 import { plainLine, turnOutcome } from '../shared/outcome'
 import { forgetLook, inHireOrder, looksOf, rememberOrder } from './employees/look'
 import { noteHired } from './employees/hired'
@@ -49,19 +51,21 @@ function summarize(place: Place, rec: EmployeeRecord): EmployeeSummary {
   const problems = [...rec.problems]
   if (!problems.length) {
     try {
-      const g = checkGuard(place, rec.id)
+      const g = checkGuard(place, rec.clone?.ownerId ?? rec.id)
       核对 = g.状态 === '新来的' ? { 状态: '新来的', 文件: g.文件 } : g.状态 === '改过' ? { 状态: '改过', 变化: g.变化 } : { 状态: '一致' }
       if (g.状态 !== '一致') 核对凭据 = g.凭据
     } catch (err) {
       problems.push(`它的设置文件读不出：${(err as Error).message}`)
     }
   }
-  const name = rec.config?.名字 ?? rec.id
+  const ownerName = rec.config?.名字 ?? rec.clone?.ownerId ?? rec.id
+  const name = rec.clone ? `${ownerName} · ${rec.clone.number}` : ownerName
   return {
     id: rec.id,
+    ...(rec.clone ? { 分身: { 本人: rec.clone.ownerId, 编号: rec.clone.number } } : {}),
     名字: name,
     头衔: rec.config?.头衔 ?? '',
-    颜色: avatarColor(name, rec.config?.颜色),
+    颜色: avatarColor(ownerName, rec.config?.颜色),
     ...(rec.config ? { 主脑: rec.config.主脑, 当前大脑: currentBrain(place.state, rec.dir, rec.config) } : {}),
     问题: problems,
     核对,
@@ -178,15 +182,16 @@ function reviewOf(
 ): { 要过目的文件: Array<{ 文件: string; 内容: string }>; 过目凭据?: string; 过目状态?: EmployeeDetail['过目状态'] } {
   if (rec.problems.length) return { 要过目的文件: [] }
   try {
-    const g = checkGuard(place, rec.id)
-    const files = userOnlyFiles(rec.dir).map((f) => {
-      const buf = fs.readFileSync(path.join(rec.dir, f))
+    const g = checkGuard(place, rec.clone?.ownerId ?? rec.id)
+    const dir = rec.clone?.ownerDir ?? rec.dir
+    const files = userOnlyFiles(dir).map((f) => {
+      const buf = fs.readFileSync(path.join(dir, f))
       const text = buf.toString('utf8')
       const ok = buf.length <= 256 * 1024 && !text.includes('\u0000')
       return { 文件: f, 内容: ok ? redact(text) : '（太大或不是文字，没法在这里显示，请在访达里打开看）' }
     })
     // 读正文前后各算一次，不一致说明读的过程中又被改了，不给凭据
-    const again = checkGuard(place, rec.id)
+    const again = checkGuard(place, rec.clone?.ownerId ?? rec.id)
     const same = g.凭据 === again.凭据 && g.状态 !== '一致'
     const 过目状态 = g.状态 === '新来的' ? { 状态: '新来的' as const, 文件: g.文件 } : g.状态 === '改过' ? { 状态: '改过' as const, 变化: g.变化 } : undefined
     return { 要过目的文件: files, ...(same ? { 过目凭据: g.凭据, ...(过目状态 ? { 过目状态 } : {}) } : {}) }
@@ -202,13 +207,24 @@ export function ensureRoot(place: Place): void {
 
 export function list(place: Place): EmployeeSummary[] {
   // 总管排在最前，别的照第一次出现在 Crewdeck 里的先后（入职先后；升级上来的老员工照文件夹名接上）
-  const all = listEmployees(place).map((r) => summarize(place, r))
+  const records = listEmployees(place)
+  const byId = new Map(records.map((rec) => [rec.id, rec]))
+  const all = records.map((rec) => summarize(place, rec))
   const order = inHireOrder(place, all.map((s) => s.id))
   const rank = new Map(order.map((id, i) => [id, i]))
   const looks = looksOf(place, order.filter((id) => !all.find((s) => s.id === id)?.总管))
   return all
     .map((s) => (looks.has(s.id) ? { ...s, 外形: looks.get(s.id)! } : s))
     .sort((a, b) => Number(!!b.总管) - Number(!!a.总管) || rank.get(a.id)! - rank.get(b.id)!)
+    .flatMap((owner) => {
+      const rec = byId.get(owner.id)!
+      if (owner.总管 || rec.problems.length) return [owner]
+      const clones = listClones(place, rec.id, rec.dir).map((clone) => ({
+        ...summarize(place, cloneRecord(rec, clone)),
+        ...(owner.外形 ? { 外形: owner.外形 } : {})
+      }))
+      return [owner, ...clones]
+    })
 }
 
 /**
@@ -227,16 +243,23 @@ function record(place: Place, id: string): EmployeeRecord {
   return readEmployee(id, employeeDirOf(place, id))
 }
 
+/** 打开一段临时对话，身份和共享资料仍属于本人。 */
+export function openClone(place: Place, id: string): string {
+  if (chiefOf(place) === id || chiefMark(place) === id) throw new Error('总管不能开分身')
+  return createClone(place, assertUsable(place, id)).id
+}
+
 export function detail(place: Place, id: string): EmployeeDetail {
   let rec: EmployeeRecord
   try {
-    rec = record(place, id)
+    rec = conversationRecord(place, id)
   } catch (err) {
     // 链接员工这类打不开的：照样给一份只有问题的档案，告诉你该修哪
     const listed = listEmployees(place).find((r) => r.id === id)
     if (!listed) throw err
     rec = listed
   }
+  const ownerDir = rec.clone?.ownerDir ?? rec.dir
   const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
   const brains = rec.config ? allowedBrains(rec.config) : []
   const outside: OutsideItem[] = []
@@ -277,15 +300,15 @@ export function detail(place: Place, id: string): EmployeeDetail {
     我是谁: rec.whoami,
     ...(rec.config ? { 配置: rec.config } : {}),
     ...(work ? { 工作目录: work } : {}),
-    文件夹: rec.dir,
-    记忆: rec.problems.some((p) => p.includes('员工文件夹是一个链接')) ? [] : listMemory(rec.dir, 10),
+    文件夹: ownerDir,
+    记忆: rec.problems.some((p) => p.includes('员工文件夹是一个链接')) ? [] : listMemory(ownerDir, 10),
     ...reviewOf(place, rec),
     交接,
     全局共用: rec.config ? sharedOf(rec.config) : [],
     ...(rec.config?.要装的软件 ? { 要装的软件: softwareStatus(rec.config.要装的软件)! } : {}),
     文件夹外: outside,
     对话: log.entries,
-    例行任务: isLink ? [] : listRoutines(place, id, rec.dir),
+    例行任务: isLink || rec.clone ? [] : listRoutines(place, id, rec.dir),
     ...(更早 ? { 还有更早: true } : {}),
     读不出的行: log.bad
   }
@@ -294,7 +317,7 @@ export function detail(place: Place, id: string): EmployeeDetail {
 /** 往上翻：序号在 before 之前的最后 200 条（照详情一样换回本机路径）；链接员工、设置有问题的不读。 */
 export function older(place: Place, id: string, before: unknown): { 对话: LogEntry[]; 还有更早: boolean } {
   if (typeof before !== 'number' || !Number.isFinite(before)) throw new Error('位置不对')
-  const rec = record(place, id)
+  const rec = conversationRecord(place, id)
   if (rec.problems.some((p) => p.includes('员工文件夹是一个链接'))) return { 对话: [], 还有更早: false }
   const all = readLog(rec.dir).entries.filter((e) => e.序号 < before)
   const page = all.slice(-HISTORY_LIMIT)
@@ -303,9 +326,9 @@ export function older(place: Place, id: string, before: unknown): { 对话: LogE
 
 /** 能不能跟这个员工说话：格式要对、「只有你能改」的文件要和你确认过的一致。每次发消息前都重查。 */
 export function assertUsable(place: Place, id: string): EmployeeRecord {
-  const rec = record(place, id)
+  const rec = conversationRecord(place, id)
   if (rec.problems.length) throw new Error(`这个员工的设置有问题，先修好：${rec.problems[0]}`)
-  const g = checkGuard(place, id)
+  const g = checkGuard(place, rec.clone?.ownerId ?? id)
   if (g.状态 === '新来的') throw new Error('这个员工的设定你还没看过：先看一眼它的设定')
   if (g.状态 === '改过') throw new Error('它的设置在 Crewdeck 以外被改过，先看看改了什么')
   return rec
@@ -333,7 +356,7 @@ export function accept(place: Place, id: string, 凭据: unknown): EmployeeSumma
   acceptGuard(place, id, 凭据)
   // 过目后的设置里已经没有换过去的那个大脑了：当场作废那次换脑（现在的大脑、待交接一起清）
   try {
-    const rec = record(place, id)
+    const rec = conversationRecord(place, id)
     if (rec.config) currentBrain(place.state, rec.dir, rec.config)
   } catch {
     // 打不开的员工：下次读的时候再清
@@ -344,7 +367,7 @@ export function accept(place: Place, id: string, 凭据: unknown): EmployeeSumma
 /** 读一份交接要点：只认员工文件夹 `交接/` 下的 .md，名字不能带路径。 */
 export function handoff(place: Place, id: string, file: unknown): string {
   if (typeof file !== 'string' || !/^\d{4}-[^/\\]+\.md$/.test(file) || file.startsWith('.')) throw new Error('交接文件名不对')
-  const dir = employeeDirOf(place, id)
+  const dir = conversationDirOf(place, id)
   const text = readInside(dir, path.join('交接', file))
   if (text === undefined) throw new Error('没有这份交接要点')
   return text

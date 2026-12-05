@@ -1,10 +1,10 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
-import { Finder, HandoffSheet } from './components/Overlays'
+import { CloneCloseSheet, Finder, HandoffSheet } from './components/Overlays'
 import { Composer } from './components/Composer'
 import { dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
@@ -88,7 +88,17 @@ export function App() {
   const [panel, setPanel] = useState(false)
   // 文件卡（0.8.4）：和资料同一个位置，同一时间只开一样。who 是它属于哪段对话；stack 是在卡里换过的上几份（最多 10 层）
   const [fileCard, setFileCard] = useState<{ who: string; href: string; view: CardView; stack: string[]; fresh?: string; gone?: string }>()
-  const [overlay, setOverlay] = useState<'brain' | 'finder' | 'peek' | 'delete' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
+  const [overlay, setOverlay] = useState<'brain' | 'finder' | 'peek' | 'delete' | 'close-clone' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
+  const [cloneClose, setCloneClose] = useState<{
+    id: string
+    anchor: HTMLButtonElement
+    question: Extract<CloneCloseResult, { 状态: '在干活' | '等你回答' }>
+    busy?: boolean
+    error?: string
+  }>()
+  const [openingClone, setOpeningClone] = useState(false)
+  const focusClone = useRef<string | undefined>(undefined)
+  const closedClone = useRef<(id: string, owner: string) => void>(() => undefined)
   // 没看的员工（侧栏的点）：主进程记着，变了推过来
   const [unseen, setUnseen] = useState<string[]>([])
   // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
@@ -109,6 +119,9 @@ export function App() {
   const [attach, setAttach] = useState<Record<string, PendingFile[]>>({})
   // 每个员工「没存下」提示的代数：重试成功后 +1，清掉那次失败留下的旧提示（不碰草稿和附件）
   const [hintResets, setHintResets] = useState<Record<string, number>>({})
+  // 你在对话里做了一件事（发一句、回答、接着做、重试）：每次加一，聊天区据此回到最底下
+  const [jumps, setJumps] = useState<Record<string, number>>({})
+  const jump = (id: string) => setJumps((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))
   const addFiles = (id: string, files: File[]) => {
     if (!files.length) return
     const add = files.map((f) => toPending(f, (x) => api.pathOf(x)))
@@ -159,7 +172,7 @@ export function App() {
 
   // 总管文件夹换成别人（同名删了又建、从访达拷回一份新的）：旧总管没发出去的草稿和附件不给下一位
   const lastChief = useRef<string | undefined>(undefined)
-  const clearChiefBox = useCallback((id: string) => {
+  const clearDraftBox = useCallback((id: string) => {
     bumpBox(id)
     setDrafts((m) => (m[id] ? { ...m, [id]: '' } : m))
     setAttach((m) => {
@@ -173,12 +186,12 @@ export function App() {
     const chief = emps.find((e) => e.总管)
     if (!chief) {
       // 总管这会儿不在了：它没发出去的半句话和附件先清掉，别留给之后同名的下一位
-      clearChiefBox('总管')
+      clearDraftBox('总管')
       return
     }
-    if (lastChief.current !== undefined && chief.身份 !== lastChief.current) clearChiefBox(chief.id)
+    if (lastChief.current !== undefined && chief.身份 !== lastChief.current) clearDraftBox(chief.id)
     lastChief.current = chief.身份
-  }, [emps, clearChiefBox, bumpBox])
+  }, [emps, clearDraftBox, bumpBox])
 
   useEffect(() => {
     void (async () => {
@@ -198,8 +211,8 @@ export function App() {
     if (!sel) return setDetail(undefined)
     // 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢
     api.detail(sel).then(
-      (d) => setDetail((old) => keepEarlier(old, d)),
-      (e) => setError(errText(e))
+      (d) => { if (selNow.current === sel) setDetail((old) => keepEarlier(old, d)) },
+      (e) => { if (selNow.current === sel) setError(errText(e)) }
     )
     api.runtime(sel).then((r) => setRuntimes((m) => ({ ...m, [sel]: r })), () => undefined)
   }, [sel, emps])
@@ -285,6 +298,12 @@ export function App() {
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 队列: l.队列 } }))
       } else if (l.t === 'tasks') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 后台活: l.后台活, 后台在做: l.后台在做 } : e)))
+      } else if (l.t === 'clone-deferred') {
+        setEmps((list) => list.map((e) => e.id === id && e.分身 ? { ...e, 分身: { ...e.分身, 做完就关: l.开着 } } : e))
+      } else if (l.t === 'clone-closed') {
+        closedClone.current(id, l.本人)
+      } else if (l.t === 'clone-error') {
+        setError(l.错误)
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
       } else if (l.t === 'go') {
@@ -301,6 +320,7 @@ export function App() {
   }, [loadDrafts])
 
   const summary = emps.find((e) => e.id === sel)
+  const profileClones = summary ? emps.filter((e) => e.分身?.本人 === (summary.分身?.本人 ?? summary.id)) : []
   chiefId.current = emps.find((e) => e.总管)?.id
   const blocked = summary
     ? summary.问题.length
@@ -322,13 +342,14 @@ export function App() {
   const moveEmployee = useCallback(
     async (id: string, to: number) => {
       const chief = emps.find((e) => e.总管)
-      const rest = emps.filter((e) => !e.总管)
+      const rest = emps.filter((e) => !e.总管 && !e.分身)
       const from = rest.findIndex((e) => e.id === id)
       if (from < 0 || to < 0 || to > rest.length) return
       const nextRest = [...rest]
       const [moved] = nextRest.splice(from, 1)
       nextRest.splice(to > from ? to - 1 : to, 0, moved!)
-      const next = chief ? [chief, ...nextRest] : nextRest
+      const ordered = nextRest.flatMap((owner) => [owner, ...emps.filter((e) => e.分身?.本人 === owner.id)])
+      const next = chief ? [chief, ...ordered] : ordered
       setEmps(next)
       try {
         setEmps(await api.setEmployeeOrder(next.map((e) => e.id)))
@@ -342,6 +363,52 @@ export function App() {
   // 现在选中的是谁（异步做完的事据此判断还该不该落到窗口上）
   const selNow = useRef<string | undefined>(undefined)
   selNow.current = sel
+  closedClone.current = (id, owner) => {
+    setEmps((list) => list.filter((e) => e.id !== id))
+    setSel((current) => current === id ? owner : current)
+    if (cloneClose?.id === id) {
+      setCloneClose(undefined)
+      setOverlay((current) => current === 'close-clone' ? undefined : current)
+    }
+    clearDraftBox(id)
+  }
+  const openClone = async (owner: string) => {
+    setOpeningClone(true)
+    setError(undefined)
+    try {
+      const opened = await api.openClone(owner)
+      focusClone.current = opened.id
+      setEmps(opened.员工)
+      setPanel(false)
+      setSel(opened.id)
+    } catch (err) {
+      setError(errText(err))
+    } finally {
+      setOpeningClone(false)
+    }
+  }
+  const askCloseClone = async (id: string, anchor: HTMLButtonElement) => {
+    setError(undefined)
+    try {
+      const question = await api.closeClone(id)
+      if (question.状态 !== '在干活' && question.状态 !== '等你回答') return
+      setCloneClose({ id, anchor, question })
+      setOverlay('close-clone')
+    } catch (err) {
+      setError(errText(err))
+    }
+  }
+  const confirmCloseClone = async (mode: 'later' | 'now') => {
+    if (!cloneClose || cloneClose.busy) return
+    setCloneClose({ ...cloneClose, busy: true, error: undefined })
+    try {
+      await api.closeClone(cloneClose.id, mode)
+      setCloneClose(undefined)
+      setOverlay((current) => current === 'close-clone' ? undefined : current)
+    } catch (err) {
+      setCloneClose({ ...cloneClose, busy: false, error: errText(err) })
+    }
+  }
   // 往某个员工的输入框里预填半句（框里已经有字的不动），并把光标放进去
   const prefill = (id: string, text: string) => {
     setDrafts((d) => (d[id]?.trim() ? d : { ...d, [id]: text }))
@@ -378,7 +445,7 @@ export function App() {
   }, [sel])
   const goTo = useRef<(id: string) => void>(() => undefined)
   goTo.current = (id: string) => {
-    if (overlay === 'delete' && removing.busy) return // 正在删：点通知也不去顶掉确认框
+    if ((overlay === 'delete' && removing.busy) || (overlay === 'close-clone' && cloneClose?.busy)) return // 正在删：点通知也不去顶掉确认框
     if (!emps.some((e) => e.id === id)) return
     selectEmp(id)
     setOverlay(undefined)
@@ -475,7 +542,7 @@ export function App() {
   const keys = useRef<(e: KeyboardEvent) => void>(() => undefined)
   keys.current = (e: KeyboardEvent) => {
     if (e.isComposing) return
-    if (overlay === 'delete' && removing.busy) return // 正在删：等有结果，别的快捷键不去顶掉确认框
+    if ((overlay === 'delete' && removing.busy) || (overlay === 'close-clone' && cloneClose?.busy)) return // 正在删：等有结果，别的快捷键不去顶掉确认框
     if (e.key === 'Escape') {
       if (overlay) {
         e.preventDefault()
@@ -492,7 +559,7 @@ export function App() {
     if (!e.metaKey || e.ctrlKey || e.altKey) return
     const k = e.key.toLowerCase()
     if (/^[1-9]$/.test(k)) {
-      const target = emps[Number(k) - 1]
+      const target = emps.filter((e) => !e.分身)[Number(k) - 1]
       if (target) {
         e.preventDefault()
         selectEmp(target.id)
@@ -523,10 +590,10 @@ export function App() {
   }, [])
   // 删除员工：确认框里点了「删除」
   const [removing, setRemoving] = useState<{ busy: boolean; err?: string }>({ busy: false })
-  const doRemove = async (id: string) => {
+  const doRemove = async (id: string, clones: string[]) => {
     setRemoving({ busy: true })
     try {
-      const list = await api.removeEmployee(id)
+      const list = await api.removeEmployee(id, clones)
       setEmps(list)
       setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
       setPanel(false)
@@ -539,6 +606,7 @@ export function App() {
       })
       setRemoving({ busy: false })
     } catch (e) {
+      void refreshList(id).catch(() => undefined)
       setRemoving({ busy: false, err: errText(e) })
     }
   }
@@ -610,6 +678,8 @@ export function App() {
         sel={sel}
         onSelect={selectEmp}
         onReorder={moveEmployee}
+        onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}
+        closingClone={overlay === 'close-clone' && cloneClose?.anchor.classList.contains('clone-x') ? cloneClose.id : undefined}
         doing={Object.fromEntries(
           Object.entries(lives).map(([k, v]) => [k, doingParts(v, Date.now(), true)])
         )}
@@ -666,13 +736,16 @@ export function App() {
                     pending={rt?.待答 ?? []}
                     answered={rt?.已答 ?? {}}
                     {...(sel && lives[sel] ? { live: lives[sel] } : {})}
+                    jump={jumps[summary.id] ?? 0}
                     onAnswer={async (card, a) => {
+                      jump(summary.id)
                       await api.answer(summary.id, card, a)
                       const r = await api.runtime(summary.id)
                       setRuntimes((m) => ({ ...m, [summary.id]: r }))
                     }}
                     onPick={async (序号, answers) => {
                       const id = summary.id
+                      jump(id)
                       onSent(id, await api.pickChoice(id, 序号, answers))
                     }}
                     working={work === '在干活' || work === '在看后台的活'}
@@ -681,11 +754,13 @@ export function App() {
                     onRaw={(steps) => setOverlay({ 原始: steps })}
                     onResume={async () => {
                       const id = summary.id
+                      jump(id)
                       onSent(id, await api.send(id, '先看看刚才做到哪了、哪些已经做完，再接着做'))
                     }}
                     onRetry={async () => {
                       // 只把记录里那句原话（连原附件、原来源）再发一遍；输入框里的草稿和附件一点不碰
                       const id = summary.id
+                      jump(id)
                       const entry = await api.retry(id)
                       setError(undefined)
                       onSent(id, entry)
@@ -774,7 +849,7 @@ export function App() {
                         </div>
                         {item.可发 && (
                           <button type="button" className="textbtn" disabled={work !== '空闲' || !!blocked || !!loginBlock}
-                            onClick={() => void api.queueAction(summary.id, item.id, 'send').catch((e) => setError(errText(e)))}>发出去</button>
+                            onClick={() => { const id = summary.id; jump(id); void api.queueAction(id, item.id, 'send').catch((e) => setError(errText(e))) }}>发出去</button>
                         )}
                         <button type="button" className="textbtn"
                           onClick={() => void api.queueAction(summary.id, item.id, 'withdraw').catch((e) => setError(errText(e)))}>撤回</button>
@@ -785,6 +860,7 @@ export function App() {
                 <Composer
                   key={summary.id}
                   name={summary.名字}
+                  autoFocus={focusClone.current === summary.id}
                   {...((blocked ?? loginBlock) ? { blocked: (blocked ?? loginBlock)! } : {})}
                   draft={drafts[summary.id] ?? ''}
                   onDraft={(t) => setDrafts((d) => ({ ...d, [summary.id]: t }))}
@@ -802,6 +878,7 @@ export function App() {
                     const pending = attach[id] ?? []
                     const seq = boxSeq.current.get(id) ?? 0
                     clearBoxNow(id, text, pending)
+                    jump(id)
                     let submitted = false
                     try {
                       // 它正式问了一道题、卡还挂着：打的字就是回答这张卡，不当新的一句发
@@ -896,6 +973,10 @@ export function App() {
           <Profile
             detail={detail}
             face={summary}
+            clones={profileClones}
+            openingClone={openingClone}
+            onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}
+            {...(!summary.总管 && !summary.分身 ? { onOpenClone: () => void openClone(summary.id) } : {})}
             onClose={() => setPanel(false)}
             onOpenFolder={() => void api.openFolder(summary.id)}
             onAskChange={() => {
@@ -911,7 +992,7 @@ export function App() {
               prefill(summary.id, '我想要一个例行任务：每天 ')
               if (window.innerWidth <= 1000) setPanel(false)
             }}
-            {...(!summary.总管
+            {...(!summary.总管 && !summary.分身
               ? {
                   onDelete: () => {
                     setRemoving({ busy: false })
@@ -920,7 +1001,7 @@ export function App() {
                 }
               : {})}
             busy={work !== '空闲' || !!sending[summary.id]}
-            {...(summary.核对.状态 === '一致' && summary.问题.length === 0
+            {...(!summary.分身 && summary.核对.状态 === '一致' && summary.问题.length === 0
               ? {
                   onRename: async (name: string) => {
                     try {
@@ -964,16 +1045,30 @@ export function App() {
           }}
         />
       )}
+      {overlay === 'close-clone' && cloneClose && (
+        <CloneCloseSheet
+          question={cloneClose.question}
+          anchor={cloneClose.anchor}
+          busy={!!cloneClose.busy}
+          error={cloneClose.error}
+          onClose={() => {
+            setCloneClose(undefined)
+            setOverlay(undefined)
+          }}
+          onConfirm={(mode) => void confirmCloseClone(mode)}
+        />
+      )}
       {overlay === 'delete' && summary && (
         <Sheet label="删除员工" onClose={() => !removing.busy && setOverlay(undefined)}>
           <h3>删除「{summary.名字}」？</h3>
           <div className="note">它的文件夹会挪进废纸篓，后悔了可以从废纸篓拖回来。它的对话和记忆都在文件夹里，会一起走；不是彻底删掉。</div>
+          {!!profileClones.length && <div className="note">还有 {profileClones.length} 个分身，会一起关掉。</div>}
           {removing.err && <div className="bad-text">{removing.err}</div>}
           <div className="sheet-foot">
             <button type="button" className="btn" disabled={removing.busy} onClick={() => setOverlay(undefined)}>
               算了
             </button>
-            <button type="button" className="btn danger-btn" disabled={removing.busy} onClick={() => void doRemove(summary.id)}>
+            <button type="button" className="btn danger-btn" disabled={removing.busy} onClick={() => void doRemove(summary.id, profileClones.map((e) => e.id))}>
               {removing.busy ? '正在删除…' : '删除'}
             </button>
           </div>

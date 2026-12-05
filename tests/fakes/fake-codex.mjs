@@ -33,6 +33,9 @@ const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 
 log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2) })
+if (process.env.FAKE_CLONE_ENV === '1' && process.argv[2] === 'app-server') {
+  log({ 类: '分身环境', 设置: process.env.SHIPWRIGHT_HOME, 回执: process.env.CREWDECK_USAGE_RECEIPTS })
+}
 
 let threadId = null
 let threadModel
@@ -79,9 +82,39 @@ function runTurn(turnId, text) {
   note('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
   if (cancelled.has(turnId)) return endTurn(turnId, 'interrupted')
   const cmdItem = `exec-${turnId}`
+  const cloneJob = /^分身核对 (甲|乙)/.exec(text)?.[1]
+  if (cloneJob) {
+    note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: '核对' + cloneJob + '的材料', cwd: '/演练项目', status: 'inProgress' } })
+    log({ 类: '分身已开工', 分工: cloneJob, 线程: threadId, 进程: process.pid })
+    current.timer = setInterval(() => {
+      if (!fs.existsSync(path.join(MARK, '放行' + cloneJob))) return
+      clearInterval(current.timer)
+      note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: '核对' + cloneJob + '的材料', cwd: '/演练项目', status: 'completed', exitCode: 0 } })
+      say(turnId, cloneJob + '的材料已核完。')
+      endTurn(turnId)
+    }, 30)
+    return
+  }
+  const remember = /^存一条演练资料 (\S+)/.exec(text)?.[1]
+  if (remember) {
+    say(turnId, '已经存下。\n记住：演练暗号是 ' + remember)
+    endTurn(turnId)
+    return
+  }
+  if (text.startsWith('刚才共用的演练暗号是什么？')) {
+    const recalled = text.split('（你的其他分身刚记下：')[1]?.match(/演练暗号是 (\S+)/)?.[1]
+    say(turnId, recalled ? '演练暗号是 ' + recalled : '这轮没有收到暗号。')
+    endTurn(turnId)
+    return
+  }
   if (text.includes('退出')) {
     say(turnId, '我先说半句……', 'commentary')
     setTimeout(() => process.exit(3), 100)
+    return
+  }
+  if (text.includes('想很久')) {
+    // 像真大脑在想：这一轮开了，很久什么也不说，等叫停（测发完消息「正在干」那行看不看得到）
+    current.timer = setInterval(() => undefined, 60000)
     return
   }
   if (text.includes('不理停下')) {
