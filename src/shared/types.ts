@@ -279,6 +279,7 @@ export interface NotifySettings {
 /** 预载脚本给页面开的口，页面只能用这些。 */
 export type CloneCloseResult =
   | { 状态: '已关' | '做完就关' }
+  | { 状态: '空闲'; 名字: string; 本人: string }
   | { 状态: '在干活' | '等你回答'; 名字: string; 本人: string; 进度?: string; 步数?: number }
 
 export interface CrewdeckApi {
@@ -298,7 +299,8 @@ export interface CrewdeckApi {
   /** 点对话里「你」那条的图片缩略图：照记录认出原图，用系统默认程序打开；原文件不在了给 没了。 */
   openImage(id: string, 序号: number, 第几个: number): Promise<{ ok?: true; 没了?: true; 打不开?: string }>
   openClone(id: string): Promise<{ id: string; 员工: EmployeeSummary[] }>
-  closeClone(id: string, 时机?: 'later' | 'now'): Promise<CloneCloseResult>
+  /** 关分身。时机不写：空闲就关、忙就返回问题；ask：只问不关（空闲也返回名字）；later：做完再关；now：现在停下关掉。 */
+  closeClone(id: string, 时机?: 'ask' | 'later' | 'now'): Promise<CloneCloseResult>
   createDemo(): Promise<EmployeeSummary[]>
   /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>

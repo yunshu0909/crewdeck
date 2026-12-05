@@ -101,6 +101,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByRole('dialog', { name: '删除员工' })).toContainText('还有 1 个分身，会一起关掉。')
     await page.keyboard.press('Escape')
     await section.getByRole('button', { name: '关掉 研发员工 · 3' }).click()
+    await page.getByRole('dialog', { name: '关掉 研发员工 · 3？' }).getByRole('button', { name: '关掉', exact: true }).click()
     await expect(b).toHaveCount(0)
   })
 }

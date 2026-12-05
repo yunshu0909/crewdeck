@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { CloneCloseResult, EmployeeSummary } from '../../shared/types'
 import { Avatar } from './Avatar'
 
@@ -66,12 +66,13 @@ export function HandoffSheet(props: { file: string; text?: string; error?: strin
 }
 
 export function CloneCloseSheet(props: {
-  question: Extract<CloneCloseResult, { 状态: '在干活' | '等你回答' }>
+  question: Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
   anchor: HTMLButtonElement
   busy: boolean
   error?: string
   onClose: () => void
-  onConfirm: (mode: 'later' | 'now') => void
+  /** 空闲框的「关掉」不带时机；忙时的框带 later / now。 */
+  onConfirm: (mode?: 'later' | 'now') => void
 }) {
   const sheet = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
@@ -80,7 +81,8 @@ export function CloneCloseSheet(props: {
     const trigger = props.anchor
     const layout = () => {
       const node = sheet.current
-      if (!node) return
+      // 点出这个框的按钮已经不在页面上（资料收起了、那一页换走了）：框留在原地，不跟着零坐标跳到角上
+      if (!node || !trigger.isConnected) return
       const box = trigger.getBoundingClientRect()
       const width = node.offsetWidth
       const height = node.offsetHeight
@@ -102,15 +104,39 @@ export function CloneCloseSheet(props: {
       if (trigger.isConnected) trigger.focus()
     }
   }, [props.anchor])
+  // 点框外收起：先拦住这次按下的默认动作，不然焦点刚还给原按钮又被它点掉
+  const dismiss = (e: MouseEvent) => {
+    if (e.target !== e.currentTarget || props.busy) return
+    e.preventDefault()
+    props.onClose()
+  }
   const q = props.question
+  // 空闲框点「关掉」时分身恰好忙了，框原地换成三按钮的：光标跟到新框的「先不关」
+  useEffect(() => cancel.current?.focus(), [q.状态])
+  const keep = `它记下的东西会留在${q.本人}的记忆里。`
+  if (q.状态 === '空闲') {
+    return (
+      <div className="scrim clear" onMouseDown={dismiss}>
+        <div className="clone-close-sheet" role="dialog" aria-modal="true" aria-labelledby="clone-close-title" ref={sheet} style={position}>
+          <h3 id="clone-close-title">关掉 {q.名字}？</h3>
+          <p>{keep}</p>
+          {props.error && <p className="bad-text" role="alert">{props.error}</p>}
+          <div className="clone-close-actions">
+            <button type="button" className="btn pri" disabled={props.busy} onClick={() => props.onConfirm()}>{props.busy ? '正在关…' : '关掉'}</button>
+            <button type="button" className="btn" disabled={props.busy} onClick={props.onClose} ref={cancel}>先不关</button>
+          </div>
+        </div>
+      </div>
+    )
+  }
   const waiting = q.状态 === '等你回答'
   const description = waiting ? '它问你的还没答。'
     : q.步数 && q.进度 ? `在${q.进度}，第 ${q.步数} 步。` : '在干活。'
   return (
-    <div className="scrim clear" onMouseDown={(e) => e.target === e.currentTarget && !props.busy && props.onClose()}>
+    <div className="scrim clear" onMouseDown={dismiss}>
       <div className="clone-close-sheet" role="dialog" aria-modal="true" aria-labelledby="clone-close-title" ref={sheet} style={position}>
         <h3 id="clone-close-title">{q.名字} {waiting ? '在等你回答' : '还在干活'}</h3>
-        <p>{description}它记下的东西会留在{q.本人}的记忆里。</p>
+        <p>{description}{keep}</p>
         {props.error && <p className="bad-text" role="alert">{props.error}</p>}
         <div className="clone-close-actions">
           <button type="button" className="btn pri" disabled={props.busy} onClick={() => props.onConfirm('later')}>等它做完再关</button>

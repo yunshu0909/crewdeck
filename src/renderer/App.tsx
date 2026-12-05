@@ -92,7 +92,7 @@ export function App() {
   const [cloneClose, setCloneClose] = useState<{
     id: string
     anchor: HTMLButtonElement
-    question: Extract<CloneCloseResult, { 状态: '在干活' | '等你回答' }>
+    question: Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
     busy?: boolean
     error?: string
   }>()
@@ -390,19 +390,25 @@ export function App() {
   const askCloseClone = async (id: string, anchor: HTMLButtonElement) => {
     setError(undefined)
     try {
-      const question = await api.closeClone(id)
-      if (question.状态 !== '在干活' && question.状态 !== '等你回答') return
+      // 只问不关：空闲也先弹框确认（定稿 specs/分身关闭确认）
+      const question = await api.closeClone(id, 'ask')
+      if (question.状态 !== '空闲' && question.状态 !== '在干活' && question.状态 !== '等你回答') return
       setCloneClose({ id, anchor, question })
       setOverlay('close-clone')
     } catch (err) {
       setError(errText(err))
     }
   }
-  const confirmCloseClone = async (mode: 'later' | 'now') => {
+  /** 空闲框点「关掉」不带时机：主进程重新取状态，还空闲就关；这会儿忙了就返回问题，框原地换成三按钮的。 */
+  const confirmCloseClone = async (mode?: 'later' | 'now') => {
     if (!cloneClose || cloneClose.busy) return
     setCloneClose({ ...cloneClose, busy: true, error: undefined })
     try {
-      await api.closeClone(cloneClose.id, mode)
+      const result = await api.closeClone(cloneClose.id, mode)
+      if (result.状态 === '在干活' || result.状态 === '等你回答') {
+        setCloneClose({ ...cloneClose, question: result, busy: false, error: undefined })
+        return
+      }
       setCloneClose(undefined)
       setOverlay((current) => current === 'close-clone' ? undefined : current)
     } catch (err) {

@@ -714,19 +714,22 @@ export class Relay {
     this.emit(id, { t: 'clone-deferred', 开着: deferred })
   }
 
-  /** 重新取状态。空着时直接关，正在做或等答时交给窗口确认。 */
+  /** 重新取状态。不写时机：空着时直接关，正在做或等答时交给窗口确认；ask：只问不关，空着也返回名字让窗口先确认。 */
   async closeClone(id: string, mode?: unknown): Promise<CloneCloseResult> {
-    if (mode !== undefined && mode !== 'later' && mode !== 'now') throw new Error('关闭方式不对')
+    if (mode !== undefined && mode !== 'ask' && mode !== 'later' && mode !== 'now') throw new Error('关闭方式不对')
     const clone = findClone(this.place, id)
     const r = this.runtime(id, clone.dir)
     if (r.removing || this.shuttingDown) throw new Error('这个分身正在关闭')
     const status = this.status(id)
     const waiting = status === '等你确认' || this.queueFor(r).waiting
-    if (mode === undefined && (waiting || status !== '空闲')) {
+    const busy = waiting || status !== '空闲'
+    if (mode === 'ask' || (mode === undefined && busy)) {
       const owner = readEmployee(clone.ownerId, clone.ownerDir).config?.名字 ?? clone.ownerId
+      const 名字 = `${owner} · ${clone.number}`
+      if (!busy) return { 状态: '空闲', 名字, 本人: owner }
       return {
         状态: waiting ? '等你回答' : '在干活',
-        名字: `${owner} · ${clone.number}`,
+        名字,
         本人: owner,
         进度: r.lastStep,
         步数: r.stepCount
