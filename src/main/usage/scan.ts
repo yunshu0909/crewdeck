@@ -6,6 +6,7 @@ import { claudeRoot, discoverClaude, ingestClaudeLines, markClaudeMissing } from
 import { codexRoot, discoverCodex, ingestCodexLines, markCodexMissing } from './codex'
 import { beijingDay, beijingHour, ensureUsageDir, finalizeDay, loadState, readDayFile, saveState, settingsFile, stateFile, usageDir, writeDayFile, dayHasUsage } from './day'
 import { discoverDsh, dshRoots, ingestDshLines, markDshMissing, readDshFile } from './dsh'
+import { scanAgy } from './agy'
 import { processCounts } from './processes'
 import { readNewLines, statSafe } from './dedupe'
 import { backfillSessions } from './ledger'
@@ -259,6 +260,12 @@ export async function scanUsage(opts: ScanOptions): Promise<ScanResult> {
       }
     }
   }
+
+  // Antigravity：接头逐句记在 Crewdeck 自己状态目录里的用量文件
+  const agy = scanAgy(state, opts.place, ledger, startMs)
+  errors.push(...agy.错误)
+  fileCount += agy.文件
+  usageCount += agy.用量
 
   updateProcessCounts(state, opts.place, ledger)
 

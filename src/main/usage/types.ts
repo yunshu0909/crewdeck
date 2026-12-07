@@ -181,6 +181,8 @@ export interface UsageState {
   claude: Record<string, CluadeMessage>
   codex: Record<string, CodexSession>
   dsh: Record<string, DshSession>
+  /** Antigravity：每个会话记过账的那几句（编号 → 1），文件被换掉从头读也不重算。 */
+  agy: Record<string, Record<string, 1>>
   覆盖: Record<string, { 首次: string; 最后: string }>
   迟到: Record<string, LateRecord[]>
   定稿: Record<string, FinalInfo>

@@ -39,7 +39,7 @@ export interface TaskBook {
 }
 
 /** 台账里认得的大脑：旧台账里还可能有已下线的 zcode，照读不误，免得一本旧台账整本读不出把员工卡死。 */
-const KNOWN_BRAINS = ['claude', 'codex', 'dsh', 'zcode']
+const KNOWN_BRAINS = ['claude', 'codex', 'dsh', 'agy', 'zcode']
 const wasZCode = (task: TaskRecord) => (task.大脑 as string | undefined) === 'zcode' || (task.会话?.brain as string | undefined) === 'zcode'
 
 export const isOpen = (task: TaskRecord) => ['排队', '在做', '等员工回答'].includes(task.状态)

@@ -99,3 +99,69 @@ button.crow.open { background: var(--hover); }
 /* ───── 设置窗口底部小字（自检） ───── */
 .sw-foot { padding: 6px 22px 12px; font-size: 11.5px; color: var(--text3); flex: none; }
 .sw-foot .ok { color: var(--accent); }
+
+/* ───── 额度（#62，照定稿方案A：选择器 .quota- 开头，颜色用 tokens 变量；橙色只这一页用，深浅两套） ───── */
+.quota-cards { --quota-warn: #c2410c; --quota-warn-soft: #fff7ed; display: flex; flex-direction: column; gap: 8px; }
+@media (prefers-color-scheme: dark) {
+  .quota-cards { --quota-warn: #fb923c; --quota-warn-soft: #3a210f; }
+}
+.quota-cards-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.quota-cards-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--text3); }
+.quota-cards-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.quota-card {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.quota-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.quota-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quota-tier { flex: none; font-size: 11px; color: var(--text3); background: var(--bubble); padding: 1px 6px; border-radius: 999px; }
+.quota-win-list { display: flex; flex-direction: column; gap: 7px; }
+.quota-win { display: flex; flex-direction: column; gap: 3px; }
+.quota-win-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; }
+.quota-win-lab { color: var(--text2); }
+.quota-win-val { color: var(--text2); font-variant-numeric: tabular-nums; }
+.quota-win-val b { font-size: 13.5px; font-weight: 650; color: var(--text); }
+.quota-hero { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.quota-hero-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.quota-pct { font-size: 21px; font-weight: 650; line-height: 1.1; letter-spacing: -0.3px; color: var(--text); font-variant-numeric: tabular-nums; }
+.quota-pct-sub { margin-left: 3px; font-size: 11.5px; font-weight: 400; color: var(--text2); }
+.quota-cycle { font-size: 11.5px; color: var(--text3); }
+.quota-wait { font-size: 12.5px; color: var(--text3); }
+.quota-bar { height: 5px; border-radius: 999px; background: var(--bubble); overflow: hidden; }
+.quota-bar-fill {
+  display: block; height: 100%; width: 0; min-width: 4px; border-radius: 999px; background: var(--accent);
+  transition: width var(--mid) var(--ease);
+}
+.quota-bar-fill[data-w='0'] { min-width: 0; }
+.quota-reset { font-size: 11px; color: var(--text2); font-variant-numeric: tabular-nums; text-align: right; }
+.quota-src {
+  margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.quota-payg {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px;
+  border-radius: 10px; background: var(--bubble); font-size: 12px;
+}
+.quota-payg-left { display: flex; align-items: center; gap: 6px; flex: none; }
+.quota-payg-name { font-weight: 600; color: var(--text); }
+.quota-payg-right { color: var(--text2); text-align: right; }
+.quota-card.quota-warn { border-color: var(--quota-warn); background: var(--quota-warn-soft); }
+.quota-win.quota-warn .quota-win-val,
+.quota-win.quota-warn .quota-win-val b,
+.quota-card.quota-warn .quota-pct,
+.quota-card.quota-warn .quota-pct-sub { color: var(--quota-warn); }
+.quota-win.quota-warn .quota-bar-fill,
+.quota-card.quota-warn .quota-bar-fill { background: var(--quota-warn); }
+.quota-card.quota-out,
+.quota-card.quota-unauth,
+.quota-card.quota-err { border-color: var(--bad); background: var(--bad-soft); }
+.quota-win.quota-out .quota-win-val,
+.quota-win.quota-out .quota-win-val b,
+.quota-win.quota-out .quota-reset,
+.quota-card.quota-out .quota-pct,
+.quota-card.quota-out .quota-reset { color: var(--bad); }
+.quota-win.quota-out .quota-bar-fill,
+.quota-card.quota-out .quota-bar-fill { background: var(--bad); }
+.quota-msg-box { display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--bad); }
+/* Claude Code 还没报过：不是出错，灰字 */
+.quota-msg-box.quota-msg-soft { color: var(--text2); }

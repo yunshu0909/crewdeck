@@ -112,11 +112,13 @@ test('W1 打开：侧栏「设置」出单独窗口、停在用量、四个分�
   const s = L
   const settings = await openSettings(s)
   const nav = settings.locator('.sw-nav button')
-  await expect(nav).toHaveCount(4)
+  // #62 用量下面多了一项「额度」
+  await expect(nav).toHaveCount(5)
   await expect(nav.nth(0)).toHaveText('用量')
-  await expect(nav.nth(1)).toHaveText('通知')
-  await expect(nav.nth(2)).toHaveText('键盘')
-  await expect(nav.nth(3)).toHaveText('关于')
+  await expect(nav.nth(1)).toHaveText('额度')
+  await expect(nav.nth(2)).toHaveText('通知')
+  await expect(nav.nth(3)).toHaveText('键盘')
+  await expect(nav.nth(4)).toHaveText('关于')
   await expect(settings.locator('.sw-main')).toContainText('用量')
   await expect(s.page.locator('.sheet')).toHaveCount(0)
   await settings.getByRole('button', { name: '关于', exact: true }).click()

@@ -242,14 +242,16 @@ const LOGIN: Case[] = [
 const ALT: Record<BrainId, { 脑: BrainId; 模型: string; 名字: string }> = {
   claude: { 脑: 'codex', 模型: 'gpt-fake-mini', 名字: 'Codex' },
   codex: { 脑: 'claude', 模型: 'opus', 名字: 'Claude Code' },
-  dsh: { 脑: 'claude', 模型: 'opus', 名字: 'Claude Code' }
+  dsh: { 脑: 'claude', 模型: 'opus', 名字: 'Claude Code' },
+  agy: { 脑: 'claude', 模型: 'opus', 名字: 'Claude Code' }
 }
 
 /** 登录失效时按现在这个大脑说怎么恢复。 */
 const LOGIN_TEXT: Record<BrainId, string> = {
   claude: '大脑登录失效了，在终端里跑一次 claude，照它说的登录',
   codex: '大脑登录失效了，在终端里跑一次 codex login',
-  dsh: '大脑登录失效了，在 DeepSeek Harness 里填好 DeepSeek 钥匙'
+  dsh: '大脑登录失效了，在 DeepSeek Harness 里填好 DeepSeek 钥匙',
+  agy: '大脑登录失效了，在终端里运行一次 agy，用 Google 账号登录'
 }
 
 let relay: Relay | undefined

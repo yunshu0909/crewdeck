@@ -17,7 +17,7 @@ export interface CardContent {
   问题?: Array<{ id: string; 标题: string; 问题: string; 选项: string[]; 说明?: string[]; 可自填: boolean; 保密?: boolean }>
 }
 
-const TITLE: Record<string, string> = { 命令: '跑一条命令', 改文件: '改文件', 选择题: '问你一个问题', 看不清: '看不到要做什么' }
+const TITLE: Record<string, string> = { 命令: '跑一条命令', 改文件: '改文件', 读文件: '读文件', 选择题: '问你一个问题', 看不清: '看不到要做什么' }
 
 export function ApprovalCard(props: { c: CardContent; who: string; time: string; onAnswer: (a: CardAnswer) => Promise<void> }) {
   const { c } = props
@@ -49,7 +49,7 @@ export function ApprovalCard(props: { c: CardContent; who: string; time: string;
       </div>
       <div className="b">
         {c.种类 === '命令' && <pre className="cmd">{c.命令}</pre>}
-        {c.种类 === '改文件' &&
+        {(c.种类 === '改文件' || c.种类 === '读文件') &&
           (c.文件 ?? []).map((f) => (
             <div key={f.路径}>
               <div>

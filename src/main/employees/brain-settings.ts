@@ -27,9 +27,9 @@ export const DSH_MODELS = [
 ]
 export const DSH_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
-export const PICKABLE: BrainId[] = ['claude', 'codex', 'dsh']
+export const PICKABLE: BrainId[] = ['claude', 'codex', 'dsh', 'agy']
 
-// Codex 的模型、思考等级名字：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
+// Codex、Antigravity 的模型、思考等级名字（列表是它们自己报的）：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 // DSH 的别家模型键是「编码后的 route / 编码后的模型」：两段各自 encodeURIComponent，
 // 所以 route 或模型里有 / : 甚至空格也不会拼出同样的键。
@@ -52,7 +52,7 @@ function dshModel(v: string): boolean {
 
 function ok(brain: BrainId, key: '模型' | '思考', v: string): boolean {
   if (brain === 'claude') return FIXED_CHOICES.claude[key].includes(v)
-  if (brain === 'codex') return SAFE.test(v)
+  if (brain === 'codex' || brain === 'agy') return SAFE.test(v)
   if (brain === 'dsh') return key === '模型' ? dshModel(v) : DSH_EFFORTS.includes(v)
   return false
 }

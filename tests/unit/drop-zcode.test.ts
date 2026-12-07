@@ -46,9 +46,9 @@ const oldTask = (编号: number, over: Record<string, unknown> = {}) => ({
   状态: '排队', 子轮: 1, 已交给: 0, 顺序: 编号, ...over
 })
 
-it('U1 三家名单：BRAIN_IDS 没有 zcode，面板只回 claude/codex/dsh', () => {
+it('U1 四家名单：BRAIN_IDS 没有 zcode，面板只回 claude/codex/dsh/agy', () => {
   expect([...BRAIN_IDS]).not.toContain('zcode')
-  expect(allowedBrains(baseCfg)).toEqual(['claude', 'codex', 'dsh'])
+  expect(allowedBrains(baseCfg)).toEqual(['claude', 'codex', 'dsh', 'agy'])
 })
 
 it('U2 员工.json：主脑写 zcode 回落到能换成里第一个可用大脑，能换成里的 zcode 过滤掉，别的乱写照旧报错', () => {

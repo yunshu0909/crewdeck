@@ -41,6 +41,8 @@ export function BrainLine(props: {
   blocked?: boolean
   onSwitch?: (to: BrainId) => Promise<void>
   picked?: { 模型?: string; 思考?: string }
+  /** 现在的大脑起不来的原因（Antigravity 没装时写怎么装）。 */
+  startError?: string
   models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
   efforts?: string[]
   /** Claude Code：每个简称最近见过的实际版本（Crewdeck 记着的，重启后不用等发话）。 */
@@ -83,6 +85,8 @@ export function BrainLine(props: {
     ? [...baseEfforts, props.picked.思考]
     : baseEfforts
   const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
+  // 列表是大脑自己报的（DeepSeek Harness、Antigravity）：已选的不在里面就灰掉、请你改选
+  const listed = props.now === 'dsh' || props.now === 'agy'
   const unavailableModel = !waitingDirectory && !!props.picked?.模型 && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
   const unavailableEffort = !waitingDirectory && !(props.now === 'dsh' && dsh档位 === '没问到') && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
   // 没问到时旧值仍显示在框里（灰的、不能选），好让你看见并清掉，但不说是「用不了」
@@ -209,7 +213,7 @@ export function BrainLine(props: {
                     {version && !props.picked?.模型 ? `照它自己的设置 · ${version.简称}（${version.全名}）` : '照它自己的设置'}
                   </option>
                   {listedOptions()}
-                  {unavailableModel && <option value={props.picked?.模型} disabled={props.now === 'dsh'}>{props.picked?.模型}</option>}
+                  {unavailableModel && <option value={props.picked?.模型} disabled={listed}>{props.picked?.模型}</option>}
                 </select>
               </label>
               <label className="field">
@@ -221,21 +225,21 @@ export function BrainLine(props: {
                       {x}
                     </option>
                   ))}
-                  {unavailableEffort && <option value={props.picked?.思考} disabled={props.now === 'dsh'}>{props.picked?.思考}</option>}
+                  {unavailableEffort && <option value={props.picked?.思考} disabled={listed}>{props.picked?.思考}</option>}
                   {danglingEffort && <option value={props.picked?.思考} disabled>{props.picked?.思考}</option>}
                 </select>
               </label>
               {dshEffortNote && <div className="note">{dshEffortNote}</div>}
               {waitingDirectory && <div className="note">正在读 DeepSeek Harness 的供应商目录…</div>}
-              {props.now === 'dsh' && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
+              {listed && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
               <div className="note">这个员工自己记着，下一句起生效。</div>
             </>
           ) : props.onPick ? (
-            <div className="note">{props.now === 'dsh' ? 'DeepSeek Harness 登录并启动后，可以在这里选模型和思考等级' : '模型和思考等级：看过它的设定、它起来以后在这里选'}</div>
+            <div className="note">{props.now === 'dsh' ? 'DeepSeek Harness 登录并启动后，可以在这里选模型和思考等级' : props.now === 'agy' ? 'Antigravity 登录并启动后，可以在这里选模型和思考等级' : '模型和思考等级：看过它的设定、它起来以后在这里选'}</div>
           ) : null}
           <div className="note">
-            {b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
-            {b?.模型 ? `，实际在用 ${b.模型}${props.now === 'dsh' && b.思考 ? ` · 思考${effortName(b.思考)}` : ''}` : ''}。换大脑时它会把手上的事交接给新大脑。
+            {!b && props.startError ? props.startError : b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费 === '账号额度' ? `你的 Google 账号额度${b.额度档 ? `（${b.额度档}）` : ''}` : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
+            {b?.模型 ? `，实际在用 ${b.模型}${listed && b.思考 ? ` · 思考${effortName(b.思考)}` : ''}` : ''}。换大脑时它会把手上的事交接给新大脑。
           </div>
           <details className="more">
             <summary>详情</summary>
@@ -249,7 +253,7 @@ export function BrainLine(props: {
               <span>工作目录</span>
               <span className="path">{props.workDir ?? '—'}</span>
               <span>权限</span>
-              <span>全开（什么事要先问你，看它自己的说明和插件）</span>
+              <span>{props.now === 'agy' ? '改文件、跑命令先问你（Antigravity 自己设置里已放行的照它的）' : '全开（什么事要先问你，看它自己的说明和插件）'}</span>
             </div>
           </details>
           {err && <div className="bad-text">{err}</div>}

@@ -204,6 +204,8 @@ function pilot(text) {
 function runTurn(text) {
   current = { stopped: false, timer: null, waiting: new Map() }
   init()
+  // 额度页：FAKE_CLAUDE_RATE 是一份 rate_limit_info（JSON），每轮照真机先吐一行 rate_limit_event
+  if (process.env.FAKE_CLAUDE_RATE) out({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_CLAUDE_RATE), uuid: crypto.randomUUID(), session_id: session })
   if (process.env.FAKE_TASK_PILOT === '1' && pilot(text)) return
   if (text.includes('退出')) {
     speak('我先说半句……')

@@ -16,6 +16,8 @@ import { CodexBrain } from './brains/codex'
 import { employeeIdentity } from './brains/current'
 import { receiptsDir, withReceipts } from './usage/receipts'
 import { DshBrain, dshPatch } from './brains/dsh'
+import { AgyBrain } from './brains/agy'
+import { agyUsageRoot } from './usage/agy'
 import { FIXED_CHOICES, readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
 import { isBrain } from './employees/format'
 import { ClaudeBrain } from './brains/claude'
@@ -44,6 +46,8 @@ import type { 名册结果, 用量查询 } from '../shared/usage'
 import type { WatchProcess } from './tasks/processes'
 import { listEmployees } from './employees/store'
 import { ModelVersions } from './brains/model-versions'
+import { quotaOf } from './quota'
+import { setQuotaDir } from './quota/store'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -122,6 +126,8 @@ app.setName('Crewdeck')
 const place: Place = { root: crewdeckRoot(), state: stateRoot() }
 // Electron 自己的用户数据也放进状态目录，测试时就是临时目录。
 app.setPath('userData', path.join(place.state, 'electron'))
+// 额度页（#62）记下的 Claude Code 最近一次额度放这里
+setQuotaDir(path.join(place.state, '额度'))
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -153,10 +159,12 @@ function start(): void {
     // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
     let env: NodeJS.ProcessEnv = process.env
     let receipts: string | undefined
+    let ownDirs: string[] = []
     try {
       const rec = service.assertUsable(place, employee)
       if (rec.config) env = envFor(rec.config, b, process.env)
       receipts = receiptsDir(place, employeeIdentity(rec.clone?.ownerDir ?? rec.dir))
+      ownDirs = [...new Set([rec.dir, ...(rec.clone?.ownerDir ? [rec.clone.ownerDir] : [])])]
     } catch (err) {
       if (isClone(employee)) throw err
       env = process.env
@@ -185,6 +193,13 @@ function start(): void {
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(patch, dshPatch(credentials))
       return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, ...(fs.existsSync(desktopPatch) ? { desktopPatch } : {}) }, watch)
+    }
+    if (b === 'agy') {
+      const program = locateProgram('agy')
+      if (!program) throw new Error('找不到 Antigravity（agy）：在终端里运行 curl -fsSL https://antigravity.google/cli/install.sh | bash 装好，再运行一次 agy 用 Google 账号登录')
+      // 原样起官方 agy；用量逐句记在 Crewdeck 自己的状态目录。后台帮手没人点卡：带它官方的全开参数（和后台 DeepSeek 一样）
+      // 员工自己的文件夹加进它的工作区（官方 --add-dir）：读说明、方法、记忆不用每次弹卡；改、跑照常问
+      return new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs, ...(token ? { background: true } : {}) }, watch)
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
@@ -670,6 +685,8 @@ function start(): void {
       ...(info ? { 大脑: info } : {}),
       ...(eff ? { 现在: eff.脑, 能换: eff.能换, 接上了: [...BRAIN_IDS] } : {}),
       ...(eff ? { 选的: chosen } : {}),
+      // Antigravity 起不来（比如没装）：把原因带给面板，直接说怎么装
+      ...(!info && eff?.脑 === 'agy' && relay.startError(String(id)) ? { 起不来: relay.startError(String(id)) } : {}),
       ...(eff?.脑 === 'claude' ? { 能选: { ...FIXED_CHOICES.claude, 版本: modelVersions.get() } } : {})
     }
   })
@@ -708,6 +725,7 @@ function start(): void {
     const q = (查询 && typeof 查询 === 'object' ? 查询 : {}) as 用量查询
     return readUsagePage(place, q, { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) })
   })
+  handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:about', () => ({ 版本: app.getVersion(), 员工文件夹: shortHome(rootDirs(place.root).employees) }))
   // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
   // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）

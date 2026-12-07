@@ -111,6 +111,7 @@ export function emptyState(): UsageState {
     claude: {},
     codex: {},
     dsh: {},
+    agy: {},
     覆盖: {},
     迟到: {},
     定稿: {},
@@ -131,6 +132,7 @@ export function loadState(place: Place): UsageState {
     if (raw.claude && typeof raw.claude === 'object') s.claude = raw.claude
     if (raw.codex && typeof raw.codex === 'object') s.codex = raw.codex
     if (raw.dsh && typeof raw.dsh === 'object') s.dsh = raw.dsh
+    if (raw.agy && typeof raw.agy === 'object') s.agy = raw.agy
     if (raw.覆盖 && typeof raw.覆盖 === 'object') s.覆盖 = raw.覆盖
     if (raw.迟到 && typeof raw.迟到 === 'object') s.迟到 = raw.迟到
     if (raw.定稿 && typeof raw.定稿 === 'object') s.定稿 = raw.定稿

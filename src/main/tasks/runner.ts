@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { turnOutcome, type TurnOutcome } from '../../shared/outcome'
+import { friendlyBrainError, turnOutcome, type TurnOutcome } from '../../shared/outcome'
 import { BRAIN_NAMES, type BrainId } from '../../shared/types'
 import type { Brain, BrainEvent } from '../brains/types'
 import { currentBrain, employeeIdentity } from '../brains/current'
@@ -348,7 +348,9 @@ export class TaskRunner {
       if (answer.状态 !== '完成') {
         for (const text of partial.values()) if (text.trim()) log('员工', `${text}（没说完）`)
         if (!sent) log('标记', '开始')
-        log('标记', `这一轮没做成：${answer.错误 ?? '子活已停下'}`)
+        // Antigravity 的额度、登录说法和另外三家不同（刷新时间来自 agy usage）：先按它译好再记，另外三家照旧
+        const why = answer.错误 && kind === 'agy' ? friendlyBrainError(answer.错误, { 脑: 'agy' }) : answer.错误
+        log('标记', `这一轮没做成：${why ?? '子活已停下'}`)
       }
       log('标记', '结束')
       const tail = sameEmployee() ? readTail(dir) : []

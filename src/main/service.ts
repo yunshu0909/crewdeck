@@ -273,6 +273,8 @@ export function detail(place: Place, id: string): EmployeeDetail {
     outside.push({ 是什么: 'Claude Code 自己存的会话记录（它接上次会话要用；完整对话以员工文件夹里的为准）', 在哪: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude'), 'projects') })
   if (brains.includes('dsh'))
     outside.push({ 是什么: 'DeepSeek Harness 自己存的会话记录（Crewdeck 给它单独的目录）', 在哪: path.join(place.state, 'dsh', 'home', 'sessions') })
+  if (brains.includes('agy'))
+    outside.push({ 是什么: 'Antigravity 自己存的会话记录（它接上次会话要用；完整对话以员工文件夹里的为准）', 在哪: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations') })
   const isLink = rec.problems.some((p) => p.includes('员工文件夹是一个链接'))
   let 交接: string[] = []
   if (!isLink) {

@@ -10,6 +10,7 @@ import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
+import { noteClaudeRateLimit } from '../quota/claude'
 
 // Claude Code 接头：原样起你电脑上的 `claude`，用它官方的自动化入口（stream-json，开发工具包走的同一条路）。
 // 权限全开（--permission-mode bypassPermissions，和你在终端里一样）：什么事要停下问你，由员工自己的说明和插件定。
@@ -464,6 +465,11 @@ export class ClaudeBrain implements Brain {
       this.verified = true
       // 它报了实际在用的模型：记下、报给窗口
       this.publishModel(typeof m.model === 'string' ? m.model : undefined)
+      return
+    }
+    if (type === 'rate_limit_event') {
+      // 它每轮顺带报的 5 小时、每周额度：记下最近一次给设置里的额度页（#62），不进对话
+      noteClaudeRateLimit(m)
       return
     }
     if (m.parent_tool_use_id) return // 它派出去的小帮手的内部过程不单列

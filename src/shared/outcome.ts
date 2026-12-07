@@ -32,7 +32,7 @@ export interface BrainErrorOptions {
   /** 大脑面板里给这位员工的其他大脑选过模型的，写它们的显示名（按想提示的顺序）。 */
   别的大脑?: string[]
   /** 报错的是哪一个大脑：登录失效时按它说清怎么恢复。 */
-  脑?: 'claude' | 'codex' | 'dsh'
+  脑?: 'claude' | 'codex' | 'dsh' | 'agy'
 }
 
 /** 三家大脑报「额度/用量上限」的说法。 */
@@ -86,7 +86,7 @@ const LOGIN = [
 ]
 
 /** 已经是我们写好的中文说明：不再翻一遍（重开页面、同一句话反复认时要原样）。 */
-const OUR_NOTICE = /^(?:额度用完了|大脑登录失效了)/
+const OUR_NOTICE = /^(?:额度用完了|大脑登录失效了|Antigravity 暂时限流)/
 
 /** 登录刷新撞上别的进程、磁盘满：这是临时故障，后面哪怕跟着「重新登录」也不能当成登录失效。 */
 const AUTH_TRANSIENT = [
@@ -337,7 +337,8 @@ function quotaNotice(message: string): string {
 
 function loginNotice(opts: BrainErrorOptions): string {
   const how =
-    opts.脑 === 'dsh' ? '在 DeepSeek Harness 里填好 DeepSeek 钥匙'
+    opts.脑 === 'agy' ? '在终端里运行一次 agy，用 Google 账号登录'
+      : opts.脑 === 'dsh' ? '在 DeepSeek Harness 里填好 DeepSeek 钥匙'
       : opts.脑 === 'claude' ? '在终端里跑一次 claude，照它说的登录'
         : opts.脑 === 'codex' ? '在终端里跑一次 codex login'
           : '去终端重新登录'
@@ -349,6 +350,20 @@ function withAlternative(text: string, opts: BrainErrorOptions): string {
   return alt ? `${text}，可以在输入框下面那行换成 ${alt} 接着干` : text
 }
 
+/** Antigravity 报额度用完的说法（Google 的 RESOURCE_EXHAUSTED 也算）。只对它用，另外三家照原来的认法。 */
+const AGY_QUOTA = /\bresource[_ ]exhausted\b|\bquota\b/i
+/** 接头在额度报错后面附的 `agy usage` 那一行：剩百分之几、哪天几点刷新。 */
+const AGY_USAGE = /agy usage：[^（）]*?(\d{1,3})%\s+(\d{4}-\d{2}-\d{2} \d{1,2}:\d{2})/
+
+/** Antigravity 额度：刷新时间以它自己的 `agy usage` 为准；还有剩余说明是暂时限流；查不到直说。 */
+function agyQuotaNotice(message: string): string {
+  const raw = message.replace(/（agy usage：[^）]*）/, '').trim()
+  const m = AGY_USAGE.exec(message)
+  if (!m) return `额度用完了，它没给刷新时间：${raw}`
+  if (Number(m[1]) > 0) return `Antigravity 暂时限流（额度还剩 ${m[1]}%），稍后再试：${raw}`
+  return `额度用完了，${m[2]} 刷新（Antigravity 报的）`
+}
+
 /** 只把写锁、额度用完、登录失效这几句换成人话；别的原因原样。 */
 export function friendlyBrainError(message: string, opts: BrainErrorOptions = {}): string {
   // 已经是写好的中文（旧记录重读、通知再取一次）：原样，别翻第二遍。
@@ -356,6 +371,7 @@ export function friendlyBrainError(message: string, opts: BrainErrorOptions = {}
   if (codexWriterLock(message)) return CODEX_WRITER_LOCK_ZH
   if (AUTH_TRANSIENT.some((re) => re.test(message))) return message
   if (LOGIN.some((re) => re.test(message))) return withAlternative(loginNotice(opts), opts)
+  if (opts.脑 === 'agy' && (AGY_QUOTA.test(message) || QUOTA.some((re) => re.test(message)))) return agyQuotaNotice(message)
   if (QUOTA.some((re) => re.test(message))) return withAlternative(quotaNotice(message), opts)
   return message
 }

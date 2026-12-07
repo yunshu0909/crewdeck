@@ -18,7 +18,7 @@ async function say(page: Page, text: string) {
   await box.press('Enter')
 }
 
-test('E1 老员工主脑是 zcode：能打开、换成能换成里第一个大脑、面板只有三家、说明一次后照常发话', async () => {
+test('E1 老员工主脑是 zcode：能打开、换成能换成里第一个大脑、面板只有四家、说明一次后照常发话', async () => {
   const root = tmp('root')
   const state = tmp('state')
   fs.mkdirSync(path.join(root, '项目'), { recursive: true })
@@ -33,8 +33,8 @@ test('E1 老员工主脑是 zcode：能打开、换成能换成里第一个大�
   const pop = page.getByRole('dialog', { name: '大脑详情' })
   await expect(pop).toBeVisible()
   const buttons = pop.getByRole('group', { name: '用哪个大脑' }).getByRole('button')
-  await expect(buttons).toHaveCount(3)
-  expect(await buttons.allInnerTexts()).toEqual(['Claude Code', 'Codex', 'DeepSeek Harness'])
+  await expect(buttons).toHaveCount(4)
+  expect(await buttons.allInnerTexts()).toEqual(['Claude Code', 'Codex', 'DeepSeek Harness', 'Antigravity'])
   await expect(pop).not.toContainText('ZCode')
   await page.getByRole('button', { name: '大脑' }).click()
 

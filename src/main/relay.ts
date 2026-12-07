@@ -402,6 +402,14 @@ export class Relay {
     return work
   }
 
+  /** Antigravity 起不来的原因（没装、起不来）：面板直接说怎么装，不只写「还没起」。 */
+  private agyDown = new Map<string, string>()
+
+  /** 这位员工现在用 Antigravity、上次起不来的原因；起来了就没有。 */
+  startError(id: string): string | undefined {
+    return this.agyDown.get(id)
+  }
+
   /** 选中员工时就起大脑看一眼程序、版本、登录方式（不开会话、不花额度）。 */
   async prepare(id: string): Promise<BrainInfo | undefined> {
     let rec: EmployeeRecord
@@ -421,7 +429,9 @@ export class Relay {
     if (r.brain && this.info(id)) return r.info
     try {
       await this.openBrain(id, r, rec)
-    } catch {
+      this.agyDown.delete(id)
+    } catch (err) {
+      if (this.effective(rec).脑 === 'agy') this.agyDown.set(id, (err as Error).message)
       return undefined
     }
     try {
@@ -1960,6 +1970,7 @@ export class Relay {
         else if (e.t === 'exit') exited = true
       })
       let info = await withTimeout(next.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
+      let agyProbeError: string | undefined
       if (info.登录 === '没登录') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
       try {
@@ -1968,10 +1979,15 @@ export class Relay {
           await next.probe(this.workDir(rec))
           info = await next.open()
         }
-      } catch {
-        // 问不到就仍用握手时的静态名单
+      } catch (err) {
+        // 问不到就仍用握手时的静态名单（Antigravity 例外：见下面）
+        agyProbeError = (err as Error).message
       }
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
+      // Antigravity 要开会话才知道登没登录（上面探的那一下）：没登录就不换，说清怎么登
+      if (target === 'agy' && info.登录 === '没登录') throw new Error('Antigravity 没登录：在终端里运行一次 agy，用 Google 账号登录，好了再换')
+      // 开会话没回话或出错（登录也就没查成）：不换，留在原来的大脑，稍后再点
+      if (target === 'agy' && !info.目录已加载) throw new Error(`Antigravity 开会话没成，没换：${agyProbeError ?? '它没回话'}，请稍后再试`)
       try {
         this.recoverPartial(r) // 上一轮留着的半截先补进对话，交接要点才是全的
       } catch {
@@ -2146,7 +2162,7 @@ export class Relay {
         const cmd = execFileSync('ps', ['-p', String(rec.pid), '-o', 'command='], { encoding: 'utf8' })
         if (!rec.启动 || startTime(rec.pid) !== rec.启动) continue
         if (rec.脑 === 'zcode' && /--mode yolo --output-format stream-json/.test(cmd)) signalZCode(rec.pid, 'SIGKILL')
-        else if (/app-server|fake-codex|--profile acp|fake-dsh|--permission-prompt-tool stdio|fake-claude/.test(cmd)) process.kill(rec.pid, 'SIGTERM')
+        else if (/app-server|fake-codex|--profile acp|fake-dsh|--permission-prompt-tool stdio|fake-claude|\bagy acp\b|fake-agy\.mjs acp/.test(cmd)) process.kill(rec.pid, 'SIGTERM')
       } catch {
         // 已经不在了
       }

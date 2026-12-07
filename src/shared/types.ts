@@ -2,15 +2,17 @@
 
 import type { TurnOutcome } from './outcome'
 import type { 名册结果, 关于信息, 用量查询, 用量页 } from './usage'
+import type { 额度卡, 额度脑 } from './quota'
 export type { TurnOutcome } from './outcome'
 
-export const BRAIN_IDS = ['claude', 'codex', 'dsh'] as const
+export const BRAIN_IDS = ['claude', 'codex', 'dsh', 'agy'] as const
 
 export type BrainId = (typeof BRAIN_IDS)[number]
 
 export const BRAIN_NAMES: Record<BrainId, string> = {
   codex: 'Codex',
   dsh: 'DeepSeek Harness',
+  agy: 'Antigravity',
   claude: 'Claude Code'
 }
 
@@ -95,7 +97,9 @@ export interface BrainBadge {
   程序: string
   版本: string
   登录: string
-  计费: '订阅' | '按量扣钱' | '不知道'
+  计费: '订阅' | '按量扣钱' | '账号额度' | '不知道'
+  /** 走账号额度时，它这次报的额度档名（Antigravity 报的，比如「Antigravity Starter Quota」；没报就不写）。 */
+  额度档?: string
   /** 实际在用的模型（知道才写）。 */
   模型?: string
   /** 实际在用的思考档位（知道才写）。 */
@@ -124,6 +128,8 @@ export interface Runtime {
   能换?: BrainId[]
   /** 这一版 Crewdeck 接上了的大脑（没接上的换大脑按钮灰掉）。 */
   接上了?: BrainId[]
+  /** 现在的大脑起不来的原因（目前只有 Antigravity 报：没装时写怎么装）。 */
+  起不来?: string
   /** 你给现在这个大脑选的模型、思考等级（没选就照它自己的设置）。 */
   选的?: { 模型?: string; 思考?: string }
   /** 现在这个大脑能选什么（Claude Code、DeepSeek Harness 是固定名单；Codex 看「大脑.可选模型」）。
@@ -350,6 +356,8 @@ export interface CrewdeckApi {
   usageRoster(): Promise<名册结果>
   /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
   usagePage(查询?: 用量查询): Promise<用量页>
+  /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 按量；没装的是「没装」。 */
+  quota(脑: 额度脑): Promise<额度卡>
   /** 设置「关于」：版本和员工文件夹。 */
   about(): Promise<关于信息>
   /** 订阅实时消息，返回取消订阅的函数。 */

@@ -38,6 +38,7 @@ if (process.env.FAKE_CLONE_ENV === '1' && process.argv[2] === 'app-server') {
 }
 
 let threadId = null
+let initialized = false
 let threadModel
 let threadEffort
 
@@ -390,6 +391,7 @@ rl.on('line', (line) => {
     case 'initialize':
       return reply(m.id, { userAgent: 'fake', codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos' })
     case 'initialized':
+      initialized = true
       return
     case 'model/list':
       return reply(m.id, {
@@ -415,6 +417,21 @@ rl.on('line', (line) => {
       // 测「大脑没登录」：FAKE_CODEX_LOGGED_OUT=1 时说没登录
       if (process.env.FAKE_CODEX_LOGGED_OUT === '1' || (process.env.FAKE_CODEX_LOGGED_OUT_FILE && fs.existsSync(process.env.FAKE_CODEX_LOGGED_OUT_FILE))) return reply(m.id, { account: null, requiresOpenaiAuth: true })
       return reply(m.id, { account: { type: 'chatgpt', email: null, planType: 'pro' }, requiresOpenaiAuth: true })
+    case 'account/rateLimits/read': {
+      // 照官方协议：先 initialize 再 initialized 通知，没走完握手的请求不认
+      if (!initialized) return out({ id: m.id, error: { code: -32002, message: 'Not initialized' } })
+      // 额度页：照真机 2026-12-06 的形状（每周一个窗口、已用 23%、Pro Lite）。FAKE_CODEX_RATE：JSON 换掉 rateLimits；hang 不回；error 报错
+      const rate = process.env.FAKE_CODEX_RATE
+      if (rate === 'hang') return
+      if (rate === 'error') return out({ id: m.id, error: { code: -32000, message: 'rate limits unavailable\nsecond line' } })
+      // 报错原话里带钥匙（合成的假值）：Crewdeck 要先打码再给页面
+      if (rate === 'error-secret') return out({ id: m.id, error: { code: -32000, message: 'request failed: Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123 api_key=sk-fake-1234567890abcdef' } })
+      const rateLimits = rate ? JSON.parse(rate) : { limitId: 'codex', primary: { usedPercent: 23, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400 }, secondary: null, planType: 'prolite' }
+      // FAKE_CODEX_RATE_DELAY：慢多少毫秒才回（看「查询中…」）
+      const delay = Number(process.env.FAKE_CODEX_RATE_DELAY) || 0
+      setTimeout(() => reply(m.id, { rateLimits, rateLimitsByLimitId: { codex: rateLimits } }), delay)
+      return
+    }
     case 'thread/start':
     case 'thread/resume': {
       log({ 类: m.method === 'thread/start' ? '开会话' : '接会话', 参数: m.params })

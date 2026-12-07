@@ -46,6 +46,7 @@ const api: CrewdeckApi = {
   openSettings: () => ipcRenderer.invoke('crewdeck:open-settings'),
   usageRoster: () => ipcRenderer.invoke('crewdeck:usage-roster'),
   usagePage: (查询) => ipcRenderer.invoke('crewdeck:usage-page', 查询),
+  quota: (脑) => ipcRenderer.invoke('crewdeck:quota', 脑),
   about: () => ipcRenderer.invoke('crewdeck:about'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),

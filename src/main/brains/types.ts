@@ -11,7 +11,9 @@ export interface BrainInfo {
   版本: string
   /** 「ChatGPT 订阅（pro）」「钥匙」「没登录」「不知道」 */
   登录: string
-  计费: '订阅' | '按量扣钱' | '不知道'
+  计费: '订阅' | '按量扣钱' | '账号额度' | '不知道'
+  /** 走账号额度时，它这次报的额度档名（Antigravity 报的；没报就不写）。 */
+  额度档?: string
   /** 实际在用的供应商显示名（官方不写）。 */
   供应商?: string
   /** DSH 的供应商目录回来了没有（没回来时先别报「用不了已选的设置」）。 */
@@ -40,7 +42,7 @@ export interface AskQuestion {
 }
 
 export interface AskDetail {
-  种类: '命令' | '改文件' | '选择题' | '看不清'
+  种类: '命令' | '改文件' | '读文件' | '选择题' | '看不清'
   命令?: string
   目录?: string
   理由?: string

@@ -656,7 +656,7 @@ export function App() {
     return undefined
   })()
   // 大脑没登录：不能发，说清怎么办
-  const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙' }
+  const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙', agy: '在终端里运行一次 agy，用 Google 账号登录' }
   const loginBlock = rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
   const work = rt?.状态 ?? summary?.状态 ?? '空闲'
   // 总管这一轮还在干（在干活、等你确认都算）：先不出草稿的「看一眼 / 入职」卡，等它停手再出
@@ -931,6 +931,7 @@ export function App() {
                         idle={work === '空闲'}
                         blocked={!rt || !!blocked}
                         {...(rt?.选的 ? { picked: rt.选的 } : {})}
+                        {...(rt?.起不来 ? { startError: rt.起不来 } : {})}
                         {...(rt?.能选
                           ? { models: rt.能选.模型.map((id) => ({ id, 名字: id })), efforts: rt.能选.思考, ...(rt.能选.版本 ? { versions: rt.能选.版本 } : {}) }
                           : rt?.大脑?.可选模型

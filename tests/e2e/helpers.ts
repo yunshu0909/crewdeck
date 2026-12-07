@@ -10,6 +10,7 @@ export const PRELOAD = path.join(REPO, 'out', 'preload', 'index.cjs')
 export const FAKE_CODEX = path.join(REPO, 'tests', 'fakes', 'fake-codex.mjs')
 export const FAKE_DSH = path.join(REPO, 'tests', 'fakes', 'fake-dsh.mjs')
 export const FAKE_CLAUDE = path.join(REPO, 'tests', 'fakes', 'fake-claude.mjs')
+export const FAKE_AGY = path.join(REPO, 'tests', 'fakes', 'fake-agy.mjs')
 
 export const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), `crewdeck-e2e-${tag}-`))
 
@@ -59,6 +60,8 @@ export async function launch(
       CREWDECK_BRAIN_CODEX: FAKE_CODEX,
       CREWDECK_BRAIN_DSH: FAKE_DSH,
       CREWDECK_BRAIN_CLAUDE: FAKE_CLAUDE,
+      CREWDECK_BRAIN_AGY: FAKE_AGY,
+      FAKE_AGY_SESSIONS: path.join(fakeDir, 'agy-sessions'),
       FAKE_CLAUDE_SESSIONS: path.join(fakeDir, 'claude-sessions'),
       CREWDECK_DSH_HOME: dshHome,
       FAKE_LOG: fakeLog,
