@@ -50,6 +50,7 @@ const api: CrewdeckApi = {
   providerList: () => ipcRenderer.invoke('crewdeck:provider-list'),
   providerSetKey: (id, key) => ipcRenderer.invoke('crewdeck:provider-set-key', id, key),
   providerAddModel: (id, name) => ipcRenderer.invoke('crewdeck:provider-add-model', id, name),
+  providerUpdateModel: (id, modelId, effort) => ipcRenderer.invoke('crewdeck:provider-update-model', id, modelId, effort),
   providerRemoveModel: (id, modelId) => ipcRenderer.invoke('crewdeck:provider-remove-model', id, modelId),
   providerTest: (id, modelName) => ipcRenderer.invoke('crewdeck:provider-test', id, modelName),
   usageRoster: () => ipcRenderer.invoke('crewdeck:usage-roster'),

@@ -407,7 +407,7 @@ function start(): void {
       return PROVIDER_IDS.flatMap((id) => providerStore.usableModels(id).map((m) => ({
         id: `${id}/${m.name}`,
         名字: `${PRESETS[id].name} · ${m.name}`,
-        思考: [] as string[],
+        思考: [...PRESETS[id].efforts],
         组: PRESETS[id].name,
         组id: id
       })))
@@ -856,7 +856,8 @@ function start(): void {
         keySet: view.keySet,
         keyReadable: view.keyReadable,
         ...(providerStore.keyTail(id) ? { keyTail: providerStore.keyTail(id) } : {}),
-        models: view.models.map((m) => ({ id: m.name, name: m.name })),
+        efforts: [...PRESETS[id].efforts],
+        models: view.models.map((m) => ({ id: m.name, name: m.name, effort: m.effort })),
         lastResults: Object.fromEntries(Object.entries(view.lastResults).map(([k, v]) => [k, { ok: v.ok, reason: v.reason, message: v.message, at: v.at, fresh: providerStore.usable(id, k) }]))
       }
     }),
@@ -900,6 +901,11 @@ function start(): void {
   handle('crewdeck:provider-add-model', (id, name) => {
     if (!isProviderId(id)) throw new Error('不认识的供应商')
     providerStore.addModel(id, String(name ?? ''))
+    return providerList()
+  })
+  handle('crewdeck:provider-update-model', (id, modelId, effort) => {
+    if (!isProviderId(id)) throw new Error('不认识的供应商')
+    providerStore.updateModel(id, String(modelId ?? ''), typeof effort === 'string' && effort ? effort : null)
     return providerList()
   })
   handle('crewdeck:provider-remove-model', (id, modelId) => {

@@ -82,6 +82,8 @@ export class ClaudeBrain implements Brain {
   private providerId?: ProviderId
   private providerKeyVersion?: string
   private providerModelUid?: string
+  /** 第三方会话这一轮实际用的思考档位（用户选的，没选就是那家预设默认）。 */
+  private providerEffort?: string | null
   private providerModelName?: string
   private providerKey?: string
   private providerModelInfo?: ProviderModelEntry
@@ -169,7 +171,7 @@ export class ClaudeBrain implements Brain {
     ]
     if (this.providerId && this.providerModelInfo) {
       // 第三方会话不落转录；思考等级/上下文/输出上限只覆盖这一次，不改用户全局 settings。
-      args.push('--no-session-persistence', '--settings', settingsOverlay(PRESETS[this.providerId], this.providerModelInfo))
+      args.push('--no-session-persistence', '--settings', settingsOverlay(PRESETS[this.providerId], this.providerModelInfo, this.providerEffort))
     }
     return args
   }
@@ -179,7 +181,7 @@ export class ClaudeBrain implements Brain {
     if (!this.providerId) return brainEnv(this.env)
     const preset = PRESETS[this.providerId]
     if (!this.providerKey || !this.providerModelInfo) throw new ProviderRefused('这家的 Key 或模型读不出，没启动')
-    return markProviderManaged(thirdPartyEnv(brainEnv(this.env), preset, this.providerModelInfo, this.providerKey, { modelName: this.providerModelName, configDir: path.join(this.store!.home, 'claude-home') }))
+    return markProviderManaged(thirdPartyEnv(brainEnv(this.env), preset, this.providerModelInfo, this.providerKey, { modelName: this.providerModelName, configDir: path.join(this.store!.home, 'claude-home'), effort: this.providerEffort }))
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
@@ -225,6 +227,7 @@ export class ClaudeBrain implements Brain {
       this.providerModelInfo = this.store.modelOf(target.providerId, target.modelName)
       this.providerKeyVersion = this.store.keyVersionOf(target.providerId)
       this.providerModelUid = this.providerModelInfo.uid
+      this.providerEffort = typeof o.思考 === 'string' && o.思考 && preset.efforts.includes(o.思考) ? o.思考 : this.providerModelInfo.effort
     }
     this.nativeModel = undefined
     this.nativeEfforts.clear()
@@ -379,7 +382,17 @@ export class ClaudeBrain implements Brain {
         this.close()
         throw new ProviderSwitch('这组会话启动后 Key 或模型换过，重开一组再发')
       }
-      // 模型和思考等级已经由启动环境/--settings 指定，第三方会话不在原会话上走 control 切换。
+      // 同家换思考档位：走 Claude 的控制协议立即切；切不动才重开一组（新会话会带上新档位）。
+      const nextEffort = typeof pick.思考 === 'string' && pick.思考 && PRESETS[target.providerId].efforts.includes(pick.思考) ? pick.思考 : (this.providerModelInfo?.effort ?? null)
+      if (nextEffort && nextEffort !== this.providerEffort) {
+        try {
+          await this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: nextEffort } })
+          this.providerEffort = nextEffort
+        } catch {
+          this.close()
+          throw new ProviderSwitch('这组会话的思考档位切不动，重开一组再发')
+        }
+      }
       this.initialPick = undefined
       return
     }

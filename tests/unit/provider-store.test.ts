@@ -42,6 +42,14 @@ describe('第三方接入 · 本机存储', () => {
     expect(() => s.addModel('deepseek', 'DeepSeek-Reasoner')).toThrow(/已经有/)
   })
 
+  it('每个模型能改默认思考档位；这家不支持的档位拒绝；清空回预设默认', () => {
+    const s = store()
+    s.setKey('deepseek', 'sk-demo-12345678')
+    expect(s.updateModel('deepseek', 'deepseek-flash', 'high').effort).toBe('high')
+    expect(() => s.updateModel('deepseek', 'deepseek-flash', 'xhigh')).toThrow(/不支持/)
+    expect(s.updateModel('deepseek', 'deepseek-flash', null).effort).toBe(null)
+  })
+
   it('删模型连状态一起删；坏配置不覆盖', () => {
     const s = store()
     s.setKey('deepseek', 'sk-demo-12345678')

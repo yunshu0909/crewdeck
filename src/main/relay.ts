@@ -253,7 +253,17 @@ export class Relay {
   info(id: string): BrainInfo | undefined {
     const r = this.rt.get(id)
     if (!r?.info) return undefined
-    if (r.info.登录 === '没登录') return undefined // 没登录的不留着：下次选中、回到窗口时重新看一眼（你可能刚在终端登录好）
+    if (r.info.登录 === '没登录') {
+      // 选了第三方 Claude 模型的员工：官方 Claude 没登录不影响这条接入（Key 由接入那边管）。
+      // 这里若返回 undefined，每次回到空闲、界面查状态都会重探、把现有第三方会话关掉，下一句就新开。
+      try {
+        const rec = assertUsable(this.place, id)
+        if (this.effective(rec).脑 === 'claude' && parsePick(readBrainSettings(rec.dir).claude?.模型)) return r.info
+      } catch {
+        // 读不出就照旧当没登录
+      }
+      return undefined // 没登录的不留着：下次选中、回到窗口时重新看一眼（你可能刚在终端登录好）
+    }
     try {
       const rec = assertUsable(this.place, id)
       // 同一个编号的文件夹已经换成别人（同名删了又建）：旧实例的信息不算，让 runtime 按身份清掉

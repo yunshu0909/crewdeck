@@ -46,6 +46,8 @@ describe('第三方接入 · 启动环境', () => {
     const overlay = JSON.parse(settingsOverlay(PRESETS['zhipu-api'], modelDefaults(PRESETS['zhipu-api'], 'glm-5.3'))) as { alwaysThinkingEnabled?: boolean; env: Record<string, string> }
     expect(overlay.alwaysThinkingEnabled).toBe(true)
     expect(overlay.env.CLAUDE_CODE_EFFORT_LEVEL).toBe('high')
+    const chosen = JSON.parse(settingsOverlay(PRESETS['zhipu-api'], modelDefaults(PRESETS['zhipu-api'], 'glm-5.3'), 'max')) as { env: Record<string, string> }
+    expect(chosen.env.CLAUDE_CODE_EFFORT_LEVEL).toBe('max')
     expect(overlay.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1048576')
     expect(overlay.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('128000')
   })

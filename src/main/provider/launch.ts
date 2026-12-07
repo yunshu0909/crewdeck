@@ -37,7 +37,7 @@ const MODEL_VARS = [
 export class LaunchRefused extends Error {}
 
 /** 第三方启动要用的环境。parent 应该是 brainEnv() 清过一轮的环境。 */
-export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset, model: ProviderModel, key: string, opts: { modelName?: string; configDir?: string } = {}): NodeJS.ProcessEnv {
+export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset, model: ProviderModel, key: string, opts: { modelName?: string; configDir?: string; effort?: string | null } = {}): NodeJS.ProcessEnv {
   if (!key || !key.trim()) throw new LaunchRefused(`${preset.name} 的 Key 读不出，没启动`)
   if (!preset.baseUrl.startsWith('https://')) throw new LaunchRefused(`${preset.name} 的地址不对，没启动`)
   const env: NodeJS.ProcessEnv = { ...parent }
@@ -50,18 +50,21 @@ export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset,
   env[preset.authEnv] = key
   const modelName = opts.modelName ?? preset.defaultModel
   for (const k of MODEL_VARS) env[k] = modelName
+  const effort = opts.effort ?? model.effort
+  if (effort) env.CLAUDE_CODE_EFFORT_LEVEL = effort
   if (opts.configDir) env.CLAUDE_CONFIG_DIR = opts.configDir
   return env
 }
 
 /** 交互启动用的 --settings 覆盖。 */
-export function settingsOverlay(preset: ProviderPreset, model: ProviderModel): string {
+export function settingsOverlay(preset: ProviderPreset, model: ProviderModel, effort?: string | null): string {
   const env: Record<string, string> = {
     CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(model.contextTokens),
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(model.autoCompactWindow),
     CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(model.maxOutputTokens)
   }
-  if (model.effort) env.CLAUDE_CODE_EFFORT_LEVEL = model.effort
+  const eff = effort ?? model.effort
+  if (eff) env.CLAUDE_CODE_EFFORT_LEVEL = eff
   return JSON.stringify({
     ...(preset.alwaysThinkingEnabled ? { alwaysThinkingEnabled: true } : {}),
     env

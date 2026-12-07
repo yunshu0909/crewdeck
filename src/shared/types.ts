@@ -331,7 +331,9 @@ export interface ProviderInfo {
   keyReadable: boolean
   /** Key 后四位，只给界面认人用。 */
   keyTail?: string
-  models: Array<{ id: string; name: string }>
+  /** 这家支持哪些思考档位。 */
+  efforts: string[]
+  models: Array<{ id: string; name: string; effort: string | null }>
   lastResults: Record<string, { ok: boolean; reason: string | null; message: string | null; at: string; fresh?: boolean }>
 }
 export interface ProviderList {
@@ -411,6 +413,7 @@ export interface CrewdeckApi {
   providerList(): Promise<ProviderList>
   providerSetKey(id: string, key: string): Promise<ProviderList>
   providerAddModel(id: string, name: string): Promise<ProviderList>
+  providerUpdateModel(id: string, modelId: string, effort: string | null): Promise<ProviderList>
   providerRemoveModel(id: string, modelId: string): Promise<ProviderList>
   providerTest(id: string, modelName: string): Promise<ProviderList>
   /** 用量页的名册：只读名字、文件夹身份和已记下的外形；读不出来和「名册是空的」分开。 */

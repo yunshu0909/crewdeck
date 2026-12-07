@@ -23,6 +23,12 @@ test('P2 模型接入页签：加 Key、后四位、换 Key 自动重测、测�
     await expect.poll(async () => (await settings.evaluate(() => window.crewdeck.providerList())).retesting.length, { timeout: 20000 }).toBe(0)
     await expect(settings.locator('.pv-state').first()).toContainText('已测通')
 
+    // 每个模型能配默认思考档位（和 CodePal 一样）
+    const effort = settings.locator('.pv-effort').first()
+    await expect(effort).toBeVisible()
+    await effort.selectOption('high')
+    await expect.poll(async () => (await settings.evaluate(() => window.crewdeck.providerList())).providers[0]!.models[0]!.effort, { timeout: 10000 }).toBe('high')
+
     // 换 Key：后四位变了，重测后继续可用
     await settings.getByRole('button', { name: '更换 Key' }).first().click()
     await settings.locator('.pv-modal input').fill('sk-demo-87654321')

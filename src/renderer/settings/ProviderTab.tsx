@@ -128,6 +128,15 @@ export function ProviderTab() {
                       </div>
                       <span className={'pv-dot' + (fresh ? ' ok' : r && !r.ok ? ' bad' : '')} />
                       <span className={'pv-state' + (fresh ? ' ok' : r && !r.ok ? ' bad' : '')}>{tail}</span>
+                      <select
+                        className="pv-effort"
+                        aria-label={`${m.name} 的默认思考档位`}
+                        value={m.effort ?? ''}
+                        onChange={(e) => void act('eff-' + p.id + '/' + m.name, () => api.providerUpdateModel(p.id, m.id, e.target.value || null))}
+                      >
+                        <option value="">默认档</option>
+                        {p.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+                      </select>
                       <button
                         type="button"
                         className="pv-btn"

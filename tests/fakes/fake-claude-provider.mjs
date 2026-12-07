@@ -15,6 +15,7 @@ if (envLog && argv[0] !== '--version' && argv[0] !== 'auth') {
     authToken: Boolean(process.env.ANTHROPIC_AUTH_TOKEN),
     apiKey: Boolean(process.env.ANTHROPIC_API_KEY),
     oauth: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN),
+    effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? null,
     configDir: process.env.CLAUDE_CONFIG_DIR ?? null
   }) + '\n')
 }
@@ -24,7 +25,7 @@ if (argv[0] === '--version') {
   process.exit(0)
 }
 if (argv[0] === 'auth' && argv[1] === 'status') {
-  console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max' }))
+  console.log(JSON.stringify({ loggedIn: process.env.FAKE_CLAUDE_LOGIN !== 'none', authMethod: 'claude.ai', subscriptionType: 'max' }))
   process.exit(0)
 }
 
@@ -53,8 +54,11 @@ if (argv.includes('--print')) {
     if (m.type === 'control_request') {
       const id = m.request_id
       const subtype = m.request?.subtype
+      if (subtype === 'apply_flag_settings' && process.env.FAKE_PROVIDER_CONTROL_LOG) {
+        fs.appendFileSync(process.env.FAKE_PROVIDER_CONTROL_LOG, JSON.stringify({ subtype, settings: m.request?.settings ?? null }) + '\n')
+      }
       const response = subtype === 'get_settings'
-        ? { applied: { model: native, effort: 'high' }, effective: { model: native, effort: 'high' } }
+        ? { applied: { model: native, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? 'high' }, effective: { model: native, effort: process.env.CLAUDE_CODE_EFFORT_LEVEL ?? 'high' } }
         : {}
       out({ type: 'control_response', response: { subtype: 'success', request_id: id, response } })
       return

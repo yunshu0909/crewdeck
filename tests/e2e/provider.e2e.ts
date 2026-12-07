@@ -23,7 +23,8 @@ async function waitIdle(page: Launched['page']) {
 
 test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Key 自动重测继续用', async () => {
   const envLog = path.join(tmp('provider-env'), 'env.jsonl')
-  L = await launch({ env: { CREWDECK_BRAIN_CLAUDE: FAKE_PROVIDER, FAKE_PROVIDER_ENV_LOG: envLog } })
+  const controlLog = path.join(tmp('provider-control'), 'control.jsonl')
+  L = await launch({ env: { CREWDECK_BRAIN_CLAUDE: FAKE_PROVIDER, FAKE_PROVIDER_ENV_LOG: envLog, FAKE_PROVIDER_CONTROL_LOG: controlLog } })
   const { page } = L
   page.on('dialog', (d) => void d.accept())
 
@@ -47,6 +48,10 @@ test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Ke
   const model = page.getByLabel('模型', { exact: true })
   await expect(model.locator('optgroup[label="DeepSeek"] option')).toHaveCount(1)
   await model.selectOption('deepseek/deepseek-flash')
+  // 第三方模型也有思考档位：照它自己的 + 这家报的几档
+  const effort = page.getByLabel('思考等级', { exact: true })
+  await expect(effort.locator('option')).toHaveText(['照它自己的设置', 'low', 'high', 'max'])
+  await effort.selectOption('high')
   await page.getByRole('button', { name: '大脑' }).click()
 
   // 发一句：走第三方，环境只有这家的地址/Key/原生模型，没有官方 OAuth
@@ -66,6 +71,7 @@ test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Ke
   expect(talk.model).toBe('deepseek-flash')
   expect(talk.authToken).toBe(true)
   expect(talk.oauth).toBe(false)
+  expect(talk.effort).toBe('high')
 
   // 换 Key：旧结果作废、自动重测、测通后继续用
   const before = envs.length
@@ -80,4 +86,15 @@ test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Ke
   await page.getByLabel('输入框').fill('再说一句')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say').last()).toContainText('收到')
+
+  // 会话中途换思考档位：走 Claude 的控制协议立即切，不用重开会话
+  await page.getByRole('button', { name: '大脑' }).click()
+  await page.getByLabel('思考等级', { exact: true }).selectOption('low')
+  await page.getByRole('button', { name: '大脑' }).click()
+  await page.getByLabel('输入框').fill('换档位再说')
+  await page.getByLabel('输入框').press('Enter')
+  await expect(page.locator('.say').last()).toContainText('收到')
+  await expect.poll(() => fs.existsSync(controlLog)).toBe(true)
+  const controls = fs.readFileSync(controlLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+  expect(controls.some((c) => (c.settings as Record<string, unknown> | undefined)?.effortLevel === 'low')).toBe(true)
 })

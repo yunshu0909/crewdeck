@@ -232,6 +232,18 @@ export class ProviderStore {
     return model
   }
 
+  /** 改一个模型的默认思考档位；null 表示照预设默认。 */
+  updateModel(providerId: ProviderId, modelId: string, effort: string | null): ProviderModelEntry {
+    const cfg = this.readConfig()
+    const prov = this.providerOf(cfg, providerId)
+    const model = prov.models.find((m) => m.id === modelId)
+    if (!model) throw fail('not_found', '没有这个模型')
+    if (effort !== null && !this.presetOf(providerId).efforts.includes(effort)) throw fail('invalid_input', '这个档位这家不支持')
+    model.effort = effort
+    this.writeConfig(cfg)
+    return model
+  }
+
   removeModel(providerId: ProviderId, modelId: string): void {
     const cfg = this.readConfig()
     const prov = this.providerOf(cfg, providerId)
