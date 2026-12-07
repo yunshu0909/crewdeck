@@ -20,6 +20,16 @@ const line1 = (text: string | undefined, max = 400): string => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
+/** 结案第一行只写「结果：」这种标签时，往下找第一句真正写了结果的。 */
+const RESULT_LABEL = /^(?:结果|结论|做完|完成|验收页|交付物|交付路径|交付文件|总结|摘要)[:：]?$/
+function resultLine(text: string): string {
+  const rows = text.split('\n')
+    .map((row) => row.trim().replace(/^#{1,6}\s*/, '').replace(/^[-*+]\s+/, '').trim())
+    .filter(Boolean)
+  const hit = rows.find((row) => !RESULT_LABEL.test(row))
+  return line1(hit ?? rows[0] ?? text)
+}
+
 const brainName = (brain: string): string => BRAIN_NAMES[brain as BrainId] ?? LEGACY_BRAIN_NAMES[brain] ?? brain
 
 /** 帮手对话里的进度句、做完的一步。只看「进度：」和状态点，不列每条命令。 */
@@ -47,69 +57,195 @@ const stripTail = (s: string) => s.replace(/[.,;:，。；：、]+$/, '').trim()
 const stripWrap = (s: string) => stripTail(s.replace(/^[`'"<\[(（【「]+/, '').replace(/[`'"\]>）)】」]+$/, '').trim())
 
 function existingPage(candidate: string, base: string | undefined): string | undefined {
-  let decoded = candidate
-  try { decoded = decodeURIComponent(candidate) } catch { /* 不是 URL 编码就照原样 */ }
+  // 字面的 # / ? 只有在扩展名之后才算页内锚点；`验收报告#2.html` 这种 # 是文件名的一部分。
+  // 先处理字面锚点再解码：文件名里的 %23 是 # 本身，不是锚点。
+  const cut = candidate.search(/[?#]/)
+  const tail = cut >= 0 ? candidate.slice(cut + 1).split(/[?#]/)[0] ?? '' : ''
+  const trimmed = cut >= 0 && !/\.html?$/i.test(tail) ? candidate.slice(0, cut) : candidate
+  let decoded = trimmed
+  try { decoded = decodeURIComponent(trimmed) } catch { /* 不是 URL 编码就照原样 */ }
   const p = decoded.startsWith('~/') ? path.join(os.homedir(), decoded.slice(2)) : decoded
   const file = path.isAbsolute(p) ? p : base ? path.resolve(base, p) : undefined
   if (!file || !/\.html?$/i.test(file) || !fs.existsSync(file)) return undefined
   return file
 }
 
-function candidateOf(line: string): string | undefined {
-  const at = line.indexOf('验收页')
-  const links = [...line.matchAll(/\]\(([^)\n]+)\)/g)]
-  // 同一行既有旧预览又有验收页：取「验收页」字后面那个链接（后面的验收页优先）
-  let chosen: RegExpMatchArray | undefined
+/** 能打开的那个：普通 .html 文件；符号链接按它指向的真文件算（查看窗口只认普通文件）。 */
+function viewablePage(p: string): string | undefined {
+  if (!path.isAbsolute(p) || !/\.html$/i.test(p)) return undefined
+  const usable = (x: string) => {
+    try {
+      const st = fs.lstatSync(x)
+      return st.isFile() && !st.isSymbolicLink()
+    } catch {
+      return false
+    }
+  }
+  if (usable(p)) return p
+  try {
+    const real = fs.realpathSync(p)
+    // 软链接指向的真文件也要是普通 .html：`.html` 链接到 .htm 上照样不给按钮
+    return usable(real) && /\.html$/i.test(real) ? real : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 同一份结案里常同时放新版验收页和「上一版」，带这些字样的链接不算最新。 */
+const STALE_PAGE = /上一版|旧版|旧预览|旧验收|旧页面|仅供对照|上一轮/
+/** 只认明确的新版标记；「更新」「新功能」里的新不算。 */
+const NEW_VERSION = /新版|新验收页|最新版|最新验收页|新一版/
+
+/** Markdown 链接：目标可以写成 <...>，也可以带一层括号；只认标签里的字，不把后面的字算进来。 */
+const MD_LINK = /\[([^\]\n]*)\]\((?:<([^>\n]+)>|((?:[^()\n]|\([^()\n]*\))+))\)/g
+const CODE_SPAN = /`([^`\n]+)`/g
+const ABS_PATH = /(?:^|[\s（(【「：:，,；;=])((?:~\/|\/)[^\s，。；、,;）)】」'"]+)/g
+/** 相对路径：中文文件名、带 #锚点 的也认；扩展名后面不能再跟 .bak 这类尾巴。 */
+const REL_PATH = /(?:^|[\s（(【「：:，,；;=])([^\s，。；、,;：:（）()【「」\[\]<>'"]*\.html?)(?![\w.~-])(?![?#][^\s，。；、,;：:（）()【「」\[\]<>'"]*\.html?)/gi
+const URL_PATH = /(https?:\/\/[^\s，。；、）)】」'"]+)/g
+
+interface PageHit {
+  target: string
+  stale: boolean
+  fresh: boolean
+  near: boolean
+  fallback: boolean
+  order: number
+}
+
+/** 同一句里从上一个分号/句号之后算起，免得把前一条的「上一版」算到后一条头上。 */
+function clauseBefore(line: string, from: number, start: number): string {
+  const raw = line.slice(from, start)
+  const cut = Math.max(raw.lastIndexOf('；'), raw.lastIndexOf(';'), raw.lastIndexOf('，'), raw.lastIndexOf(','), raw.lastIndexOf('。'))
+  return cut >= 0 ? raw.slice(cut + 1) : raw
+}
+
+function clauseAfter(line: string, end: number, next: number): string {
+  const raw = line.slice(end, next)
+  const cut = raw.search(/[；;。]/)
+  return cut >= 0 ? raw.slice(0, cut) : raw
+}
+
+/** 一行里所有能当验收页的地址，带「旧版/新版」标记；顺序按出现在行里的先后。 */
+function pageHits(line: string): PageHit[] {
+  const hits: PageHit[] = []
+  let order = 0
+  const add = (target: string, from: number, start: number, end: number, next: number, label = '', fallback = false) => {
+    const before = clauseBefore(line, from, start)
+    const self = before + label
+    const after = clauseAfter(line, end, next)
+    // 逗号后面是「上一版预览：」这种给下一条链接的标签时，不算到当前链接头上
+    const tail = after.slice(Math.max(after.lastIndexOf('，'), after.lastIndexOf(',')) + 1)
+    const afterMarks = /[:：]\s*$/.test(tail) ? '' : after
+    const freshSelf = NEW_VERSION.test(self) || /^新(?:版|页)?$/.test(label.trim())
+    const raw = stripWrap(target)
+    hits.push({
+      target: raw,
+      // 链接自己标了新版时，后面括号里「替换上一版」这类说明不算旧版
+      stale: STALE_PAGE.test(self) || (STALE_PAGE.test(afterMarks) && !freshSelf),
+      fresh: freshSelf || NEW_VERSION.test(afterMarks),
+      near: before.includes('验收页') || label.includes('验收页') || (/^https?:\/\//i.test(raw) && raw.includes('验收')),
+      fallback,
+      order: order++
+    })
+  }
+
+  const links = [...line.matchAll(MD_LINK)]
   let prevEnd = 0
-  for (const m of links) {
-    if (line.slice(prevEnd, m.index ?? 0).includes('验收页')) chosen = m
-    prevEnd = (m.index ?? 0) + m[0].length
+  for (let i = 0; i < links.length; i++) {
+    const m = links[i]!
+    const start = m.index ?? 0
+    const end = start + m[0].length
+    add(m[2] ?? m[3] ?? '', prevEnd, start, end, links[i + 1]?.index ?? line.length, m[1] ?? '')
+    prevEnd = end
   }
-  if (chosen) return stripWrap(chosen[1]!)
-  const after = links.find((m) => (m.index ?? 0) > at)
-  if (after) return stripWrap(after[1]!)
-  let code: RegExpMatchArray | undefined
+
+  const codes = [...line.matchAll(CODE_SPAN)]
   prevEnd = 0
-  for (const m of [...line.matchAll(/`([^`\n]+)`/g)]) {
-    if (line.slice(prevEnd, m.index ?? 0).includes('验收页')) code = m
-    prevEnd = (m.index ?? 0) + m[0].length
+  for (let i = 0; i < codes.length; i++) {
+    const m = codes[i]!
+    const start = m.index ?? 0
+    const end = start + m[0].length
+    add(m[1]!, prevEnd, start, end, codes[i + 1]?.index ?? line.length)
+    prevEnd = end
   }
-  if (code) return stripWrap(code[1]!)
+
+  const bare = (pattern: RegExp) => {
+    const rows = [...line.matchAll(pattern)]
+    let from = 0
+    for (let i = 0; i < rows.length; i++) {
+      const m = rows[i]!
+      const start = (m.index ?? 0) + (m[0].length - m[1]!.length)
+      const end = (m.index ?? 0) + m[0].length
+      add(m[1]!, from, start, end, rows[i + 1]?.index ?? line.length)
+      from = end
+    }
+  }
+  bare(ABS_PATH)
+  bare(REL_PATH)
+  bare(URL_PATH)
+
   const rest = /验收页[:：]\s*(.+)$/.exec(line)?.[1]
-  if (rest) return stripWrap(rest)
-  const before = links.filter((m) => (m.index ?? 0) < at).at(-1)
-  if (before) return stripWrap(before[1]!)
-  return links[0] ? stripWrap(links[0][1]!) : undefined
+  if (rest) {
+    const start = line.indexOf(rest)
+    add(rest, 0, start, start + rest.length, line.length, '', true)
+  }
+  return hits
+}
+
+function resolvePageHit(hit: PageHit, base: string | undefined): PageHit | undefined {
+  if (/^https?:\/\//i.test(hit.target)) return { ...hit, target: stripTail(hit.target) }
+  const file = existingPage(hit.target, base)
+  return file ? { ...hit, target: file } : undefined
+}
+
+/** 一行里选最像验收页的那个：先新的，再挨着「验收页」的，最后才是第一个；带旧版字样的不考虑。 */
+function bestPage(hits: PageHit[]): PageHit | undefined {
+  const usable = hits.filter((hit) => !hit.stale)
+  return usable.find((hit) => !hit.fallback && hit.fresh) ?? usable.find((hit) => !hit.fallback && hit.near) ??
+    usable.find((hit) => !hit.fallback) ?? usable.find((hit) => hit.near) ?? usable[0]
 }
 
 /**
  * 从结案内容里认验收页：只认明确写着「验收页」的那一行（普通写法、行内代码、Markdown 链接都行），
  * 或带「验收」字样的网址；相对路径按这件活自己的目录算，本机文件要真存在。源码、日志、没标验收的
- * HTML 都不猜。
+ * HTML 都不猜。同一份结案里新旧两版都写着「验收页」时，挑标了「新」或没被标成旧版的那个。
  */
 export function verdictPage(text: string | undefined, base?: string): string | undefined {
   if (!text) return undefined
   const lines = text.split('\n')
-  for (const line of lines) {
-    if (!line.includes('验收页')) continue
-    const first = candidateOf(line)
-    if (first && /^https?:\/\//i.test(first)) return stripTail(first)
-    for (const raw of [first, ...(line.match(FILE_LINE) ?? [])]) {
-      if (!raw) continue
-      const hit = existingPage(stripWrap(raw), base)
-      if (hit) return hit
-    }
-    for (const url of line.match(URL_LINE) ?? []) if (url.includes('验收')) return stripTail(url)
+  const best: PageHit[] = []
+  // 先看明确写「验收页」的行，再看只带「验收」字样的网址：正文里的团队验收索引不能盖过下一行的验收页
+  for (const line of [...lines.filter((l) => l.includes('验收页')), ...lines.filter((l) => !l.includes('验收页'))]) {
+    // 「验收页更新说明」是附在旁边的说明，不是验收页本身
+    if (/^\s*(?:[-*+]\s*)?验收页(?:的)?(?:更新|变更|改动)(?:说明|记录|日志)/.test(line)) continue
+    const has = line.includes('验收页')
+    const resolved = pageHits(line).map((hit) => resolvePageHit(hit, base)).filter((hit): hit is PageHit => !!hit)
+    // 没写「验收页」的行，只认带「验收」字样的网址（帮手的旧写法）
+    const usable = resolved.filter((hit) => !hit.stale && (has || (/^https?:\/\//i.test(hit.target) && hit.target.includes('验收'))))
+    const one = bestPage(usable)
+    if (one) best.push(one)
   }
-  for (const line of lines) for (const url of line.match(URL_LINE) ?? []) if (url.includes('验收')) return stripTail(url)
-  // 帮手只写「交付物/交付路径」的：只认其中唯一一个真实存在的 .html，多个不猜
+  const chosen = best.find((hit) => hit.fresh) ?? best.find((hit) => hit.near) ?? best[0]
+  if (chosen) return chosen.target
+  // 帮手只写「交付物/交付路径」的：把所有交付行放在一起看，去重后只剩一个才出按钮；标了旧版的不算
   const delivery = new Set<string>()
   for (const line of lines) {
     if (!/交付物|交付路径|交付文件/.test(line)) continue
-    for (const url of line.match(URL_LINE) ?? []) if (/\.html?(?:$|[?#])/i.test(url)) delivery.add(stripTail(url))
-    for (const m of line.matchAll(FILE_LINE)) {
-      const hit = existingPage(stripWrap(m[1]!), base)
-      if (hit) delivery.add(hit)
+    // 只写一个目标时整段拿来试（中文名、空格、括号都能认）；有列表标点就不猜
+    const rest = /(?:交付物|交付路径|交付文件)[:：]\s*(.+)$/.exec(line)?.[1]
+    if (rest && !/[；;，,]/.test(rest)) {
+      const whole = existingPage(stripWrap(rest), base)
+      if (whole) {
+        delivery.add(whole)
+        continue
+      }
+    }
+    for (const hit of pageHits(line)) {
+      if (hit.stale) continue
+      const file = resolvePageHit(hit, base)
+      if (!file || !/\.html?(?:$|[?#])/i.test(file.target)) continue
+      delivery.add(file.target)
     }
   }
   return delivery.size === 1 ? [...delivery][0] : undefined
@@ -199,6 +335,9 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
     .sort((a, b) => new Date(a.时间).getTime() - new Date(b.时间).getTime())
   const latest = 进度.at(-1)?.一句
   const 状态 = statusOf(task)
+  // 帮手在结案里明写的验收页（本机 HTML 绝对路径）直接打开；写了字段就只认它，不再退回正文
+  const 有页字段 = task.验收页 !== undefined
+  const 明写页 = 有页字段 ? viewablePage(task.验收页!) : undefined
   const ask = line1(task.等老板定)
   const question = line1(task.内容)
   const 一句 = 状态 === '等你回答' && ask
@@ -207,7 +346,12 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
       ? `原因：${question}`
       : task.状态 === '等员工回答' && question
         ? `问员工：${question}`
-        : latest ?? mine.最后一步?.一句 ?? (task.状态 === '排队' ? '等前一件做完' : '')
+        // 做完那行写结案的结果一句（帮手明写的「结果」优先），不写做完前最后一条进度
+        : task.状态 === '做完' && task.结果
+          ? line1(task.结果)
+          : task.状态 === '做完' && task.内容
+            ? resultLine(task.内容)
+            : latest ?? mine.最后一步?.一句 ?? (task.状态 === '排队' ? '等前一件做完' : '')
   const 开始 = firstTime(dir, task)
   const 结束 = task.状态 === '做完' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)
@@ -238,7 +382,9 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
     大脑: 大脑 ? brainName(大脑) : BRAIN_NAMES[ownBrain],
     ...(开始 ? { 开始 } : {}),
     ...(结束 ? { 结束 } : {}),
-    ...(task.状态 === '做完' && task.内容 ? { 验收页: verdictPage(task.内容, task.目录 ?? work) } : {}),
+    ...(task.状态 === '做完'
+      ? { 验收页: 有页字段 ? 明写页 : (task.内容 ? verdictPage(task.内容, task.目录 ?? work) : undefined) }
+      : {}),
     记录: records
   }
 }

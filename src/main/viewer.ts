@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { TextResult } from '../shared/types'
 
-// 在 Crewdeck 里看本机的网页（Shipwright 的验收页这类）：只看普通的 .html 文件（不跟链接）。
+// 员工交来的本机网页（Shipwright 的验收页这类）：点开交给系统默认程序，和双击文件一样。
+// 这里只认普通的 .html 文件（不是链接、不是文件夹），并算这一版的指纹。
 
 export function isViewable(file: string): boolean {
   if (!/\.html$/i.test(file)) return false

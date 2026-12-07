@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
@@ -67,15 +68,17 @@ test('C1 点「打开」：md 排好版、txt/log 原样、json 缩进；点另�
   expect(fs.existsSync(d)).toBe(true)
 })
 
-test('C1b .html 还是开查看窗口，不进卡；开着的卡不被顶掉', async () => {
+test('C1b .html 交给系统默认程序，不进卡也不开查看窗口；开着的卡不被顶掉', async () => {
   const { w } = docs()
   const md = w('计划.md', '# 计划')
   const html = w('页.html', '<h1>页</h1>')
-  const { page, app } = await setup([md, html])
+  const { page, app, openLog } = await setup([md, html])
   await open(page, md)
   await expect(card(page)).toContainText('计划.md')
   await open(page, html)
-  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2)
+  await expect.poll(() => (fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8') : '')).toContain(html)
+  await page.waitForTimeout(400)
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
   await expect(card(page)).toContainText('计划.md')
 })
 
@@ -241,6 +244,35 @@ test('C8 对话里记一笔「你打开了…（这一版指纹…）」；同�
   fs.writeFileSync(md, '# 二')
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(page.getByText(/你打开了 .*a\.md（这一版指纹/)).toHaveCount(2)
+})
+
+test('C8b 升级前存的是「员工＋文件」的旧指纹：重新打开内容没变的文件卡不再记一笔', async () => {
+  const d = tmp('docs')
+  const file = path.join(d, 'a.md')
+  fs.writeFileSync(file, '# 一')
+  const fp = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 8)
+  const root = tmp('root')
+  const state = tmp('state')
+  // 旧版 Crewdeck 留下的状态：键只有员工和文件，值是这一版的指纹
+  fs.mkdirSync(state, { recursive: true })
+  fs.writeFileSync(path.join(state, '文件卡看过.json'), JSON.stringify({ [`甲\0${file}`]: fp }))
+  seedEmployee(root, '甲', config({ 名字: '甲员工', 工作目录: '{根}/项目' }), '我是甲员工。', [
+    { 序号: 1, 时间: T(6), 类: '你', 内容: '看文件' },
+    { 序号: 2, 时间: T(5), 类: '标记', 内容: '开始' },
+    { 序号: 3, 时间: T(5), 类: '员工', 内容: `做完了：[a.md](${file})` },
+    { 序号: 4, 时间: T(5), 类: '标记', 内容: '结束' },
+    { 序号: 5, 时间: T(5), 类: '标记', 内容: `你打开了 ${file}（这一版指纹 ${fp}）` }
+  ])
+  fs.mkdirSync(path.join(root, '项目'), { recursive: true })
+  acceptGuard({ root, state }, '甲')
+  L = await launch({ root, state })
+  await L.page.locator('.row[data-emp="甲"]').click()
+  const note = L.page.getByText(/你打开了 .*a\.md（这一版指纹/)
+  await expect(note).toHaveCount(1)
+  await open(L.page, file)
+  await expect(card(L.page)).toContainText('a.md')
+  await L.page.waitForTimeout(500)
+  await expect(note).toHaveCount(1)
 })
 
 test('C9 从很早的一条交付卡点开：对话不被拽到底（滚动位置不丢），关了也还在', async () => {

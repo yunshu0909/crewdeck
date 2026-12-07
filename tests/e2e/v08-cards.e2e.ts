@@ -14,7 +14,7 @@ test.afterEach(async () => {
 
 const T = (min: number) => new Date(Date.now() - min * 60000).toISOString()
 
-async function setup(lines: unknown[] = [], opts: { chief?: boolean; root?: string; state?: string; accept?: boolean } = {}) {
+async function setup(lines: unknown[] = [], opts: { chief?: boolean; root?: string; state?: string; accept?: boolean; env?: Record<string, string> } = {}) {
   const root = opts.root ?? tmp('root')
   const state = opts.state ?? tmp('state')
   if (!opts.root) {
@@ -22,7 +22,8 @@ async function setup(lines: unknown[] = [], opts: { chief?: boolean; root?: stri
     fs.mkdirSync(path.join(root, '项目'), { recursive: true })
     if (opts.accept !== false) acceptGuard({ root, state }, '甲')
   }
-  L = await launch({ root, state, ...(opts.chief ? { env: { CREWDECK_CHIEF: '1' } } : {}) })
+  const env = { ...(opts.chief ? { CREWDECK_CHIEF: '1' } : {}), ...(opts.env ?? {}) }
+  L = await launch({ root, state, ...(Object.keys(env).length ? { env } : {}) })
   if (!opts.chief) await L.page.locator('.row[data-emp="甲"]').click()
   return { ...L, root, state }
 }
@@ -58,21 +59,24 @@ test('K1 过程：干完一轮只剩一行按种类写的灰字（带用时）�
   await expect(page.locator('.steps')).toHaveCount(2)
 })
 
-test('K2 交付卡：员工的话里有本机页面链接，下面一张卡，点「打开」开查看窗口', async () => {
+test('K2 交付卡：员工的话里有本机页面链接，下面一张卡，点「打开」交给系统默认程序', async () => {
   const dir = tmp('page')
   const file = path.join(dir, '验收页.html')
   fs.writeFileSync(file, '<h1>验收</h1>')
+  const openLog = path.join(tmp('log'), 'opened.jsonl')
   const { page, app } = await setup([
     { 序号: 1, 时间: T(5), 类: '标记', 内容: '开始' },
     { 序号: 2, 时间: T(5), 类: '员工', 内容: `做完了，看[验收页](${file})。` },
     { 序号: 3, 时间: T(5), 类: '标记', 内容: '结束' }
-  ])
+  ], { env: { CREWDECK_OPEN_LOG: openLog } })
   const card = page.locator('.card.deliver')
   await expect(card).toHaveCount(1)
   await expect(card).toContainText('验收页')
   await expect(card).toContainText('验收页.html')
   await card.getByRole('button', { name: /打开/ }).click()
-  await expect.poll(async () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2)
+  await expect.poll(() => (fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8') : '')).toContain(file)
+  await page.waitForTimeout(400)
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
 })
 
 test('K3 往上翻：450 条先看到最后 200 条，滚到顶再出更早的，能翻到第 1 条', async () => {

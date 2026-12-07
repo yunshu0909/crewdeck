@@ -331,6 +331,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .say.md .table-wrap { overflow-x: auto; margin: 0 0 8px; }
 .say.md table { border-collapse: collapse; white-space: normal; font-size: 13px; }
 .say.md th, .say.md td { border: 1px solid var(--border); padding: 4px 10px; vertical-align: top; }
+/* 对话里每列留个下限：字多的列自己折行，不把旁边的列挤成一字宽；列再多也只在 .table-wrap 里横向滚。
+   只限对话，文件卡预览照旧按内容排，不凭空多出横向滚。 */
+.log .say.md th, .log .say.md td { min-width: 6em; }
 .say.md th { background: var(--bubble); font-weight: 600; }
 .say.md ul, .say.md ol { margin: 0 0 8px; padding-left: 1.4em; }
 .say.md li { margin: 2px 0; }
@@ -435,7 +438,7 @@ button.line:disabled:hover { background: transparent; }
 .log .say.md h3, .log .say.md h4, .log .say.md h5 { margin: 20px 0 6px; font-size: 15px; font-weight: 600; }
 .log .say.md > :first-child { margin-top: 0; }
 .log .say.md > :last-child { margin-bottom: 0; }
-.log .say.md th:first-child, .log .say.md td:first-child { white-space: nowrap; }
+
 .log .say.md + .say.md { margin-top: 6px; }
 
 /* ───── 0.8 第 3 件：对话里的东西 ───── */

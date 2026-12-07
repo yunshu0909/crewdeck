@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
 import { findClone, isClone, listClones } from './clones/store'
@@ -1033,6 +1033,25 @@ function start(): void {
     const dir = isClone(who) ? findClone(place, who).ownerDir : employeeDirOf(place, who)
     if (!TEST) await shell.openPath(dir)
   })
+  // 本机网页交给系统默认浏览器：先问 https 的默认处理应用（macOS 的 LaunchServices），再让它打开这个文件。
+  // 不直接用 shell.openPath 是因为它按 .html 的文件关联选应用：用户把 .html 关联到编辑器时，双击和 openPath 都会进编辑器，
+  // 看不到网页里的按钮。问不到默认浏览器时退回 shell.openPath（和双击一样）。
+  const openWithDefaultBrowser = async (file: string): Promise<string> => {
+    if (process.platform === 'darwin') {
+      try {
+        const browser = (await app.getApplicationInfoForProtocol('https://')).path
+        if (browser) {
+          const err = await new Promise<Error | undefined>((resolve) => {
+            execFile('open', ['-a', browser, file], (e) => resolve(e ?? undefined))
+          })
+          if (!err) return ''
+        }
+      } catch {
+        // 问不到就退回按文件关联打开
+      }
+    }
+    return shell.openPath(file)
+  }
   // 员工话里的链接：网页用系统浏览器打开；本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
   // 测试模式下不真开，记进 CREWDECK_OPEN_LOG 指的文件，测试读它核对。
   handle('crewdeck:open-link', async (href, who) => {
@@ -1048,9 +1067,19 @@ function start(): void {
       if (found) target = { 种类: '本机', 目标: found }
     }
     if (!target) return
-    // 本机网页（验收页）：在 Crewdeck 的查看窗口里看，对话里记一笔看的是哪一版
+    // 本机网页（验收页）：交给系统默认浏览器，脚本照常能跑；对话里记一笔看的是哪一版
     if (target.种类 === '本机' && isViewable(target.目标)) {
-      openViewer(target.目标, typeof who === 'string' ? who : undefined)
+      const v = versionOf(target.目标)
+      const note = () => {
+        if (v) rememberOpened(who, target.目标, v.指纹, v.改于)
+      }
+      if (TEST) {
+        note()
+        if (process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(target) + '\n')
+        return
+      }
+      const err = await openWithDefaultBrowser(target.目标)
+      if (!err) note()
       return
     }
     if (TEST) {
@@ -1075,22 +1104,39 @@ function start(): void {
     }
     return readTextFile(file)
   })
-  handle('crewdeck:note-opened', (who, file, 指纹, 改于) => {
-    if (typeof who !== 'string' || typeof file !== 'string' || typeof 指纹 !== 'string' || !/^[0-9a-f]{8}$/.test(指纹)) return
+  // 在员工对话里记「你打开了哪一版」。同一份同一版只记一笔（C8）：同一版反复打开不重复，改过内容再记新的，
+  // 换回看过的旧版也不再记一次。按文件+指纹存，不只留最后一次。
+  const rememberOpened = (who: unknown, file: string, 指纹: unknown, 改于: unknown): boolean => {
+    if (typeof who !== 'string' || typeof 指纹 !== 'string' || !/^[0-9a-f]{8}$/.test(指纹)) return false
     const when = typeof 改于 === 'string' ? new Date(改于) : undefined
     const stamp = when && !Number.isNaN(when.getTime()) ? `，文件改于 ${when.toLocaleString('zh-CN', { hour12: false })}` : ''
     const text = `你打开了 ${file.replace(os.homedir(), '~')}（这一版指纹 ${指纹}${stamp}）`
     try {
       conversationDirOf(place, who)
-      const key = `${who}\0${file}`
-      if (seenText().get(key) === 指纹) return // 同一份同一版（内容一样、只是改了时间也算）不重复，重启后也认
+      const legacy = `${who}\0${file}`
+      const key = `${legacy}\0${指纹}`
+      if (seenText().has(key)) return false // 同一份同一版（内容一样、只是改了时间也算）不重复，重启后也认
+      if (seenText().get(legacy) === 指纹) {
+        // 旧版按「员工＋文件」只存最后一次指纹：升级后第一次重开这一版，认出来补上新键，不再记一笔
+        seenText().set(key, 指纹)
+        saveSeen()
+        return false
+      }
       relay.note(who, text)
       seenText().set(key, 指纹)
       saveSeen()
-      logOpen({ 种类: '卡', 目标: file, 指纹 })
+      return true
     } catch {
       // 员工这会儿用不了（设置要过目）：只是不记，下次再看到再补
+      return false
     }
+  }
+  const logOpen = (o: object) => {
+    if (TEST && process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(o) + '\n')
+  }
+  handle('crewdeck:note-opened', (who, file, 指纹, 改于) => {
+    if (typeof file !== 'string') return
+    if (rememberOpened(who, file, 指纹, 改于)) logOpen({ 种类: '卡', 目标: file, 指纹 })
   })
   // 记过哪一版：存在 Crewdeck 自己的状态目录里（不碰员工文件夹），不用每次翻对话
   const seenFile = path.join(place.state, '文件卡看过.json')
@@ -1112,120 +1158,6 @@ function start(): void {
     } catch {
       // 存不下就只在这次运行里认
     }
-  }
-
-  // 查看窗口（验收页这类本机网页）：关掉脚本；每个窗口单独一个会话，只许读这一页所在文件夹里的东西、发不出网络请求；
-  // 不许跳走、不许开新窗口。你刚在窗口里点过，页面里的网页链接才交给浏览器（页面自己跳的不算），本机网页在查看窗口里开，
-  // 别的本机文件在访达里定位。每次真加载（你点开、你按重新载入）都现读一次文件、按读到的这一份算指纹，显示的就是这一份；
-  // 加载完记一笔。
-  let viewerSeq = 0
-  type Viewer = { w: BrowserWindow; who?: string; mark?: string; lastClick: number }
-  const viewers = new Map<string, Viewer>()
-  const logOpen = (o: object) => {
-    if (TEST && process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(o) + '\n')
-  }
-  const openFromPage = (url: string, who: string | undefined, clicked: boolean) => {
-    if (/^https?:\/\//.test(url)) {
-      if (!clicked) return // 页面自己跳的（比如自动刷新）不交给浏览器
-      logOpen({ 种类: '网页', 目标: url })
-      if (!TEST) void shell.openExternal(url)
-      return
-    }
-    if (!url.startsWith('file://')) return
-    let p = ''
-    try {
-      p = decodeURIComponent(new URL(url).pathname)
-    } catch {
-      return
-    }
-    const bare = p.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
-    const found = fs.existsSync(p) ? p : fs.existsSync(bare) ? bare : undefined
-    if (!found || !clicked) return
-    if (isViewable(found)) openViewer(found, who)
-    else {
-      logOpen({ 种类: '本机', 目标: found })
-      if (!TEST) shell.showItemInFolder(found)
-    }
-  }
-  const openViewer = (given: string, who?: string): void => {
-    let file = given
-    try {
-      file = fs.realpathSync(given) // 同一个文件不管从哪条路径打开，都用同一个窗口
-    } catch {
-      return
-    }
-    const dir = path.dirname(file)
-    let v = viewers.get(file)
-    if (!v || v.w.isDestroyed()) {
-      const entry: Viewer = { w: undefined as unknown as BrowserWindow, lastClick: 0 }
-      const ses = session.fromPartition(`crewdeck-viewer-${++viewerSeq}`)
-      ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
-      ses.setPermissionCheckHandler(() => false)
-      // 网络一律不许；本机文件只给这一页所在文件夹里的。这一页本身每次现读、现算指纹，给出去的就是算指纹的那一份
-      ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !(d.url.startsWith('file://') || d.url.startsWith('data:')) }))
-      ses.protocol.handle('file', async (req) => {
-        let p = ''
-        try {
-          p = fs.realpathSync(decodeURIComponent(new URL(req.url).pathname))
-        } catch {
-          return new Response('', { status: 404 })
-        }
-        if (p === file) {
-          try {
-            const bytes = fs.readFileSync(file)
-            entry.mark = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 8)
-            return new Response(bytes, { headers: { 'content-type': 'text/html; charset=utf-8' } })
-          } catch {
-            entry.mark = undefined
-            return new Response('', { status: 404 })
-          }
-        }
-        if (!p.startsWith(dir + path.sep)) return new Response('', { status: 403 })
-        return ses.fetch(pathToFileURL(p).toString(), { bypassCustomProtocolHandlers: true })
-      })
-      const w = new BrowserWindow({
-        width: 1100,
-        height: 820,
-        show: false,
-        title: path.basename(file),
-        backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, webSecurity: true, session: ses, backgroundThrottling: !TEST }
-      })
-      entry.w = w
-      v = entry
-      const clicked = () => Date.now() - entry.lastClick < 3000
-      w.webContents.on('input-event', (_ev, input) => {
-        if (input.type === 'mouseDown' || input.type === 'keyDown') entry.lastClick = Date.now()
-      })
-      w.webContents.on('will-navigate', (ev, url) => {
-        ev.preventDefault()
-        openFromPage(url, entry.who, clicked())
-      })
-      w.webContents.setWindowOpenHandler(({ url }) => {
-        openFromPage(url, entry.who, clicked())
-        return { action: 'deny' }
-      })
-      w.on('page-title-updated', (ev) => ev.preventDefault())
-      w.webContents.on('did-finish-load', () => {
-        if (!entry.mark) return w.setTitle(`${path.basename(file)} · 打不开`)
-        w.setTitle(`${path.basename(file)} · 这一版 ${entry.mark}`)
-        logOpen({ 种类: '查看', 目标: file, 指纹: entry.mark })
-        if (!entry.who) return
-        try {
-          relay.note(entry.who, `你打开了 ${file.replace(os.homedir(), '~')}（这一版指纹 ${entry.mark}）`)
-        } catch {
-          // 员工这会儿用不了（设置要过目）：只是不记
-        }
-      })
-      w.webContents.on('did-fail-load', (_e, _code, _desc, _url, isMain) => {
-        if (isMain) w.setTitle(`${path.basename(file)} · 打不开`)
-      })
-      viewers.set(file, entry)
-      if (!TEST) w.once('ready-to-show', () => w.show())
-    }
-    if (who) v.who = who
-    void v.w.loadFile(file)
-    if (!TEST && v.w.isVisible()) v.w.focus()
   }
 
   if (TEST) app.setActivationPolicy('accessory')
@@ -1318,7 +1250,6 @@ function start(): void {
     })
     // 测试时窗口一直不显示，也不进程序坞。
     if (!TEST) mainWindow.once('ready-to-show', () => mainWindow?.show())
-    // 关掉主窗口时查看窗口一起关（不留下回不到对话的查看窗口）
     // 关窗口只是藏起来（员工接着干）；真退出（⌘Q、关机）时才关
     // 窗口到前面、到后面：主进程自己知道你在不在看
     for (const ev of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as 'focus', () => tellViewing())
@@ -1334,7 +1265,6 @@ function start(): void {
     })
     mainWindow.on('closed', () => {
       if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
-      for (const v of viewers.values()) if (!v.w.isDestroyed()) v.w.close()
     })
     mainWindow.webContents.once('did-finish-load', () => {
       if (TEST) console.log('CREWDECK_READY')

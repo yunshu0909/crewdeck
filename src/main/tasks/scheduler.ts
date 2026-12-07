@@ -73,47 +73,36 @@ interface TurnResult {
   saidParts?: Array<{ 时间: string; 文字: string }>
 }
 
-const DONE = /做完|完成|办完|看完|查完|改完|改好|修好|好了|结果|卡住|撤掉|撤了|不做了|停了|交付|已交|验过|通过|过了/
-const NOT_YET = /还没|尚未|未完成|没做完|回头|稍后|待会|晚点|在等|等反馈|还在|复验|仍在|预检|还没开始|未开始|待验收|等验收/
-
 /** 一个事名里别的事名没有的三字片段：员工常用简称（「查颜色那件」），按片段认。 */
 function marks(title: string, others: readonly string[]): string[] {
   const chars = [...title.replace(/\s+/g, '')]
   const out = new Set<string>()
-  for (let i = 0; i + 3 <= chars.length; i++) {
-    const piece = chars.slice(i, i + 3).join('')
+  // 简称取事名开头 3～6 字，不取中间的字：免得「验收页」这种通用词蹭上别人的事名
+  for (let len = 3; len <= Math.min(6, chars.length); len++) {
+    const piece = chars.slice(0, len).join('')
     if (!others.some((o) => o.replace(/\s+/g, '').includes(piece))) out.add(piece)
   }
   return [...out]
 }
 
 /**
- * 员工这一轮有没有真的把这件事交代给老板：按标点分成短句，短句里提到这件活、并且同一句（或紧跟的
- * 结果句/下一行）有做完、卡住之类的结论。标题相近时只认最长的那个（「修导出样式」不会算成「修导出」）。
+ * 员工这一轮有没有把这件事交代给老板：只看有没有提到事名。做完没做完看结案（做完/卡住/等员工回答），
+ * 不再从正文里数「复验」「通过」「如果」这些词。标题相近时只认最长的那个（「修导出样式」不算「修导出」）。
  */
 export function reportedIn(said: string, title: string, others: readonly string[]): boolean {
   const norm = (s: string) => s.replace(/\s+/g, '')
   const mine = norm(title)
   const longer = others.filter((o) => norm(o).length > mine.length && norm(o).includes(mine))
   const pieces = marks(title, others).map(norm)
-  const clausesOf = (line: string) => line.split(/[。！？!?，,；;]/).map(norm).filter(Boolean)
-  const named = (clause: string): boolean => {
-    if (longer.some((o) => clause.includes(norm(o)))) return false
-    return clause.includes(mine) || pieces.some((p) => clause.includes(p))
-  }
-  const namedOther = (clause: string): boolean => others.some((o) => clause.includes(norm(o)))
-  const done = (clause: string): boolean => DONE.test(clause) && !NOT_YET.test(clause)
-  const lines = said.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const clauses = clausesOf(lines[i]!)
-    for (let j = 0; j < clauses.length; j++) {
-      if (!named(clauses[j]!)) continue
-      if (done(clauses[j]!)) return true
-      if (clauses[j + 1] && !namedOther(clauses[j + 1]!) && done(clauses[j + 1]!)) return true
-      if (!clauses[j + 1]) {
-        const next = clausesOf(lines[i + 1] ?? '')
-        if (next[0] && !namedOther(next[0]) && done(next[0])) return true
-      }
+  for (const line of said.split('\n')) {
+    // 事名整个在行里就算（标题本身带逗号、句号也不会被拆开）；这一行提到的是更长的那件事就不算这件
+    const whole = norm(line)
+    const shadowed = longer.some((o) => whole.includes(norm(o)))
+    if (whole.includes(mine) && !shadowed) return true
+    if (shadowed) continue
+    for (const clause of line.split(/[。！？!?，,；;]/).map(norm).filter(Boolean)) {
+      if (longer.some((o) => clause.includes(norm(o)))) continue
+      if (clause.includes(mine) || pieces.some((p) => clause.includes(p))) return true
     }
   }
   return false
@@ -309,7 +298,7 @@ export class TaskScheduler {
           if (!task || task.子轮 !== step || !needsEmployee(task)) continue
           if (normal) {
             const titles = book.活.filter((t) => t.UUID !== task.UUID).map((t) => t.标题)
-            // 按事名判有没有真汇报：老板发话那轮和内部轮都一样；没有原话可判时才退回「开了口就算」
+            // 提到事名就算汇报：做完没做完由结案（做完/卡住/等员工回答）说，不再从正文猜；没有原话可判时才退回「开了口就算」
             const named = !!said && reportedIn(said, task.标题, titles)
             const told = spoken && (!!reported?.has(task.编号) || named || (turn.origin !== 'user' && !said))
             if (turn.origin === 'user' && task.未交代 && !told && this.undelivered(task)) followUp = true
@@ -318,6 +307,8 @@ export class TaskScheduler {
             if (told) {
               delete task.未交代
               if (task.状态 === '做完') {
+                // 汇报时间取这一轮里最后一次提到它的时刻：先说「等会给你结果」、后来才给结果的，
+                // 不能把预告当成已经交代（代价是结果后又补一句时，要多等老板下一次发话）
                 const reportAt = saidParts
                   ?.filter((part) => reportedIn(part.文字, task.标题, titles))
                   .at(-1)?.时间
@@ -541,7 +532,7 @@ export class TaskScheduler {
           finishRecord(task, '不做了', result?.exited
             ? '已撤掉，已产生的改动保留'
             : '已撤掉，接头还没确认退出，已产生的改动保留')
-        } else if (verdict) finishRecord(task, verdict.结案, verdict.内容)
+        } else if (verdict) finishRecord(task, verdict.结案, verdict.内容, false, undefined, { 结果: verdict.结果, 验收页: verdict.验收页 })
         else if (result?.normal && result.outcome.结果 === '做完了') finishRecord(task, '做完', result.text || '请核对子活档案', true)
         else if (result?.normal && result.outcome.结果 === '问了你') finishRecord(task, '等员工回答', result.text || '请核对题面', true)
         else finishRecord(task, '卡住', result?.outcome.一句 || '子活没正常收尾', true)

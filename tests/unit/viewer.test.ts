@@ -4,8 +4,8 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isViewable, versionOf } from '../../src/main/viewer'
 
-describe('在 Crewdeck 里看验收页', () => {
-  it('V1 只看本机的 .html 文件（不是链接、是普通文件）', () => {
+describe('本机网页的辨认和指纹', () => {
+  it('V1 只认本机的 .html 文件（不是链接、是普通文件）', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'view-'))
     const page = path.join(d, '验收页.html')
     fs.writeFileSync(page, '<h1>验收页</h1>')

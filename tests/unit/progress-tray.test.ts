@@ -326,17 +326,16 @@ it('台账里记下的进度句不靠日志末尾也能读到', async () => {
   expect(tray?.任务[0]?.记录.map((r: { 一句: string }) => r.一句)).toContain('定位导出问题')
 })
 
-it('相近标题和分行汇报：只认最长的事名，结果句能接在下一句/下一行', () => {
+it('提到事名就算交代；相近标题只认最长的那个，简称也认', () => {
+  // 不再从正文猜做完没：结案里已经写了做完/卡住，托盘只看这句话有没有提到这件事
   expect(reportedIn('修导出样式做完，已验证', '修导出', ['修导出样式'])).toBe(false)
   expect(reportedIn('修导出样式做完，已验证', '修导出样式', ['修导出'])).toBe(true)
-  expect(reportedIn('修字体在等反馈，修导出已完成', '修字体', ['修导出'])).toBe(false)
+  expect(reportedIn('修字体在等反馈，修导出已完成', '修字体', ['修导出'])).toBe(true)
   expect(reportedIn('修字体／已交付，测试通过', '修字体', [])).toBe(true)
   expect(reportedIn('修字体\n已交付，测试通过', '修字体', [])).toBe(true)
-  // 只说「通过预检查」不算汇报
-  expect(reportedIn('修导出仅通过预检查，正式验收还没开始', '修导出', [])).toBe(false)
-  expect(reportedIn('修导出通过预检查，正式验收也过了', '修导出', [])).toBe(true)
-  // 只说「结果我还在复验」不算汇报
-  expect(reportedIn('修导出的结果我还在复验，晚点给你验收页', '修导出', [])).toBe(false)
+  expect(reportedIn('修导出还在复验，晚点给你验收页', '修导出', [])).toBe(true)
+  expect(reportedIn('修导出复验未通过', '修导出', [])).toBe(true)
+  expect(reportedIn('别的活做完了，这轮没提它', '修导出', [])).toBe(false)
 })
 
 it('升级前的旧账没有老板发话时间：从主对话里找他最后的回话，已经看过的旧活不翻出来', async () => {

@@ -26,13 +26,16 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   acceptGuard(place, '甲')
   const pageFile = path.join(place.root, '验收页.html')
   fs.writeFileSync(pageFile, '<html><head><title>这件活的验收页</title></head><body>验收</body></html>')
+  // 正文里故意放一个旧结果和旧链接：做完那行和按钮要照结案里明写的「结果」「验收页」，不照正文猜
+  const oldPage = path.join(place.root, '正文里的旧页.html')
+  fs.writeFileSync(oldPage, '<html><head><title>正文里的旧页</title></head><body>旧</body></html>')
   fs.mkdirSync(path.join(dir, '活'), { recursive: true })
   fs.writeFileSync(path.join(dir, '活', '台账.json'), JSON.stringify({
     版本: 1, 内部已接: 0, 已纠正: false, 活: [
       task(1, { 标题: '修导出少一页', 状态: '卡住', 内容: '导出要不要带封面？', 等老板定: '导出要不要带封面？', 经过: [{ 时间: at(0), 状态: '排队' }, { 时间: at(1), 状态: '在做' }, { 时间: at(2), 状态: '等老板定', 文本: '导出要不要带封面？' }] }),
       task(2, { 标题: '核对 Antigravity', 状态: '卡住', 内容: '命令卡住了', 经过: [{ 时间: at(3), 状态: '排队' }, { 时间: at(4), 状态: '在做' }, { 时间: at(5), 状态: '卡住', 文本: '命令卡住了' }] }),
       task(3, {
-        标题: '大脑模型列表跟着各家更新', 状态: '做完', 内容: `结果一句话\n验收页：${pageFile}`, 结束: at(9),
+        标题: '大脑模型列表跟着各家更新', 状态: '做完', 内容: `正文里的旧结果\n验收页：${oldPage}`, 结果: '结果一句话', 验收页: pageFile, 结束: at(9),
         经过: [{ 时间: at(6), 状态: '排队' }, { 时间: at(7), 状态: '在做' }, { 时间: at(9), 状态: '做完', 文本: '验收页：' + pageFile }],
         进度记录: Array.from({ length: 18 }, (_, i) => ({ 时间: at(10 + i), 一句: `第 ${i + 1} 步` }))
       }),
@@ -48,7 +51,8 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   log(3, [{ 类: '员工', 内容: '进度：等 6.2 sol 审代码' }])
 
   const theme = process.env.CREWDECK_TRAY_THEME === 'dark' ? 'dark' as const : undefined
-  const { app, page, page: _, ...rest } = await launch({ ...place, ...(theme ? { theme } : {}), env: { CREWDECK_TASKS: '1' } })
+  const openLog = path.join(place.root, 'opened.jsonl')
+  const { app, page, page: _, ...rest } = await launch({ ...place, ...(theme ? { theme } : {}), env: { CREWDECK_TASKS: '1', CREWDECK_OPEN_LOG: openLog } })
   if (theme) await page.emulateMedia({ colorScheme: theme })
   run = { app, page, ...rest, ...place } as Launched
   await page.locator('.row[data-emp="甲"]').click()
@@ -69,16 +73,18 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.show())
     await page.screenshot({ animations: 'disabled', path: path.join(evidence, '01-托盘.png') })
   }
+  // 做完那行用结案里明写的结果，不是正文第一句
+  await expect(tray.locator('.t-row', { hasText: '大脑模型列表跟着各家更新' }).locator('.t-prog')).toHaveText('结果一句话')
   // 展开做完的看进度记录
   await tray.locator('.t-row', { hasText: '大脑模型列表跟着各家更新' }).locator('.t-head').click()
   await expect(tray.locator('.t-row', { hasText: '大脑模型列表跟着各家更新' }).locator('.tl-box')).toContainText('做完：验收页：')
   await expect(tray.locator('.t-row', { hasText: '大脑模型列表跟着各家更新' }).locator('.tl-box')).toContainText('验收页.html')
   if (evidence) await page.screenshot({ animations: 'disabled', path: path.join(evidence, '02-展开进度.png') })
-  // 点验收页：在查看窗口里打开
-  const opened = app.waitForEvent('window')
+  // 点验收页：交给系统默认程序；测试模式只记要打开的路径，不开查看窗口
   await tray.getByRole('button', { name: '验收页 ↗' }).click()
-  const viewer = await opened
-  await expect(viewer).toHaveTitle('这件活的验收页')
+  await expect.poll(() => (fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8') : '')).toContain(pageFile)
+  await page.waitForTimeout(400)
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
   // 窄窗口（应用支持的 900px）也要看得见每件活交给哪家大脑
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 640))
   await expect(tray).toContainText('Claude Code')

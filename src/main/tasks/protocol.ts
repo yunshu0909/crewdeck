@@ -16,7 +16,14 @@ export type Draft =
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '等老板定'; 编号: number; 内容?: string }
   | { 操作: '撤掉'; 编号: number }
-export type Verdict = { 结案: '做完' | '等员工回答' | '卡住'; 内容: string }
+export type Verdict = {
+  结案: '做完' | '等员工回答' | '卡住'
+  内容: string
+  /** 帮手明写的一句话结果（托盘「做完」那行直接显示）；没写或写坏就没有。 */
+  结果?: string
+  /** 帮手明写的验收页（本机 HTML 的绝对路径，托盘按钮直接打开）；没写或写坏就没有。 */
+  验收页?: string
+}
 export type Submission = { file: string; draft: Draft } | { file: string; title?: string; error: string }
 
 const LIMIT = 32 * 1024
@@ -136,11 +143,31 @@ export function clearVerdict(dir: string, uuid: string): void {
   fs.rmSync(safePath(dir, verdictFile(uuid), { makeParents: true }), { force: true })
 }
 
+/** 可选的一句结果：不是字符串、空的、太长的都当没写（不因此退掉整份结案）。 */
+function optionalText(x: unknown, max: number): string | undefined {
+  if (typeof x !== 'string') return undefined
+  const v = x.trim()
+  return v && v.length <= max ? v : undefined
+}
+
+/** 可选的验收页：只认本机绝对路径；后缀和文件在托盘那边按能不能打开来判（字段写了就不再退回正文猜）。 */
+function optionalPage(x: unknown): string | undefined {
+  const v = optionalText(x, 1000)
+  return v && path.isAbsolute(v) ? v : undefined
+}
+
 export function readVerdict(dir: string, uuid: string): Verdict | undefined {
   try {
     const x = readDraft(dir, verdictFile(uuid))
     if (x.结案 === '做完' || x.结案 === '等员工回答' || x.结案 === '卡住') {
-      return { 结案: x.结案, 内容: redact(text(x.内容, '内容')) }
+      const 结果 = optionalText(x.结果, 400)
+      const 验收页 = optionalPage(x.验收页)
+      return {
+        结案: x.结案,
+        内容: redact(text(x.内容, '内容')),
+        ...(结果 ? { 结果: redact(结果) } : {}),
+        ...(验收页 ? { 验收页 } : {})
+      }
     }
   } catch {
     // 无有效结案时，由这一轮的档案提供推断。

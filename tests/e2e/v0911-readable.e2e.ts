@@ -53,7 +53,7 @@ const logText = (page: Page) => page.locator('.log').innerText()
 test('R1～R10 对话里的话：圆点、缩进、行高、段距、列表、标题、链接、代码、表格；文件卡不受影响', async () => {
   const file = path.join(tmp('doc'), '说明.md')
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, '# 文件卡\n\n正文\n')
+  fs.writeFileSync(file, '# 文件卡\n\n| 甲 | 乙 | 丙 | 丁 | 戊 | 己 |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n\n正文\n')
   const rich = [
     '# 一',
     '## 二',
@@ -163,12 +163,14 @@ test('R1～R10 对话里的话：圆点、缩进、行高、段距、列表、�
   })
   expect(between).toBeCloseTo(16, 0)
 
-  // R10 表格第一列 th/td 都不折行，长表格横向滚
-  expect(await say.locator('th').first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('nowrap')
-  expect(await say.locator('td').first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('nowrap')
+  // R10 表格每列都有 6em 下限，字多的列自己折行；宽表在窄窗口仍可横向滚
+  expect(await say.locator('th').first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('normal')
+  expect(await say.locator('td').first().evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('normal')
+  const colLower = 6 * 13 // .say.md 表格字号 13px
+  for (const w of await say.locator('th').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))) {
+    expect(w).toBeGreaterThanOrEqual(colLower - 0.5)
+  }
   expect(await say.locator('.table-wrap').evaluate((el) => getComputedStyle(el).overflowX)).toBe('auto')
-  const scroll = await say.locator('.table-wrap').evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
-  expect(scroll.sw).toBeGreaterThan(scroll.cw)
 
   // 文件卡（不在 .log 里）：没有圆点、padding 还是原来的 0
   await page.locator('.card.deliver').first().getByRole('button', { name: /打开/ }).click()
@@ -177,6 +179,58 @@ test('R1～R10 对话里的话：圆点、缩进、行高、段距、列表、�
   const fc = card.locator('.fc-body .say.md').first()
   expect(await fc.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe('0px')
   expect(await fc.evaluate((el) => getComputedStyle(el, '::before').content)).toBe('none')
+  // 文件卡里的六列表格仍是原来的宽度：不套对话里新加的 6em 最小列宽，不凭空多出横向滚
+  const fit = await fc.locator('.table-wrap').evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
+  expect(fit.sw).toBeLessThanOrEqual(fit.cw + 1)
+  expect(await fc.locator('th').first().evaluate((el) => getComputedStyle(el).minWidth)).not.toBe('78px')
+})
+
+test('R10b 两列表格左列字多：自己折行，右列不再挤成一字宽；列很多时窄窗口照旧横向滚', async () => {
+  const { page, app } = await setup([
+    { 序号: 1, 时间: T(6), 类: '你', 内容: '这个表格格式有问题吧' },
+    {
+      序号: 2,
+      时间: T(5),
+      类: '员工',
+      内容: [
+        '| 情况 | 怎么办 |',
+        '|---|---|',
+        '| 员工交来的本机网页在 Crewdeck 自带的小窗里打开，窗口把脚本关掉了，按钮、筛选、折叠都不动 | 用系统默认浏览器打开 |',
+        '| 对话里的表格右列被挤成一字宽，右边的字一个字一个字往下排 | 每列留最小宽度 |',
+        '',
+        '| 甲 | 乙 | 丙 | 丁 | 戊 | 己 | 庚 | 辛 | 壬 | 癸 | 子 | 丑 |',
+        '|---|---|---|---|---|---|---|---|---|---|---|---|',
+        '| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |'
+      ].join('\n')
+    }
+  ])
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1000, 760))
+  const say = page.locator('.log .say.md').last()
+  await expect(say).toBeVisible()
+  await page.waitForTimeout(300)
+  const wraps = say.locator('.table-wrap')
+  await expect(wraps).toHaveCount(2)
+  const colLower = 6 * 13
+  // 右列有 6em 下限：不再一个字宽
+  const heads = await wraps.first().locator('th').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))
+  expect(heads).toHaveLength(2)
+  for (const w of heads) expect(w).toBeGreaterThanOrEqual(colLower - 0.5)
+  // 左列字多的那格自己折行（高度超过一行），右列也不排成一字一行
+  const left = await wraps.first().locator('td').first().evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { w: el.getBoundingClientRect().width, lines: el.getBoundingClientRect().height / parseFloat(s.lineHeight) }
+  })
+  expect(left.lines).toBeGreaterThan(1.5)
+  const right = await wraps.first().locator('td').nth(1).evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { w: el.getBoundingClientRect().width, lines: el.getBoundingClientRect().height / parseFloat(s.lineHeight) }
+  })
+  expect(right.w).toBeGreaterThanOrEqual(colLower - 0.5)
+  expect(right.lines).toBeLessThan(4)
+  // 列很多：表格比窗口宽，包着它的那一格照旧能横向滚
+  expect(await wraps.nth(1).evaluate((el) => getComputedStyle(el).overflowX)).toBe('auto')
+  const scroll = await wraps.nth(1).evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
+  expect(scroll.sw).toBeGreaterThan(scroll.cw)
 })
 
 test('R1b 首块是列表、代码块、表格时，圆点仍对齐第一行文字', async () => {

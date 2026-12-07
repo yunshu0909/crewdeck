@@ -138,10 +138,10 @@ it('同一个项目写没写目录、带不带尾斜杠、走不走链接，都�
   expect(runs).toHaveLength(1)
 })
 
-it('提到事名还得说了结论才算交代；简称也认，别的事名里也有的字不算', async () => {
+it('提到事名就算交代（结案已写做完没，不再猜正文）；简称也认，别的事名里也有的字不算', async () => {
   const mod = await schedulers['../../src/main/tasks/scheduler.ts']!()
   const reportedIn = (mod as unknown as { reportedIn: (said: string, title: string, others: string[]) => boolean }).reportedIn
-  expect(reportedIn('查导出这件我回头看。查搜索还没空汇报', '查导出', ['查搜索'])).toBe(false)
+  expect(reportedIn('查导出这件我回头看。查搜索还没空汇报', '查导出', ['查搜索'])).toBe(true)
   expect(reportedIn('查颜色那件看完了：是海蓝', '查颜色.txt写的是什么颜色', ['查数字.txt写的是几'])).toBe(true)
   expect(reportedIn('查颜色那件看完了：是海蓝', '查数字.txt写的是几', ['查颜色.txt写的是什么颜色'])).toBe(false)
 })

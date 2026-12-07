@@ -44,12 +44,15 @@ test('M27 DeepSeek 第一次新增桌面配置：刷新带上它，已开的 Cre
   await expect(page.locator('.say').last()).toHaveText('收到：一')
   expect(turns()).toHaveLength(1)
   expect(turns()[0]).toMatchObject({ 供应商: 'deepseek-official', 模型: 'deepseek-flash' })
+  // 等主进程真的回到空闲再开面板：面板打开那次刷新只在空闲时才跑（说了话和回到空闲之间有一小段收尾）
+  await expect.poll(() => page.evaluate(() => window.crewdeck.runtime('甲').then((r: { 状态?: string }) => r.状态))).toBe('空闲')
 
   // 第一次在 DeepSeek 桌面版配千帆并设成默认（Crewdeck 和接头都还开着）
   fs.mkdirSync(path.dirname(desktopPatch), { recursive: true })
   fs.writeFileSync(desktopPatch, '# 桌面版那层配置\n')
 
-  // 打开大脑面板：这一次刷新命令就要带上桌面层
+  // 打开大脑面板：这一次刷新命令就要带上桌面层（等这一轮真回到空闲，面板的刷新才不会被「正在干」挡掉）
+  await expect(page.locator('.typing')).toHaveCount(0)
   await brain(page).click()
   await expect(panel(page)).toBeVisible()
   await expect.poll(() => fake.read().some((row) => row.类 === '读配置' && (row.参数 as string[]).includes(desktopPatch))).toBe(true)

@@ -31,6 +31,10 @@ export interface TaskRecord {
   交代于?: string
   /** 状态变化：几点排着、在做、等员工定、等你回答、老板回话、做完、卡住；太多了只留最近 40 条。 */
   经过?: Array<{ 时间: string; 状态: TaskStatus | '等老板定' | '老板回答'; 文本?: string }>
+  /** 帮手结案里明写的一句话结果；托盘「做完」那行直接显示它。旧台账没有。 */
+  结果?: string
+  /** 帮手结案里明写的验收页（本机 HTML 的绝对路径）；托盘按钮直接打开它。旧台账没有。 */
+  验收页?: string
   /** 帮手报过的「进度：」句；只留最近 40 条，长任务里命令输出再多也不会把进度挤掉。 */
   进度记录?: Array<{ 时间: string; 一句: string }>
   子轮: number
@@ -77,6 +81,8 @@ function valid(x: TaskRecord): boolean {
     (x.结束 === undefined || typeof x.结束 === 'string') &&
     (x.等老板定 === undefined || (typeof x.等老板定 === 'string' && x.等老板定.trim().length > 0)) &&
     (x.交代于 === undefined || typeof x.交代于 === 'string') &&
+    (x.结果 === undefined || typeof x.结果 === 'string') &&
+    (x.验收页 === undefined || typeof x.验收页 === 'string') &&
     (!x.经过 || (Array.isArray(x.经过) && x.经过.every((row) =>
       row && typeof row.时间 === 'string' && typeof row.状态 === 'string' &&
       (row.文本 === undefined || typeof row.文本 === 'string') &&
@@ -136,10 +142,18 @@ export function noteProgress(task: TaskRecord, rows: Array<{ 时间: string; 一
   if (list.length > 40) list.splice(0, list.length - 40)
 }
 
-export function finishRecord(task: TaskRecord, status: TaskStatus, text: string, inferred = false, at = new Date().toISOString()): void {
+export function finishRecord(
+  task: TaskRecord, status: TaskStatus, text: string, inferred = false, at = new Date().toISOString(),
+  /** 帮手结案里明写的结果和验收页；没有就清掉（旧台账那两笔本来就没有）。 */
+  extra: { 结果?: string; 验收页?: string } = {}
+): void {
   task.状态 = status
   if (status === '做完' || status === '卡住' || status === '不做了') task.结束 = at
   task.内容 = redact(text).slice(0, 4000)
+  if (extra.结果) task.结果 = redact(extra.结果).slice(0, 400)
+  else delete task.结果
+  if (extra.验收页) task.验收页 = redact(extra.验收页)
+  else delete task.验收页
   noteStage(task, status, at, task.内容)
   task.推断 = inferred || undefined
   task.未交代 = isTerminal(task) || undefined
@@ -243,6 +257,8 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       task.子轮++
       task.顺序 = order
       delete task.内容
+      delete task.结果
+      delete task.验收页
       delete task.结束
       delete task.交代于
       delete task.等老板定

@@ -517,7 +517,7 @@ export function App() {
     setTimeout(() => (document.querySelector('textarea[aria-label="输入框"]') as HTMLTextAreaElement | null)?.focus(), 50)
   }
   // 点员工话里的链接、交付卡的「打开」、卡里 md 的链接都走这一条：本机的 md/txt/json/log 在右边文件卡里看，
-  // 别的（网页、.html、其它文件）照原来的。from 是卡里当前这份（相对链接按它算）；back 是「返回」（不进栈）
+  // 别的（网页、.html、其它文件）交给主进程（网页和本机网页给系统默认程序，其它在访达里定位）。from 是卡里当前这份（相对链接按它算）；back 是「返回」（不进栈）
   const openLinkOrCard = async (href: string, who: string | undefined, from?: string, back?: boolean) => {
     const toOld = (h: string) => api.openLink(h, who).catch(() => undefined)
     if (!who || linkKind(href).种类 === '网页' || (!from && linkKind(href).种类 !== '本机')) return void toOld(href)
