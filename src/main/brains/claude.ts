@@ -11,6 +11,11 @@ import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { noteClaudeRateLimit } from '../quota/claude'
+import { PRESETS, type ProviderId } from '../provider/presets'
+import type { ProviderStore, ProviderModelEntry } from '../provider/store'
+import { PickBlocked, ProviderSwitch, checkPick, parsePick } from '../provider/guard'
+import { settingsOverlay, thirdPartyEnv, markProviderManaged } from '../provider/launch'
+import { ProviderRefused, modelMatches, verifyThirdParty } from '../provider/verify'
 
 // Claude Code 接头：原样起你电脑上的 `claude`，用它官方的自动化入口（stream-json，开发工具包走的同一条路）。
 // 权限全开（--permission-mode bypassPermissions，和你在终端里一样）：什么事要停下问你，由员工自己的说明和插件定。
@@ -74,11 +79,27 @@ export class ClaudeBrain implements Brain {
   private resumeZeroTurns = false
   private stderrTail = ''
 
+  private providerId?: ProviderId
+  private providerKeyVersion?: string
+  private providerModelUid?: string
+  private providerModelName?: string
+  private providerKey?: string
+  private providerModelInfo?: ProviderModelEntry
+
   constructor(
     private program: string,
     private env: NodeJS.ProcessEnv,
-    private watchProcess?: WatchProcess
+    private watchProcess?: WatchProcess,
+    private store?: ProviderStore
   ) {}
+
+  get provider(): string | undefined {
+    return this.providerId
+  }
+
+  get providerModel(): string | undefined {
+    return this.providerModelName
+  }
 
   get pid(): number | undefined {
     return this.proc?.pid
@@ -129,7 +150,7 @@ export class ClaudeBrain implements Brain {
   }
 
   private baseArgs(prompt: string): string[] {
-    return [
+    const args = [
       '-p',
       '--input-format',
       'stream-json',
@@ -146,10 +167,23 @@ export class ClaudeBrain implements Brain {
       '--append-system-prompt',
       prompt
     ]
+    if (this.providerId && this.providerModelInfo) {
+      // 第三方会话不落转录；思考等级/上下文/输出上限只覆盖这一次，不改用户全局 settings。
+      args.push('--no-session-persistence', '--settings', settingsOverlay(PRESETS[this.providerId], this.providerModelInfo))
+    }
+    return args
+  }
+
+  /** 第三方会话的启动环境：只由预设构造，官方会话仍是原来的 brainEnv。 */
+  private spawnEnv(): NodeJS.ProcessEnv {
+    if (!this.providerId) return brainEnv(this.env)
+    const preset = PRESETS[this.providerId]
+    if (!this.providerKey || !this.providerModelInfo) throw new ProviderRefused('这家的 Key 或模型读不出，没启动')
+    return markProviderManaged(thirdPartyEnv(brainEnv(this.env), preset, this.providerModelInfo, this.providerKey, { modelName: this.providerModelName, configDir: path.join(this.store!.home, 'claude-home') }))
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
-    const p = spawn(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), stdio: ['pipe', 'pipe', 'pipe'] })
+    const p = spawn(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: this.spawnEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(p.pid, true)
     p.stderr.on('data', (d) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2000)
@@ -174,6 +208,24 @@ export class ClaudeBrain implements Brain {
     this.cwd = o.cwd
     this.initialPick = o
     this.resumed = false
+    this.providerId = undefined
+    this.providerModelName = undefined
+    this.providerKey = undefined
+    this.providerModelInfo = undefined
+    const target = parsePick(o.模型)
+    if (target) {
+      if (!this.store) throw new ProviderRefused('第三方接入还没接通，先停住')
+      const preset = PRESETS[target.providerId]
+      verifyThirdParty({ version: this.infoCache?.版本, cwd: o.cwd, configDir: path.join(this.store.home, 'claude-home'), preset })
+      const check = checkPick(this.store, target)
+      if (!check.ok) throw new PickBlocked(check.reason)
+      this.providerId = target.providerId
+      this.providerModelName = target.modelName
+      this.providerKey = this.store.readKey(target.providerId) ?? undefined
+      this.providerModelInfo = this.store.modelOf(target.providerId, target.modelName)
+      this.providerKeyVersion = this.store.keyVersionOf(target.providerId)
+      this.providerModelUid = this.providerModelInfo.uid
+    }
     this.nativeModel = undefined
     this.nativeEfforts.clear()
     this.effortOverridden = false
@@ -181,7 +233,7 @@ export class ClaudeBrain implements Brain {
     this.effectiveModel = undefined
     this.stderrTail = ''
     const join = (h?: string) => (h ? `${o.instructions}\n\n${h}` : o.instructions)
-    if (o.resume) {
+    if (o.resume && !this.providerId) {
       // 带「接上次」起它：接不上的会马上报「No conversation found」并退出；两秒内没退出就是接上了
       const p = this.spawnWith([...this.baseArgs(join(o.handoffPending)), '--resume', o.resume])
       const gone = await new Promise<boolean>((resolve) => {
@@ -205,6 +257,7 @@ export class ClaudeBrain implements Brain {
     const id = crypto.randomUUID()
     this.attach(this.spawnWith([...this.baseArgs(join(o.handoffPending ?? o.handoffIfNew)), '--session-id', id]))
     this.sessionId = id
+    if (this.providerId) await this.verifyProviderSession()
     return { sessionId: id, resumed: false }
   }
 
@@ -233,6 +286,8 @@ export class ClaudeBrain implements Brain {
   }
 
   private publishModel(model?: string): void {
+    // 第三方会话报的是那家的原生模型名，不写进 Claude 官方的模型/版本面板。
+    if (this.providerId) return
     if (!model) return
     this.effectiveModel = model
     if (!this.infoCache || this.infoCache.模型 === model) return
@@ -280,7 +335,54 @@ export class ClaudeBrain implements Brain {
     }
   }
 
+  /** 第三方会话启动后核对：Claude 实际报的模型必须是这一家的原生模型。 */
+  private async verifyProviderSession(): Promise<void> {
+    let applied: unknown
+    try {
+      const settings = await this.control({ subtype: 'get_settings' }) as NativeSettings
+      applied = settings.applied?.model
+    } catch (e) {
+      this.killProvider()
+      throw new ProviderRefused(`Claude Code 没回实际在用的模型，第三方模型先停住（${(e as Error).message}）`)
+    }
+    if (!modelMatches(applied, this.providerModelName!)) {
+      this.killProvider()
+      throw new ProviderRefused(`Claude Code 实际用的是 ${String(applied ?? '默认模型')}，不是 ${this.providerModelName}；第三方模型先停住`)
+    }
+  }
+
+  private killProvider(): void {
+    try {
+      this.proc?.kill('SIGTERM')
+    } catch {
+      // 已经退了
+    }
+  }
+
   async setTurnSettings(pick: BrainSetting, stopped: () => boolean): Promise<void> {
+    const target = parsePick(pick.模型)
+    if (target || this.providerId) {
+      if (!target || !this.providerId || target.providerId !== this.providerId) {
+        this.close()
+        throw new ProviderSwitch('换到第三方或从第三方换回来，要重开一组会话')
+      }
+      const check = checkPick(this.store!, target)
+      if (!check.ok) throw new PickBlocked(check.reason)
+      // 这组进程启动后 Key 换过、模型删了重加：不能拿旧进程继续发，重开一组。
+      let current: { uid: string } | undefined
+      try {
+        current = this.store!.modelOf(target.providerId, target.modelName)
+      } catch {
+        current = undefined
+      }
+      if (this.providerKeyVersion !== this.store!.keyVersionOf(target.providerId) || !current || current.uid !== this.providerModelUid) {
+        this.close()
+        throw new ProviderSwitch('这组会话启动后 Key 或模型换过，重开一组再发')
+      }
+      // 模型和思考等级已经由启动环境/--settings 指定，第三方会话不在原会话上走 control 切换。
+      this.initialPick = undefined
+      return
+    }
     this.initialPick = undefined
     if (!this.nativeModel && !this.resumed && !pick.模型 && !pick.思考) return
     try {
@@ -468,8 +570,8 @@ export class ClaudeBrain implements Brain {
       return
     }
     if (type === 'rate_limit_event') {
-      // 它每轮顺带报的 5 小时、每周额度：记下最近一次给设置里的额度页（#62），不进对话
-      noteClaudeRateLimit(m)
+      // 第三方会话的限流是那家的，不写进 Claude 订阅的额度卡。
+      if (!this.providerId) noteClaudeRateLimit(m)
       return
     }
     if (m.parent_tool_use_id) return // 它派出去的小帮手的内部过程不单列

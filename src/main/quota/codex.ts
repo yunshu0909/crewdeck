@@ -3,6 +3,7 @@ import readline from 'node:readline'
 import { version as crewdeckVersion } from '../../../package.json'
 import { codex档位, codex窗口名, type 额度卡, type 额度窗口 } from '../../shared/quota'
 import { brainEnv } from '../brains/locate'
+import { killQuotaChild, trackQuotaChild } from './children'
 import { whyOf } from './why'
 
 // Codex 的额度：打开额度页时起一次官方 `codex app-server`（和接头同一个正门），问 account/rateLimits/read（不花额度），
@@ -14,7 +15,11 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 
 export const CODEX_LOGIN = '没登录：在终端里运行一次 codex login 登录'
 const NOT_SUBSCRIPTION = 'Codex 不是用 ChatGPT 账号登录的，没有订阅额度'
-const cannot = (why: string): 额度卡 => ({ 状态: '查不到', 为什么: `暂时查不到（${why}），下次打开再查` })
+const cannot = (why: string, 作废旧数 = false): 额度卡 => ({
+  状态: '查不到',
+  为什么: `暂时查不到（${why}），下次打开再查`,
+  ...(作废旧数 ? { 作废旧数: true as const } : {})
+})
 
 function windowOf(raw: unknown): 额度窗口 | undefined {
   const w = obj(raw)
@@ -29,8 +34,8 @@ function windowOf(raw: unknown): 额度窗口 | undefined {
 export function codexLoginCard(accountReply: unknown): 额度卡 | undefined {
   const a = obj(accountReply)
   const account = obj(a?.account)
-  if (!account) return a?.requiresOpenaiAuth === false ? cannot(NOT_SUBSCRIPTION) : { 状态: '没登录', 怎么登: CODEX_LOGIN }
-  if (account.type !== undefined && account.type !== 'chatgpt') return cannot(NOT_SUBSCRIPTION)
+  if (!account) return a?.requiresOpenaiAuth === false ? cannot(NOT_SUBSCRIPTION, true) : { 状态: '没登录', 怎么登: CODEX_LOGIN }
+  if (account.type !== undefined && account.type !== 'chatgpt') return cannot(NOT_SUBSCRIPTION, true)
   return undefined
 }
 
@@ -48,28 +53,34 @@ export function codexCard(accountReply: unknown, limitsReply: unknown, now: numb
   return { 状态: '有数', ...(档位 ? { 档位 } : {}), 窗口, 来源: '查的', 时刻: now }
 }
 
+/** 官方回复里的账号（只在本次运行的内存里比较，不落盘）。认不出就是 undefined。 */
+export function accountKeyOf(accountReply: unknown): string | undefined {
+  const email = obj(obj(accountReply)?.account)?.email
+  return typeof email === 'string' && email.trim() ? email.trim() : undefined
+}
+
 /** 起一次 app-server 问额度；timeoutMs 内没问完算没回话。不管怎样结束都把进程关掉。 */
-export function queryCodex(program: string, env: NodeJS.ProcessEnv, opts: { timeoutMs: number; now: () => number }): Promise<额度卡> {
+export function queryCodex(
+  program: string,
+  env: NodeJS.ProcessEnv,
+  opts: { timeoutMs: number; now: () => number; onAccount?: (key: string | undefined) => void }
+): Promise<额度卡> {
   return new Promise((resolve) => {
     let done = false
     let seq = 0
     const waiting = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
-    let proc: ReturnType<typeof spawn>
+    let proc: ReturnType<typeof spawn> | undefined
     const finish = (card: 额度卡) => {
       if (done) return
       done = true
       clearTimeout(timer)
-      try {
-        proc?.stdin?.end()
-        proc?.kill()
-      } catch {
-        // 已经不在了
-      }
+      killQuotaChild(proc)
       resolve(card)
     }
     const timer = setTimeout(() => finish(cannot('Codex 没回话')), opts.timeoutMs)
     try {
-      proc = spawn(program, ['app-server'], { env: brainEnv(env), stdio: ['pipe', 'pipe', 'pipe'] })
+      proc = spawn(program, ['app-server'], { env: brainEnv(env), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      trackQuotaChild(proc)
     } catch {
       finish(cannot('Codex 没起来'))
       return
@@ -105,6 +116,7 @@ export function queryCodex(program: string, env: NodeJS.ProcessEnv, opts: { time
         await call('initialize', { clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }, capabilities: null })
         write({ method: 'initialized', params: {} })
         const account = await call('account/read', {})
+        opts.onAccount?.(accountKeyOf(account))
         const login = codexLoginCard(account)
         if (login) return finish(login)
         finish(codexCard(account, await call('account/rateLimits/read', {}), opts.now()))

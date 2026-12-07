@@ -2,7 +2,7 @@
 
 import type { TurnOutcome } from './outcome'
 import type { 名册结果, 关于信息, 用量查询, 用量页 } from './usage'
-import type { 额度卡, 额度脑 } from './quota'
+import type { 额度卡, 额度预览, 额度脑 } from './quota'
 export type { TurnOutcome } from './outcome'
 
 export const BRAIN_IDS = ['claude', 'codex', 'dsh', 'agy'] as const
@@ -132,9 +132,39 @@ export interface Runtime {
   起不来?: string
   /** 你给现在这个大脑选的模型、思考等级（没选就照它自己的设置）。 */
   选的?: { 模型?: string; 思考?: string }
-  /** 现在这个大脑能选什么（Claude Code、DeepSeek Harness 是固定名单；Codex 看「大脑.可选模型」）。
-   *  版本：Claude Code 每个简称最近见过的实际版本（简称→全名，没见过的不写）。 */
-  能选?: { 模型: string[]; 思考: string[]; 版本?: Record<string, string> }
+  /** Claude Code 能选什么（问它自己要的；别家看「大脑.可选模型」）。每个模型带自己的思考等级。
+   *  版本：每个简称的实际版本（简称→全名，没见过的不写）。问到：false 是兜底猜的列表，这时不标「已下架」。 */
+  能选?: { 列表: Array<{ id: string; 名字: string; 思考: string[]; 默认?: true }>; 版本?: Record<string, string>; 问到: boolean }
+}
+
+/** 对话页输入框上方「手上的活」托盘：一件后台活一行。 */
+export type TrayStatus = '排着' | '在做' | '等你回答' | '等员工定' | '做完' | '卡住'
+
+export interface TrayRecord {
+  /** ISO 时间。 */
+  时间: string
+  一句: string
+}
+
+export interface TrayTask {
+  编号: number
+  标题: string
+  状态: TrayStatus
+  /** 最新一句进度；没有进度句时是最近做完的一步。 */
+  进度: string
+  /** 交给哪家大脑做（台账里写的；没写就是员工自己的大脑）。 */
+  大脑: string
+  /** 开工、结束时间（ISO）；排着、旧账没有开工时间的不带。 */
+  开始?: string
+  结束?: string
+  /** 做完的验收页：从结案内容里认出来的本机路径或网址。 */
+  验收页?: string
+  /** 展开时看的进度记录：开工、进度句、最后的等/卡/做完。 */
+  记录: TrayRecord[]
+}
+
+export interface TrayView {
+  任务: TrayTask[]
 }
 
 export type CardAnswer = { 允许: boolean } | { 回答: Record<string, string> }
@@ -155,6 +185,8 @@ export type Live = { 员工: string } & (
   | { t: 'entry'; entry: LogEntry }
   | { t: 'status'; 状态: WorkStatus }
   | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
+  /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
+  | { t: 'tray'; 托盘: TrayView }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
@@ -162,6 +194,8 @@ export type Live = { 员工: string } & (
   | { t: 'go' }
   /** Claude Code 简称对应的实际版本更新了（不属于哪个员工，员工 为空）。 */
   | { t: 'model-versions'; 版本: Record<string, string> }
+  /** Claude Code 报的能选模型变了（启动、升级后、打开面板时问到的）。 */
+  | { t: 'claude-models'; 能选: NonNullable<Runtime['能选']> }
 )
 
 export type EntryKind = '你' | '员工' | '过程' | '确认' | '记住' | '标记'
@@ -288,6 +322,23 @@ export type CloneCloseResult =
   | { 状态: '空闲'; 名字: string; 本人: string }
   | { 状态: '在干活' | '等你回答'; 名字: string; 本人: string; 进度?: string; 步数?: number }
 
+/** 第三方模型接入：一家供应商给界面看的。 */
+export interface ProviderInfo {
+  id: string
+  name: string
+  type: '按量' | '套餐'
+  keySet: boolean
+  keyReadable: boolean
+  /** Key 后四位，只给界面认人用。 */
+  keyTail?: string
+  models: Array<{ id: string; name: string }>
+  lastResults: Record<string, { ok: boolean; reason: string | null; message: string | null; at: string; fresh?: boolean }>
+}
+export interface ProviderList {
+  providers: ProviderInfo[]
+  retesting: string[]
+}
+
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
@@ -330,6 +381,10 @@ export interface CrewdeckApi {
   /** 文件卡真把这一版摆上了：在员工对话里记一笔（指纹 + 文件改于；同一份同一版不重复）。 */
   noteOpened(id: string, file: string, 指纹: string, 改于: string): Promise<void>
   runtime(id: string): Promise<Runtime>
+  /** 打开大脑面板时：让现在的大脑重新问一次能选的模型，问完给最新的。 */
+  refreshModels(id: string): Promise<Runtime>
+  /** 这位员工（含分身）手上的后台活：对话页输入框上方那块托盘。 */
+  progress(id: string): Promise<TrayView>
   answer(id: string, 卡: string, a: CardAnswer): Promise<void>
   /** 点回话里的选择题：answers 是每道题选的那个选项；答案发回提问的那个 Codex 会话。 */
   pickChoice(id: string, 序号: number, answers: string[]): Promise<LogEntry>
@@ -350,14 +405,24 @@ export interface CrewdeckApi {
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>
-  /** 打开（或把已有的叫到前面）单独的设置窗口。 */
-  openSettings(): Promise<void>
+  /** 打开（或把已有的叫到前面）单独的设置窗口；带页签会切到「模型接入」。 */
+  openSettings(tab?: 'provider'): Promise<void>
+  /** 第三方模型接入：列表、存 Key、加/删模型、测一下。 */
+  providerList(): Promise<ProviderList>
+  providerSetKey(id: string, key: string): Promise<ProviderList>
+  providerAddModel(id: string, name: string): Promise<ProviderList>
+  providerRemoveModel(id: string, modelId: string): Promise<ProviderList>
+  providerTest(id: string, modelName: string): Promise<ProviderList>
   /** 用量页的名册：只读名字、文件夹身份和已记下的外形；读不出来和「名册是空的」分开。 */
   usageRoster(): Promise<名册结果>
   /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
   usagePage(查询?: 用量查询): Promise<用量页>
   /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 按量；没装的是「没装」。 */
   quota(脑: 额度脑): Promise<额度卡>
+  /** 打开额度页先问一句：先画哪张卡（旧数），要不要后台去问官方程序。 */
+  quotaPreview(脑: 额度脑): Promise<额度预览>
+  /** 主进程认出 Codex 换号、旧数作废时叫页面撤下旧数字；返回取消订阅。 */
+  onQuotaInvalid(cb: (脑: 额度脑) => void): () => void
   /** 设置「关于」：版本和员工文件夹。 */
   about(): Promise<关于信息>
   /** 订阅实时消息，返回取消订阅的函数。 */

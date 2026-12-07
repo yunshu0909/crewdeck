@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { FIXED_CHOICES } from '../employees/brain-settings'
+import { CLAUDE_FALLBACK } from './claude-models'
 
 // Claude Code 四个简称（fable / opus / sonnet / haiku）各对应哪个实际版本（#47）。
 // 从本机 Claude Code 自己存的会话记录里认：只看 assistant 那一行的 model 字段，不读对话内容、不碰钥匙；
@@ -21,12 +21,13 @@ export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env, home = os.
   return raw ? path.resolve(raw) : path.join(home, '.claude')
 }
 
-/** 实际版本属于哪个简称：只认 claude- 开头、正好含一个简称的；只报了简称本身的不算。 */
-export function shortOf(model: string, shorts: readonly string[] = FIXED_CHOICES.claude.模型): string | undefined {
+/** 实际版本属于哪个简称：只认 claude- 开头、正好含一个已知简称的；都不含时认「claude-系列-数字」里的系列（新出的系列）；只报了简称本身的不算。 */
+export function shortOf(model: string, shorts: readonly string[] = CLAUDE_FALLBACK.模型): string | undefined {
   const m = model.trim().toLowerCase()
   if (!m.startsWith('claude-') || m.length > 100) return undefined
   const hits = shorts.filter((s) => new RegExp(`(^|[-_.])${s}([-_.\\[]|$)`).test(m))
-  return hits.length === 1 ? hits[0] : undefined
+  if (hits.length) return hits.length === 1 ? hits[0] : undefined
+  return /^claude-([a-z]{2,20})-\d/.exec(m)?.[1]
 }
 
 /** 一行记录里 assistant 自己的 model（别的行、工具参数里的、合成的都不认）。 */
@@ -90,7 +91,7 @@ export async function scanClaudeModels(
   root: string,
   opts: { tailBytes?: number; maxFiles?: number; shorts?: readonly string[] } = {}
 ): Promise<ScanResult> {
-  const shorts = opts.shorts ?? FIXED_CHOICES.claude.模型
+  const shorts = opts.shorts ?? CLAUDE_FALLBACK.模型
   const found: ScanResult = {}
   try {
     const files = (await listLogs(path.join(root, 'projects'), LIMITS.maxDepth, LIMITS.maxEntries))

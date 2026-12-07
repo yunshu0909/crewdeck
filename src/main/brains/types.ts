@@ -76,6 +76,8 @@ export type BrainEvent =
   | { t: 'turn-end'; turnId: string; 状态: '完成' | '被打断' | '失败'; 错误?: string }
   | { t: 'error'; message: string }
   | { t: 'exit'; code: number | null }
+  /** 员工选的模型、思考等级不在这家这次报的列表里（下架了）：这一句照它自己的默认，带话那层在对话里说一声。 */
+  | { t: 'delisted'; 模型?: string; 思考?: string }
   /** 接上的会话其实已经没了（起来后才报找不到）：丢掉旧会话号，下一句新开一段、带交接要点。 */
   | { t: 'session-lost' }
 
@@ -110,6 +112,10 @@ export interface SendReceipt {
 
 export interface Brain {
   readonly id: BrainId
+  /** 这一组进程实际连的第三方供应商；官方模型没有这个值。 */
+  readonly provider?: string
+  /** 这一组进程实际用的原生模型名（第三方时）。 */
+  readonly providerModel?: string
   /** 起着的进程号（强行关掉 Crewdeck 后，下次启动据此清掉留下的旧进程）。 */
   readonly pid?: number
   /** 起进程、握手、查登录方式（不花额度）。 */
@@ -118,6 +124,10 @@ export interface Brain {
   probe?(cwd: string, resume?: string): Promise<void>
   /** 问这个模型支持哪些思考档位（DeepSeek Harness 用临时会话问，不碰正在聊的那条）；问不到返回 undefined。 */
   effortsFor?(model: string, cwd?: string): Promise<string[] | undefined>
+  /** 这个进程已经跟不上它自己的设置了（比如 DeepSeek 设置里的默认不在这个进程的目录里），发这一句前要重开。正在重读设置时等读完再答。 */
+  stale?(pick: BrainSetting): Promise<boolean>
+  /** 重新问一次它能选哪些模型（打开大脑面板时）；有变化经 info 事件推给面板。不开新会话、不打断正在聊的。 */
+  refreshModels?(): Promise<void>
   /** 开一个会话或接上次的。逐句接头等真开始后通过 turn-start 确认会话号。 */
   start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */

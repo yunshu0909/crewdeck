@@ -68,11 +68,12 @@ describe('0.8.12 #32 DeepSeek Harness 第三方模型的思考档位（假程序
     expect(f.read().filter((l) => l.类 === '开会话').length).toBe(news)
   })
 
-  it('E3 官方模型直接用已知四个档位，不额外起会话', async () => {
+  it('E3 官方模型的档位也问它（不写死）：用一条临时会话问一次，同一个只问一次', async () => {
     const { f } = await boot()
     const news = f.read().filter((l) => l.类 === '开会话').length
-    expect(await effortsOf('deepseek-flash', f.mark)).toEqual(['off', 'low', 'high', 'max'])
-    expect(f.read().filter((l) => l.类 === '开会话').length).toBe(news)
+    expect(await effortsOf('deepseek-v4-pro', f.mark)).toEqual(['off', 'low', 'high', 'max'])
+    expect(await effortsOf('deepseek-v4-pro', f.mark)).toEqual(['off', 'low', 'high', 'max'])
+    expect(f.read().filter((l) => l.类 === '开会话').length).toBe(news + 1)
   })
 
   it('E4 选千帆发一句：实际在用和实际档位都跟着换；选回官方又跟着回来', async () => {

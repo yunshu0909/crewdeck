@@ -7,10 +7,17 @@ import path from 'node:path'
 
 let dir: string | undefined
 const memory = new Map<string, unknown>()
+const afterDir: Array<() => void> = []
+
+/** 换状态目录时顺手清掉别的模块记在内存里的东西（额度页的「最近一次尝试」要跟着清）。 */
+export function afterQuotaDirReset(fn: () => void): void {
+  afterDir.push(fn)
+}
 
 export function setQuotaDir(d: string | undefined): void {
   dir = d
   memory.clear()
+  for (const fn of afterDir) fn()
 }
 
 /** 读一份：这次开着时记下过的优先（写盘失败也还在），没有再读盘；读不出当没有。 */

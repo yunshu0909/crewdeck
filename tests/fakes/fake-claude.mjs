@@ -89,6 +89,15 @@ const effort = () => {
   if (userDefaults) return model === 'fable' ? 'high' : 'medium'
   return settings.effortLevel ?? 'default'
 }
+const FIVE = ['low', 'medium', 'high', 'xhigh', 'max']
+const FAKE_MODELS = [
+  { value: 'default', resolvedModel: 'claude-opus-9-1', displayName: 'Default (recommended)', supportsEffort: true, supportedEffortLevels: FIVE },
+  { value: 'opus', resolvedModel: 'claude-opus-9-1', displayName: 'Opus 9.1', supportsEffort: true, supportedEffortLevels: FIVE },
+  { value: 'fable', resolvedModel: 'claude-fable-9-0', displayName: 'Fable 9.0', supportsEffort: true, supportedEffortLevels: FIVE },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-9-1', displayName: 'Sonnet 9.1', supportsEffort: true, supportedEffortLevels: FIVE },
+  { value: 'haiku', resolvedModel: 'claude-haiku-9-1', displayName: 'Haiku 9.1', supportsEffort: true, supportedEffortLevels: FIVE },
+  { value: 'claude-opus-8-8', resolvedModel: 'claude-opus-8-8', displayName: 'Opus 8.8', supportsEffort: true, supportedEffortLevels: FIVE }
+]
 let inited = false
 let current = null // 这一轮：{ id, stopped, timer, waiting: Map<request_id, fn> }
 let marks = 0
@@ -204,8 +213,12 @@ function pilot(text) {
 function runTurn(text) {
   current = { stopped: false, timer: null, waiting: new Map() }
   init()
-  // 额度页：FAKE_CLAUDE_RATE 是一份 rate_limit_info（JSON），每轮照真机先吐一行 rate_limit_event
-  if (process.env.FAKE_CLAUDE_RATE) out({ type: 'rate_limit_event', rate_limit_info: JSON.parse(process.env.FAKE_CLAUDE_RATE), uuid: crypto.randomUUID(), session_id: session })
+  // 额度页：FAKE_CLAUDE_RATE 是一份 rate_limit_info（JSON），每轮照真机先吐一行 rate_limit_event；
+  // FAKE_CLAUDE_RATE_FILE 每次现读这个文件，用来演「员工干着活，额度变了」
+  const rate = process.env.FAKE_CLAUDE_RATE_FILE && fs.existsSync(process.env.FAKE_CLAUDE_RATE_FILE)
+    ? fs.readFileSync(process.env.FAKE_CLAUDE_RATE_FILE, 'utf8').trim()
+    : process.env.FAKE_CLAUDE_RATE
+  if (rate) out({ type: 'rate_limit_event', rate_limit_info: JSON.parse(rate), uuid: crypto.randomUUID(), session_id: session })
   if (process.env.FAKE_TASK_PILOT === '1' && pilot(text)) return
   if (text.includes('退出')) {
     speak('我先说半句……')
@@ -344,6 +357,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       current.waiting.delete(rid)
       fn(m.response?.response ?? {})
     }
+    return
+  }
+  // 「初始化」：照真机 2.1.325 回它能用的模型（简称、实际版本、思考档位）。
+  // 默认照旧版不回 models（老测试走「读记录」那条路）；FAKE_CLAUDE_LIST=1 回下面这份，FAKE_CLAUDE_MODELS_FILE 换一份（每次现读，测出新模型、下架）。
+  if (m.type === 'control_request' && m.request?.subtype === 'initialize') {
+    log({ 类: '初始化', 参数: argv })
+    const file = process.env.FAKE_CLAUDE_MODELS_FILE
+    const models = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : FAKE_MODELS
+    const response = process.env.FAKE_CLAUDE_NO_MODELS === '1' || (!file && process.env.FAKE_CLAUDE_LIST !== '1') ? { commands: [] } : { commands: [], models }
+    out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } })
     return
   }
   if (m.type === 'control_request' && m.request?.subtype === 'get_settings') {

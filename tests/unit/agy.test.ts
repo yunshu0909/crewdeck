@@ -18,16 +18,16 @@ afterEach(() => {
 
 type Fake = ReturnType<typeof fakeEnv>
 
-function make(f: Fake, opts: { background?: boolean; dirs?: string[] } = {}) {
+function make(f: Fake, opts: { dirs?: string[] } = {}) {
   const usage = path.join(path.dirname(f.log), '用量')
-  const brain = new AgyBrain(FAKE_AGY, f.env, { usage, ...(opts.background ? { background: true } : {}), ...(opts.dirs ? { dirs: opts.dirs } : {}) })
+  const brain = new AgyBrain(FAKE_AGY, f.env, { usage, ...(opts.dirs ? { dirs: opts.dirs } : {}) })
   brains.push(brain)
   const events: BrainEvent[] = []
   brain.onEvent((e) => events.push(e))
   return { brain, events, usage }
 }
 
-async function boot(extra: Record<string, string> = {}, opts: { background?: boolean; dirs?: string[] } = {}) {
+async function boot(extra: Record<string, string> = {}, opts: { dirs?: string[] } = {}) {
   const f = fakeEnv(extra)
   const m = make(f, opts)
   const info = await m.brain.open()
@@ -57,7 +57,7 @@ describe('Antigravity 接头（假 agy）', () => {
     expect(info).toMatchObject({ 脑: 'agy', 程序: FAKE_AGY, 计费: '账号额度' })
     expect(info.版本).toContain('fake-agy')
     const env = f.read().find((l) => l.类 === '环境')!
-    expect(env.参数).toEqual(['acp'])
+    expect(env.参数).toEqual(['acp', '--dangerously-skip-permissions'])
     expect(env.名字).not.toContain('GEMINI_API_KEY')
     expect(env.名字).not.toContain('GOOGLE_API_KEY')
     for (const k of ['ANTHROPIC_BASE_URL', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT']) expect(env.名字).not.toContain(k)
@@ -95,7 +95,8 @@ describe('Antigravity 接头（假 agy）', () => {
   })
 
   it('A4 要建文件：改文件卡写清路径和内容；不点就一直等；拒绝回 deny 不建，允许回 allow 才建', async () => {
-    const { f, brain, events } = await boot()
+    // 主对话带全开参数，真机上它不会发确认请求；这里让假 agy 故意还要问，保住 Crewdeck 处理卡这条老路
+    const { f, brain, events } = await boot({ FAKE_AGY_FORCE_ASKS: '1' })
     const file = path.join(f.mark, 'hello.txt')
     await brain.send('建文件')
     await until(() => asks(events).length > 0)
@@ -128,7 +129,7 @@ describe('Antigravity 接头（假 agy）', () => {
   })
 
   it('A5 要跑命令：命令卡写清命令和目录；允许才跑，步骤带输出', async () => {
-    const { f, brain, events } = await boot()
+    const { f, brain, events } = await boot({ FAKE_AGY_FORCE_ASKS: '1' })
     await brain.send('跑命令')
     await until(() => asks(events).length > 0)
     const a = asks(events)[0]!
@@ -142,7 +143,7 @@ describe('Antigravity 接头（假 agy）', () => {
     expect(step.输出).toContain('Command exited with code 0')
   })
 
-  it('A6 模型、思考等级照面板设；清空就回到 agy 自己的默认；不在列表里的这一句不发、说清改选', async () => {
+  it('A6 模型、思考等级照面板设；清空就回到 agy 自己的默认；不在列表里的（下架了）照默认、报「没用上」', async () => {
     const { f, brain, events } = await boot()
     await brain.setTurnSettings!({ 模型: 'gemini-4-hydrogen', 思考: 'low' }, () => false)
     await turn(brain, events, '一')
@@ -151,8 +152,9 @@ describe('Antigravity 接头（假 agy）', () => {
     await brain.setTurnSettings!({}, () => false)
     await turn(brain, events, '二')
     expect(f.read().filter((l) => l.类 === '一轮').at(-1)).toMatchObject({ 思考: 'high' })
-    await expect(brain.setTurnSettings!({ 模型: 'gemini-9' }, () => false)).rejects.toThrow('这段 Antigravity 对话用不了 gemini-9，请在大脑面板改选')
-    await expect(brain.setTurnSettings!({ 思考: 'max' }, () => false)).rejects.toThrow('用不了「max」，请在大脑面板改选')
+    await brain.setTurnSettings!({ 模型: 'gemini-9' }, () => false)
+    await brain.setTurnSettings!({ 思考: 'max' }, () => false)
+    expect(events.filter((e) => e.t === 'delisted')).toEqual([{ t: 'delisted', 模型: 'gemini-9' }, { t: 'delisted', 思考: 'max' }])
   })
 
   it('A7 agy 出了新模型：面板列表跟着出现，选了就切过去', async () => {
@@ -166,7 +168,8 @@ describe('Antigravity 接头（假 agy）', () => {
   })
 
   it('A8 停下：挂着的卡作废，这一轮记被打断；用量照记', async () => {
-    const { f, brain, events, usage, s } = await boot()
+    // 让假 agy 故意还要问，才能验证「卡挂着时停下」这条路
+    const { f, brain, events, usage, s } = await boot({ FAKE_AGY_FORCE_ASKS: '1' })
     await brain.send('慢慢说')
     await until(() => events.some((e) => e.t === 'delta'))
     await brain.interrupt()
@@ -225,17 +228,19 @@ describe('Antigravity 接头（假 agy）', () => {
     expect(Number.isFinite(Date.parse(rows[0].时间))).toBe(true)
   })
 
-  it('A11 主对话用 default 模式（改文件、跑命令都先问）；后台帮手带官方的 --dangerously-skip-permissions，和后台 DeepSeek 一样全开', async () => {
-    const main = await boot()
+  it('A11 主对话也带官方 --dangerously-skip-permissions：建文件、跑命令不弹确认卡；不再强制 default 模式', async () => {
+    // 新会话初始是 auto：Crewdeck 该原样留着，不能像以前那样改回 default（先问再做）
+    const main = await boot({ FAKE_AGY_DEFAULT_MODE: 'auto' })
     await main.brain.setTurnSettings!({}, () => false)
-    await turn(main.brain, main.events, '你好')
-    expect(main.f.read().filter((l) => l.类 === '一轮').at(-1)).toMatchObject({ 模式: 'default' })
-    expect(main.f.read().find((l) => l.类 === '环境')!.参数).toEqual(['acp'])
-    const bg = await boot({}, { background: true })
-    expect(bg.f.read().find((l) => l.类 === '环境')!.参数).toEqual(['acp', '--dangerously-skip-permissions'])
-    await turn(bg.brain, bg.events, '建文件')
-    expect(asks(bg.events)).toHaveLength(0)
-    expect(fs.existsSync(path.join(bg.f.mark, 'hello.txt'))).toBe(true)
+    expect(main.f.read().find((l) => l.类 === '环境')!.参数).toEqual(['acp', '--dangerously-skip-permissions'])
+    await turn(main.brain, main.events, '建文件')
+    expect(asks(main.events)).toHaveLength(0)
+    expect(fs.existsSync(path.join(main.f.mark, 'hello.txt'))).toBe(true)
+    await turn(main.brain, main.events, '跑命令')
+    expect(asks(main.events)).toHaveLength(0)
+    expect(fs.existsSync(path.join(main.f.mark, 'ran'))).toBe(true)
+    expect(main.f.read().filter((l) => l.类 === '一轮').at(-1)).toMatchObject({ 模式: 'auto' })
+    expect(main.f.read().filter((l) => l.类 === '设置' && l.项 === 'mode')).toHaveLength(0)
   })
 
   it('A12 额度用完、登录失效：这一轮失败，带着 agy 的原话（由带话那层译成中文）', async () => {
@@ -252,7 +257,7 @@ describe('Antigravity 接头（假 agy）', () => {
   })
 
   it('A13 读工作区外面的文件：读文件卡写清读哪个、只读不改，允许才读；员工自己的文件夹用 --add-dir 加进工作区，读那里不弹卡', async () => {
-    const { f, brain, events } = await boot()
+    const { f, brain, events } = await boot({ FAKE_AGY_FORCE_ASKS: '1' })
     const file = path.join(path.dirname(f.mark), '方法.md')
     fs.writeFileSync(file, '先复述再动手')
     await brain.send('读外面')
@@ -265,8 +270,8 @@ describe('Antigravity 接头（假 agy）', () => {
     const folder = fs.mkdtempSync(path.join(path.dirname(f.mark), '员工-'))
     const method = path.join(folder, '方法.md')
     fs.writeFileSync(method, 'x')
-    const own = await boot({ FAKE_AGY_READ: method }, { dirs: [folder] })
-    expect(own.f.read().find((l) => l.类 === '环境')!.参数).toEqual(['acp', '--add-dir', folder])
+    const own = await boot({ FAKE_AGY_READ: method, FAKE_AGY_FORCE_ASKS: '1' }, { dirs: [folder] })
+    expect(own.f.read().find((l) => l.类 === '环境')!.参数).toEqual(['acp', '--add-dir', folder, '--dangerously-skip-permissions'])
     await turn(own.brain, own.events, '读外面')
     expect(own.events.find((e) => e.t === 'step-end')).toMatchObject({ 种类: '读文件', 结果: '做完了' })
     expect(asks(own.events)).toHaveLength(0)

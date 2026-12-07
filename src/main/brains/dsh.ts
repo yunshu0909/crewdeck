@@ -5,7 +5,7 @@ import readline from 'node:readline'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
-import { DSH_DEFAULT_MODEL, DSH_EFFORTS, DSH_MODELS, type BrainSetting } from '../employees/brain-settings'
+import { DSH_DEFAULT_MODEL, DSH_OFFICIAL, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
 import type { WatchProcess } from '../tasks/processes'
@@ -18,9 +18,10 @@ type ConfigValue = { value?: string; name?: string; options?: ConfigValue[] }
 type ConfigGroup = { group?: string; name?: string; options?: ConfigValue[] }
 type ConfigOption = { id?: string; currentValue?: string; options?: Array<ConfigValue | ConfigGroup> }
 type ConfigState = { configOptions?: ConfigOption[] }
-const DSH_PROVIDER = 'deepseek-official'
+const DSH_PROVIDER = DSH_OFFICIAL
 const QIANFAN_PROVIDER = 'baiduqianfan'
-const OFFICIAL_EFFORTS = ['off', 'low', 'high', 'max']
+// 模型、档位的值原样交回给它：只收字母数字和 . _ -（不写死有哪些，列表全用它报的）
+const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const IMAGE_PROVIDERS = new Set([DSH_PROVIDER, QIANFAN_PROVIDER])
 const CONFIG_TIMEOUT_MS = 6000
 /** 回「结束」后等输出安静多久再收这一轮（新版最后一段话可能随后才到）。 */
@@ -70,13 +71,9 @@ function routeOf(value?: string): Route | undefined {
   }
 }
 
-/** 内部模型键：官方已知模型沿用裸 id（旧设置不用迁），别家把两段各自编码再用 / 隔开，含 / 或 : 也不会撞。 */
+/** 内部模型键：官方的用裸 id（旧设置不用迁；以前存成「官方/型号」的读设置时已换成裸 id），别家把两段各自编码再用 / 隔开，含 / 或 : 也不会撞。 */
 function modelKey(provider: string, model: string): string {
-  return provider === DSH_PROVIDER && DSH_MODELS.some((m) => m.id === model) ? model : `${encodeURIComponent(provider)}/${encodeURIComponent(model)}`
-}
-
-function friendlyName(provider: string, model: string): string | undefined {
-  return provider === DSH_PROVIDER ? DSH_MODELS.find((m) => m.id === model)?.名字 : undefined
+  return provider === DSH_PROVIDER && SAFE.test(model) ? model : `${encodeURIComponent(provider)}/${encodeURIComponent(model)}`
 }
 
 function billingOf(provider?: string): BrainInfo['计费'] {
@@ -92,22 +89,54 @@ export interface DshPaths {
   patch: string
   /** 它自己的凭据文件位置（只看在不在，不读）。 */
   credentials: string
-  /** 桌面版那层配置（只读底座，整层最后叠在它后面的是 Crewdeck 自己的覆盖层）。 */
+  /** 桌面版那层配置（只读底座，整层最后叠在它后面的是 Crewdeck 自己的覆盖层）。接头建好时文件可能还没有；
+   *  每次读配置、起进程前现看它在不在，出现了就跟上，不用重开 Crewdeck。 */
   desktopPatch?: string
 }
 
-/** 覆盖层：凭据文件在哪、模型用 flash、权限全开。不写钥匙。 */
-export function dshPatch(credentials: string): string {
+/** 它自己设置里的默认模型和思考等级（「agent-default-model」那一项）。 */
+export type DshDefault = { provider: string; model: string; effort?: string }
+/** 读默认的结果：读到了 / 确认没有这一项（官方兜底）/ 有这一项但读不懂或读不了（不能猜）。 */
+type DshDefaultRead = { state: 'found'; value: DshDefault } | { state: 'none' } | { state: 'invalid' }
+
+// 供应商、模型名都照它报的收；`@` 开头的模型 ID（有的供应商这样写）也要认，别把合法的第三方默认判成读不懂。
+const DEFAULT_PART = /^[A-Za-z0-9@][A-Za-z0-9@._:/-]{0,127}$/
+
+/** 从 `dsh --dump-config` 打出的整份配置里只取「默认模型」那一项（供应商、模型、思考等级）；别的一概不看、不留。 */
+function readDefaultFromDump(dump: string): DshDefaultRead {
+  const lines = dump.split('\n')
+  const start = lines.findIndex((l) => l.trim() === '- id: agent-default-model')
+  if (start < 0) return { state: 'none' }
+  const found: Record<string, string> = {}
+  for (const line of lines.slice(start + 1)) {
+    if (/^- /.test(line) || /^#/.test(line)) break
+    const m = /^\s+(provider|model|reasoningEffort):\s*(.+?)\s*$/.exec(line)
+    if (m) found[m[1]!] = m[2]!.replace(/^(['"])(.*)\1$/, '$2')
+  }
+  const { provider, model, reasoningEffort } = found
+  // 这一项在、但供应商或模型读不懂：不能当成「没设默认」去走官方按量
+  if (!provider || !model || !DEFAULT_PART.test(provider) || !DEFAULT_PART.test(model)) return { state: 'invalid' }
+  return { state: 'found', value: { provider, model, ...(reasoningEffort && SAFE.test(reasoningEffort) ? { effort: reasoningEffort } : {}) } }
+}
+
+/** 只认可用的默认；没有这一项或读不懂都返回 undefined（要区分这两种情况的调用者用 readDefaultFromDump）。 */
+export function defaultFromDump(dump: string): DshDefault | undefined {
+  const got = readDefaultFromDump(dump)
+  return got.state === 'found' ? got.value : undefined
+}
+
+/** 覆盖层：凭据文件在哪、起步模型（它自己设置里的默认；读不到用官方 flash）、权限全开。不写钥匙。 */
+export function dshPatch(credentials: string, start?: DshDefault): string {
   return [
-    '# Crewdeck 生成：告诉 DeepSeek Harness 它自己的凭据文件在哪（Crewdeck 不读这个文件），模型用 flash',
+    '# Crewdeck 生成：告诉 DeepSeek Harness 它自己的凭据文件在哪（Crewdeck 不读这个文件），起步模型用它自己设置里的默认',
     '- id: credentials',
     '  config:',
     `    path: ${JSON.stringify(credentials)}`,
     '    watch: false',
     '- id: acp',
     '  config:',
-    `    provider: ${DSH_PROVIDER}`,
-    `    model: ${DSH_DEFAULT_MODEL}`,
+    `    provider: ${JSON.stringify(start?.provider ?? DSH_PROVIDER)}`,
+    `    model: ${JSON.stringify(start?.model ?? DSH_DEFAULT_MODEL)}`,
     '# 权限全开（和你在终端里全开一样）；什么事要停下问你，由员工自己的说明和插件定',
     '- id: permission',
     '  config:',
@@ -167,6 +196,16 @@ export class DshBrain implements Brain {
   private effortSessionId?: string
   /** 上一次设值超时/没回完整：下一句不许凭旧缓存跳过设置。 */
   private settingsUncertain = false
+  /** 它自己设置里的默认模型和等级（读不到是 undefined）。 */
+  private ownDefault?: DshDefault
+  /** 上一次读它设置里的默认：读到了、确认没这一项（官方兜底）、还是读不懂/读不了；没读过是 undefined。 */
+  private defaultRead?: 'found' | 'none' | 'fail'
+  /** 上次读默认时桌面层文件的样子（不存在 / inode:size:mtime / 查不了）；发现你后来又改了就要重读。 */
+  private desktopSeen?: string
+  /** 正在读它默认配置的那个子进程（关接头时一起关）。 */
+  private dumping?: ReturnType<typeof execFile>
+  /** 打开面板时正在重新问目录：这一句的设置等它问完再设，免得被它设回的旧值盖掉。 */
+  private refreshing?: Promise<void>
 
   constructor(
     private program: string,
@@ -220,11 +259,95 @@ export class DshBrain implements Brain {
     })
   }
 
+  /** 桌面版那层配置现在是什么样：确认不存在、确认在（带文件指纹）、还是查不了。
+   *  只有 ENOENT 才算「没配过桌面版」；权限这类查不了不能当成没配，否则会漏掉 --patch、读到官方默认。 */
+  private desktopLayer(): { state: 'missing' | 'present' | 'unknown'; stamp: string } {
+    const file = this.paths.desktopPatch
+    if (!file) return { state: 'missing', stamp: 'missing' }
+    try {
+      const st = fs.statSync(file)
+      if (!st.isFile()) return { state: 'unknown', stamp: 'unknown' }
+      return { state: 'present', stamp: `${st.ino}:${st.size}:${st.mtimeMs}` }
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT'
+        ? { state: 'missing', stamp: 'missing' }
+        : { state: 'unknown', stamp: 'unknown' }
+    }
+  }
+
+  /** 读一次它自己设置里的默认（`dsh --dump-config`，只取「默认模型」那一项；整份配置不记不存）。
+   *  读之前和回执到达时各看一次桌面层文件：中途新建、删除、替换了就丢掉这次结果重读，
+   *  免得把旧命令读到的官方默认记到刚写好的千帆配置名下。读不懂、读不了的都记成没读通，不猜。 */
+  private async readOwnDefault(): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = this.desktopLayer()
+      if (before.state === 'unknown') {
+        this.defaultRead = 'fail'
+        this.desktopSeen = before.stamp
+        return
+      }
+      const desktop = before.state === 'present' ? this.paths.desktopPatch : undefined
+      const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--dump-config']
+      const got = await new Promise<{ err?: Error; out: string }>((resolve) => {
+        const child = execFile(this.program, args, { env: { ...brainEnv(this.env), DSH_HOME: this.paths.home }, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+          if (this.dumping === child) this.dumping = undefined
+          resolve({ err: err ?? undefined, out: String(out) })
+        })
+        this.dumping = child
+      })
+      const after = this.desktopLayer()
+      if (after.state === 'unknown') {
+        this.defaultRead = 'fail'
+        this.desktopSeen = after.stamp
+        return
+      }
+      if (after.state !== before.state || after.stamp !== before.stamp) continue
+      if (got.err) {
+        this.defaultRead = 'fail'
+        // 桌面层没了还读失败：别留着上一次从桌面层读到的默认（那会跟它现在的设置不一致）
+        if (before.state === 'missing') this.ownDefault = undefined
+      } else {
+        const parsed = readDefaultFromDump(got.out)
+        this.defaultRead = parsed.state === 'invalid' ? 'fail' : parsed.state
+        this.ownDefault = parsed.state === 'found' ? parsed.value : undefined
+      }
+      this.desktopSeen = before.stamp
+      return
+    }
+    // 连着两次读的中途桌面层都在变：这次结果不可信，按没读通处理（发话前会提示）
+    this.defaultRead = 'fail'
+    this.desktopSeen = this.desktopLayer().stamp
+  }
+
+  /** 这一句可能要用默认模型时，确认读到的默认就是现在的：桌面层文件变了或还没读通就重读；
+   *  重读还不行、而桌面层文件确实在，就停发并提示——宁可这一句没发出去，也不猜着走官方按量扣钱。 */
+  private async ensureDefaultFresh(pick: BrainSetting): Promise<void> {
+    if (pick.模型) return
+    const layer = this.desktopLayer()
+    if (layer.state === 'unknown') throw new Error('读不到 DeepSeek 桌面版的配置文件，这一句先没发：请检查它的读取权限后再试')
+    // 读失败过就每句都再试一次：临时故障过去后，不用打开面板也能直接恢复发送
+    if (this.defaultRead === 'fail' || layer.stamp !== this.desktopSeen) await this.readOwnDefault()
+    // 读失败一律停发：分不清是「没配桌面版」还是「配置读不了/读不懂」，后者可能正是一个第三方默认，不能猜着走官方按量
+    if (this.defaultRead === 'fail') {
+      throw new Error('读不到 DeepSeek 当前的默认模型，这一句先没发（免得误走官方按量计费）：请先检查桌面版的默认模型，或在大脑面板里手动选一个模型后再发')
+    }
+  }
+
   async open(): Promise<BrainInfo> {
     if (this.infoCache && this.proc) return this.infoCache
     fs.mkdirSync(this.paths.home, { recursive: true })
+    // 起步模型写成它自己设置里的默认（老板 2026-12-06 选的：没手选模型的员工跟它的默认走）
+    await this.readOwnDefault()
+    // 读的这一会儿接头被关了：不再起它
+    if (this.closed) throw new Error('DeepSeek Harness 没在运行')
+    try {
+      fs.writeFileSync(this.paths.patch, dshPatch(this.paths.credentials, this.ownDefault))
+    } catch {
+      // 写不上照用原来那份覆盖层；每句发话前照样设成默认
+    }
     const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
-    const args = ['--profile', 'acp', ...(this.paths.desktopPatch ? ['--patch', this.paths.desktopPatch] : []), '--patch', this.paths.patch]
+    const desktop = this.desktopLayer().state === 'present' ? this.paths.desktopPatch : undefined
+    const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--patch', this.paths.patch]
     this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
@@ -247,14 +370,8 @@ export class DshBrain implements Brain {
     this.canImage = init?.agentCapabilities?.promptCapabilities?.image === true
     // 钥匙：只看它自己的凭据文件在不在，不打开
     const 登录 = fs.existsSync(this.paths.credentials) ? 'DeepSeek 钥匙（它自己存的）' : '没登录'
-    this.modelChoices = new Map(DSH_MODELS.map((m) => [m.id, {
-      key: m.id,
-      value: JSON.stringify([DSH_PROVIDER, m.id]),
-      provider: DSH_PROVIDER,
-      providerName: 'DeepSeek',
-      model: m.id,
-      name: m.名字
-    }]))
+    // 列表全等它目录里报的（开会话、接会话时回来）；之前面板写「正在读」
+    this.modelChoices = new Map()
     this.infoCache = {
       脑: 'dsh',
       程序: this.program,
@@ -262,7 +379,7 @@ export class DshBrain implements Brain {
       登录,
       目录已加载: false,
       计费: '按量扣钱',
-      ...(登录 === '没登录' ? {} : { 可选模型: DSH_MODELS.map((m) => ({ ...m, 组: 'DeepSeek', 组id: DSH_PROVIDER, 思考: OFFICIAL_EFFORTS, 档位: '有' as const, 确认: true })) })
+      ...(登录 === '没登录' ? {} : { 可选模型: [] })
     }
     return this.infoCache
   }
@@ -304,8 +421,6 @@ export class DshBrain implements Brain {
   async effortsFor(model: string, cwd?: string): Promise<string[] | undefined> {
     const choice = this.modelChoices?.get(model)
     if (!choice) return undefined
-    // 官方沿用它自己的四个，不多问一次
-    if (choice.provider === DSH_PROVIDER) return OFFICIAL_EFFORTS
     if (this.effortCache.has(model)) {
       const list = this.effortCache.get(model)!
       this.publishEfforts(model, list, list.length ? '有' : '无')
@@ -342,7 +457,7 @@ export class DshBrain implements Brain {
         const reasoning = opts.find((o) => o.id === 'reasoning_effort')
         list = (reasoning?.options ?? []).flatMap((x) => {
           const v = (x as ConfigValue).value
-          return v && DSH_EFFORTS.includes(v) ? [v] : []
+          return v && SAFE.test(v) ? [v] : []
         })
       }
     } catch {
@@ -443,7 +558,7 @@ export class DshBrain implements Brain {
         const route = routeOf(option.value)
         if (!route || !option.value) continue
         const key = modelKey(route.provider, route.model)
-        const name = friendlyName(route.provider, route.model) ?? ((option.name ?? '').trim() || route.model)
+        const name = (option.name ?? '').trim() || route.model
         choices.set(key, {
           key,
           value: option.value,
@@ -463,25 +578,23 @@ export class DshBrain implements Brain {
     this.actualProvider = current?.provider ?? currentRoute?.provider
     this.actualProviderName = current?.providerName
     this.actualEffort = reasoning?.currentValue
-    this.efforts = (reasoning?.options ?? []).flatMap((x) => (x as ConfigValue).value && DSH_EFFORTS.includes((x as ConfigValue).value!) ? [(x as ConfigValue).value!] : [])
+    this.efforts = (reasoning?.options ?? []).flatMap((x) => (x as ConfigValue).value && SAFE.test((x as ConfigValue).value!) ? [(x as ConfigValue).value!] : [])
     if (!this.infoCache) return true
     const 可选模型 = [...choices.values()].map((choice) => {
-      // 不是当前模型时 DSH 没报它的等级：官方两个照旧列已知的；别家用之前专门问过的结果，没问过就先空着
+      // 不是当前模型时 DSH 没报它的等级：用之前专门问过的结果，没问过就先空着（官方的也一样问，不写死）
       const asked = this.effortCache.get(choice.key)
-      const list = choice.key === this.actualKey ? this.efforts : choice.provider === DSH_PROVIDER ? OFFICIAL_EFFORTS : asked ?? []
+      const list = choice.key === this.actualKey ? this.efforts : asked ?? []
       const 档位: '有' | '无' | '没问到' | undefined = choice.key === this.actualKey
         ? list.length ? '有' : '无'
-        : choice.provider === DSH_PROVIDER
-          ? '有'
-          : asked
-            ? asked.length ? '有' : '无'
-            : this.effortFailed.has(choice.key) ? '没问到' : undefined
+        : asked
+          ? asked.length ? '有' : '无'
+          : this.effortFailed.has(choice.key) ? '没问到' : undefined
       return {
         id: choice.key,
         名字: choice.name,
         组: choice.providerName,
         组id: choice.provider,
-        ...(choice.key === DSH_DEFAULT_MODEL ? { 默认: true } : {}),
+        ...(choice.key === this.defaultKey() ? { 默认: true } : {}),
         思考: list,
         档位,
         确认: choice.key === this.actualKey
@@ -506,14 +619,76 @@ export class DshBrain implements Brain {
     return true
   }
 
+  /** 它设置里的默认（重读到的）不在这个进程的目录里（比如你刚在桌面版加了新供应商并设成默认），没手选模型的这一句要重开它才走得到。
+   *  打开面板那次重读还没完：先等它读完再判（不然这一句会照旧默认走）。
+   *  这一句没手选、或手选已经不在目录里（要退到默认）：先把默认读到当下，再判要不要重开。 */
+  async stale(pick: BrainSetting): Promise<boolean> {
+    if (this.refreshing) await this.refreshing
+    const picked = !!(pick.模型 && this.modelChoices?.has(pick.模型))
+    if (!picked) await this.ensureDefaultFresh(pick.模型 ? {} : pick)
+    if (!this.modelChoices?.size) return true
+    if (!this.ownDefault) return false
+    return !picked && !this.modelChoices.has(this.defaultKey())
+  }
+
+  /** 没选模型时用哪个：它自己设置里的默认；读不到时用官方 flash（以前的做法）。 */
+  private defaultKey(): string {
+    return this.ownDefault ? modelKey(this.ownDefault.provider, this.ownDefault.model) : DSH_DEFAULT_MODEL
+  }
+
+  /** 打开大脑面板时重新问一次目录：在已有的会话上把一项设成它现在的值（不改任何东西），读回执里的目录；不另开会话。 */
+  refreshModels(): Promise<void> {
+    if (this.refreshing) return this.refreshing
+    const sessionId = this.sessionId ?? this.probeSessionId ?? this.probeResume
+    if (!this.proc) return Promise.resolve()
+    // 顺带重读它自己设置里的默认（你在 DeepSeek 桌面版改了默认，下一句就跟上）
+    if (!sessionId || !this.modelChoices?.size) {
+      this.refreshing = this.readOwnDefault().finally(() => { this.refreshing = undefined })
+      return this.refreshing
+    }
+    // 问失败过、问过的档位也重新问（它可能加了、减了档位）
+    this.effortFailed.clear()
+    this.effortCache.clear()
+    const current = this.actualKey ? this.modelChoices.get(this.actualKey) : undefined
+    // 改模型会清掉等级覆盖，所以有等级时设等级（设回原值），没有等级才设模型
+    const [configId, value] = this.actualEffort && this.efforts.includes(this.actualEffort)
+      ? ['reasoning_effort', this.actualEffort]
+      : current ? ['model', current.value] : []
+    if (!configId || !value) return Promise.resolve()
+    this.refreshing = this.readOwnDefault()
+      .then(() => this.call<ConfigState>('session/set_config_option', { sessionId, configId, value }, CONFIG_TIMEOUT_MS))
+      .then((state) => { if (!this.closed && (this.sessionId ?? this.probeSessionId ?? this.probeResume) === sessionId) this.applyConfigState(state) }, () => {
+        // 设回原值被拒（多半是正在用的那一项下架了）：下一句先重设模型拿到新目录，再判下架
+        this.settingsUncertain = true
+      })
+      .finally(() => { this.refreshing = undefined })
+    return this.refreshing
+  }
+
   async setTurnSettings(pick: BrainSetting, stopped: () => boolean): Promise<void> {
+    if (this.refreshing) await this.refreshing
+    // 这一句没手选：先把默认读到当下；手选的在下面判出下架、要退到默认时再读（见 gone.模型）
+    await this.ensureDefaultFresh(pick)
     if (!this.modelChoices?.size) {
       if (pick.模型 || pick.思考) throw new Error('DeepSeek 没有返回可用的模型，请在大脑面板清空选择后重试')
-      return
+      throw new Error('DeepSeek 还没拿到它当前的默认模型，这一句先没发：请打开大脑面板确认模型后再发')
     }
-    const model = pick.模型 ?? DSH_DEFAULT_MODEL
+    const gone: { 模型?: string; 思考?: string } = {}
+    // 选的模型不在它这次报的目录里（下架了）：这一句用它的默认，说一声；等级也一起退回默认（不知道默认模型支不支持）
+    if (pick.模型 && !this.modelChoices.has(pick.模型)) gone.模型 = pick.模型
+    if (gone.模型) await this.ensureDefaultFresh({})
+    const want = this.defaultKey()
+    // 这一句要用默认（没手选，或手选下架了）：默认模型必须确实在它这次报的目录里；确认不了就停发，
+    // 不再退到这段会话当前在用的模型（那可能是另一个计费账户）。
+    if ((!pick.模型 || gone.模型) && !this.modelChoices.has(want)) {
+      throw new Error('DeepSeek 当前的默认模型不在它报的列表里，这一句先没发：请打开大脑面板重试，或手动选一个模型后再发')
+    }
+    const model = gone.模型 ? want : pick.模型 ?? want
     const choice = this.modelChoices.get(model)
-    if (!choice) throw new Error(`这段 DeepSeek 对话用不了 ${model}，请在大脑面板改选`)
+    if (!choice) throw new Error('DeepSeek 没有返回可用的模型，请在大脑面板清空选择后重试')
+    // 用的是它的默认模型、等级也没选：照它设置里的默认等级（它这个模型有这一档才设）
+    const ownEffort = !pick.思考 && choice.key === want ? this.ownDefault?.effort : undefined
+    let effortPick = pick.思考 ?? ownEffort
     const update = async (configId: string, value: string) => {
       try {
         const state = await this.call<ConfigState>('session/set_config_option', { sessionId: this.sessionId, configId, value }, CONFIG_TIMEOUT_MS)
@@ -526,16 +701,25 @@ export class DshBrain implements Brain {
     }
     try {
       // 原生操作即使选回同一个型号，也会清掉之前的等级覆盖。
-      if (this.settingsUncertain || this.actualKey !== model || (!pick.思考 && (!this.lastPick || this.lastPick.思考))) await update('model', choice.value)
+      const switched = this.settingsUncertain || this.actualKey !== choice.key || (!effortPick && (!this.lastPick || this.lastPick.思考))
+      if (switched) await update('model', choice.value)
       if (stopped()) return
-      if (this.actualKey !== model) throw new Error('DeepSeek 未确认已切换模型，请重试')
-      if (pick.思考 && !this.efforts.includes(pick.思考)) throw new Error(`这个 DeepSeek 模型用不了「${pick.思考}」，请在大脑面板改选`)
-      if (pick.思考 && (this.settingsUncertain || this.actualEffort !== pick.思考)) {
-        await update('reasoning_effort', pick.思考)
-        if (!stopped() && this.actualEffort !== pick.思考) throw new Error('DeepSeek 未确认已切换思考等级，请重试')
+      if (this.actualKey !== choice.key) throw new Error('DeepSeek 未确认已切换模型，请重试')
+      if (effortPick && !this.efforts.includes(effortPick)) {
+        // 这个模型的档位里没有选的那一档（下架了）：照它的默认档位，说一声（它设置里的默认等级不说）
+        if (effortPick !== ownEffort) gone.思考 = effortPick
+        effortPick = undefined
+        // 上一句设过等级（或不确定）：设一次模型把等级覆盖清掉，回到它的默认档位
+        if (!switched && (!this.lastPick || this.lastPick.思考)) await update('model', choice.value)
+        if (stopped()) return
+      }
+      if (effortPick && (this.settingsUncertain || this.actualEffort !== effortPick)) {
+        await update('reasoning_effort', effortPick)
+        if (!stopped() && this.actualEffort !== effortPick) throw new Error('DeepSeek 未确认已切换思考等级，请重试')
       }
       this.settingsUncertain = false
-      this.lastPick = pick
+      this.lastPick = { ...(gone.模型 ? {} : pick.模型 ? { 模型: pick.模型 } : {}), ...(effortPick ? { 思考: effortPick } : {}) }
+      if (gone.模型 || gone.思考) this.emit({ t: 'delisted', ...gone })
     } catch (e) {
       this.lastPick = undefined
       if (!stopped()) throw e
@@ -642,6 +826,7 @@ export class DshBrain implements Brain {
     if (this.closed) return
     this.closed = true
     try {
+      this.dumping?.kill()
       this.proc?.stdin.end()
       this.proc?.kill()
     } catch {

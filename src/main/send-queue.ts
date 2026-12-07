@@ -18,8 +18,12 @@ export interface QueueItem {
   text: string
   after: number
   files: StoredFile[]
+  /** 入队时用的接收方（official 或 供应商/模型）；出队时对不上就不发。 */
+  接收方?: string
   intent?: true
   reason?: string
+  /** 老板写下这句的时刻（ISO）：排队很久才送达时，用它算他是不是已经看过汇报。 */
+  at?: string
 }
 interface Saved {
   items: QueueItem[]
@@ -149,7 +153,7 @@ export class SendQueue {
     }))
   }
 
-  enqueue(text: string, files: Checked[], after: number): void {
+  enqueue(text: string, files: Checked[], after: number, 接收方?: string): void {
     if (!text.trim() && !files.length) throw new Error('消息是空的')
     const id = crypto.randomUUID()
     try {
@@ -160,7 +164,7 @@ export class SendQueue {
         fs.writeFileSync(dest, Buffer.from(file.数据, 'base64'), { mode: 0o600 })
         return { 名字: file.名字 }
       })
-      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after }] })
+      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after, at: new Date().toISOString() }] })
     } catch (err) {
       this.cleanup(id)
       throw err

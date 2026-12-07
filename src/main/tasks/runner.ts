@@ -3,20 +3,24 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { friendlyBrainError, turnOutcome, type TurnOutcome } from '../../shared/outcome'
 import { BRAIN_NAMES, type BrainId } from '../../shared/types'
-import type { Brain, BrainEvent } from '../brains/types'
+import type { Brain, BrainEvent, BrainInfo } from '../brains/types'
+import { fitClaudePick, type ClaudeChoices } from '../brains/claude-models'
 import { currentBrain, employeeIdentity } from '../brains/current'
 import { appendEntry, lastSeq, readLog, readTail } from '../conversation/log'
 import { redact } from '../conversation/redact'
-import { readBrainSettings } from '../employees/brain-settings'
+import { parsePick } from '../provider/guard'
+import { readBrainSettings, type BrainSetting } from '../employees/brain-settings'
 import { safePath } from '../employees/writer'
 import { resolveWorkDir, type Place } from '../paths'
 import { assertUsable } from '../service'
 import { tasksEnabled } from './enabled'
+import type { ModelCatalog } from './models'
 import { TaskProcesses, type ProcessOptions, type WatchProcess } from './processes'
 import type { UsageHooks } from '../usage/types'
 
 const QUIET_MS = 15 * 60 * 1000
 const EXIT_GRACE_MS = 2000
+const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 
 export interface TaskSession {
   brain: BrainId
@@ -33,6 +37,9 @@ export interface TaskRequest {
   cwd?: string
   /** 交给哪个大脑做；没写用员工本人的大脑。 */
   brain?: BrainId
+  /** 派活点名的模型、思考等级；没写跟员工在大脑面板给这家选的。 */
+  模型?: string
+  思考?: string
   remind?: () => void
 }
 
@@ -69,6 +76,11 @@ export class TaskRunner {
   private readonly now: () => number
   private readonly enabled: (brain: BrainId) => boolean
   private readonly usage?: UsageHooks
+  private readonly claudeModels?: () => ClaudeChoices
+  private readonly activity?: (employee: string) => void
+  private readonly progress?: (employee: string, uuid: string, rows: Array<{ 时间: string; 一句: string }>) => void
+  private readonly catalog?: Pick<ModelCatalog, 'noteInfo' | 'file'>
+  private readonly askClaude?: () => Promise<void>
   private timer?: NodeJS.Timeout
   private closing = false
   private recovery?: Promise<void>
@@ -80,11 +92,26 @@ export class TaskRunner {
     now?: () => number
     enabled?: (brain: BrainId) => boolean
     usage?: UsageHooks
+    /** Claude Code 报的模型列表（下架判断用）。 */
+    claudeModels?: () => ClaudeChoices
+    /** 帮手记了一条（说话、步骤、进度、收尾）：主进程据此刷新对话页的托盘。 */
+    activity?: (employee: string) => void
+    /** 帮手报的「进度：」句：写进台账，长任务里命令输出再多也不会把它挤出托盘。 */
+    progress?: (employee: string, uuid: string, rows: Array<{ 时间: string; 一句: string }>) => void
+    /** 模型表：帮手接头报的可选模型记一笔，点名错了告诉员工去哪查。 */
+    catalog?: Pick<ModelCatalog, 'noteInfo' | 'file'>
+    /** 重新问 Claude Code 能选哪些模型（点名 Claude 的模型、却从没问到过列表时问一次）。 */
+    askClaude?: () => Promise<void>
   } = {}) {
     this.processes = new TaskProcesses(place.state, options)
     this.now = options.now ?? Date.now
     this.enabled = options.enabled ?? tasksEnabled
     this.usage = options.usage
+    this.claudeModels = options.claudeModels
+    this.activity = options.activity
+    this.progress = options.progress
+    this.catalog = options.catalog
+    this.askClaude = options.askClaude
   }
 
   /** 清理外壳上次异常退出留下的、本机登记里可确认归属的进程。 */
@@ -167,6 +194,32 @@ export class TaskRunner {
     }
   }
 
+  /** 派活点名的模型或等级这家没有：说清是哪个、它现在能选哪些、完整的去哪查（不悄悄换）。 */
+  private namedMiss(kind: BrainId, named: BrainSetting, gone: { 模型?: string; 思考?: string }, list?: Array<{ id: string; 思考: string[] }>): string {
+    // 员工收到的通知只取前 360 字：先说结论、去哪查、怎么办，候选放最后，放不下的整个不列（不留半截名字）
+    const where = this.catalog ? `完整的可选模型见 ${this.catalog.file}。` : ''
+    const fix = '点名错了的这件撤掉，用对的名字另派。'
+    const fit = (head: string, label: string, items: string[]) => {
+      let out = `${head}${where}${fix}${label}`
+      let shown = 0
+      for (const id of items) {
+        const next = `${out}${shown ? '、' : ''}${id}`
+        if (next.length > 340) break
+        out = next
+        shown++
+      }
+      return shown < items.length ? `${out}${shown ? ' ' : ''}等 ${items.length} 个` : out
+    }
+    if (gone.模型) {
+      const ids = (list ?? []).map((m) => m.id)
+      const head = `派活点名的模型 ${gone.模型}，${BRAIN_NAMES[kind]} 现在报的可选模型里没有（写错了或下架了），这件没开工。`
+      return ids.length ? fit(head, '可选：', ids) : `${head}${where}${fix}它这次没列出可选模型。`
+    }
+    const levels = list?.find((m) => m.id === named.模型)?.思考 ?? []
+    const head = `派活点名的模型 ${named.模型} 没有思考等级 ${gone.思考}，这件没开工。`
+    return levels.length ? fit(head, '它可选的等级：', levels) : `${head}${where}${fix}它没报可选的等级。`
+  }
+
   async run(input: TaskRequest): Promise<TaskRunResult | undefined> {
     if (this.closing) return
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.uuid)) throw new Error('子活编号不对')
@@ -176,8 +229,10 @@ export class TaskRunner {
     // 这件活指定了大脑就用它，没写用员工现在的大脑；旧会话是别的大脑就不能接着用了
     const kind = input.brain ?? primary
     if (!this.enabled(kind)) return
-    const pick = readBrainSettings(employee.dir)[kind] ?? {}
-    // 交给别的大脑的活：每次开工前都核一遍面板选了模型，没选就停下说清，不悄悄用它的默认模型
+    // 派活点名了模型就用点名的（只写模型时等级照那家自己的设置，不搬面板里给别的模型选的等级）；没点名跟面板
+    const named: BrainSetting | undefined = input.模型 ? { 模型: input.模型, ...(input.思考 ? { 思考: input.思考 } : {}) } : undefined
+    const pick = named ?? readBrainSettings(employee.dir)[kind] ?? {}
+    // 交给别的大脑的活：没点名就每次开工前都核一遍面板选了模型，没选就停下说清，不悄悄用它的默认模型
     const unpicked = kind !== primary && !pick.模型
     const stale = !!input.resume && input.resume.brain !== kind
 
@@ -210,7 +265,27 @@ export class TaskRunner {
     const start = lastSeq(dir)
     const partial = new Map<string, string>()
     const log = (kind: Parameters<typeof appendEntry>[1], content: unknown) => {
-      if (sameEmployee()) appendEntry(dir, kind, content)
+      if (!sameEmployee()) return
+      const entry = appendEntry(dir, kind, content)
+      const rows: Array<{ 时间: string; 一句: string }> = []
+      // 用写进对话的那份（已打码）解析，别把原文带进台账和托盘
+      if (kind === '员工' && typeof entry.内容 === 'string') {
+        for (const line of entry.内容.split('\n')) {
+          const hit = PROGRESS_LINE.exec(line)
+          if (hit?.[1]?.trim()) rows.push({ 时间: entry.时间, 一句: hit[1].trim() })
+        }
+      } else if (kind === '过程') {
+        const c = (entry.内容 ?? {}) as { 种类?: string; 标题?: string }
+        if (c.种类 === '进度' && c.标题?.trim()) rows.push({ 时间: entry.时间, 一句: c.标题.trim() })
+      }
+      if (rows.length) {
+        try {
+          this.progress?.(input.employee, input.uuid, rows)
+        } catch {
+          // 台账写不下不挡帮手干活；托盘还能从对话里读到
+        }
+      }
+      this.activity?.(input.employee)
     }
     const end = (next: End) => {
       if (result) return
@@ -244,7 +319,24 @@ export class TaskRunner {
     this.lanes.set(input.uuid, lane)
     this.timer ??= setInterval(() => this.pulse(), 100)
     this.timer.unref()
+    // 设置这一句时大脑报的「没用上」（选的下架了）
+    let gone: { 模型?: string; 思考?: string } = {}
+    // 这家这次报的可选模型（开接头时和之后的 info）：记进模型表，点名错了列给员工
+    let listed: BrainInfo['可选模型']
+    const noteInfo = (info: BrainInfo) => {
+      if (info.可选模型?.length && info.目录已加载 !== false) listed = info.可选模型
+      try {
+        this.catalog?.noteInfo(info)
+      } catch {
+        // 模型表写不下不挡这一件活
+      }
+    }
     const onEvent = (event: BrainEvent) => {
+      if (event.t === 'info') noteInfo(event.info)
+      if (event.t === 'delisted') {
+        gone = { ...gone, ...(event.模型 ? { 模型: event.模型 } : {}), ...(event.思考 ? { 思考: event.思考 } : {}) }
+        return
+      }
       if (result) return
       if (!sameEmployee()) return end({ 状态: '失败', 错误: '员工文件夹已经换了' })
       lane.activity = this.now()
@@ -299,15 +391,18 @@ export class TaskRunner {
     const launch = async () => {
       // 按「原会话接不上」处理：调度会带上原交代新开一段，还算同一件事
       if (unpicked) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
+      if (kind === 'claude' && parsePick(pick.模型)) throw new Error('第三方模型一期不接后台活，先切成官方模型再派')
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
       brain = this.make(input.employee, kind, watched, token)
       brain.onEvent(onEvent)
       const info = await brain.open()
+      noteInfo(info)
       if (result) return
       if (info.登录 === '没登录') throw new Error('大脑没有登录')
       const resume = input.resume?.id
       const attach = await brain.start({
-        cwd: work, instructions: redact(input.instructions), ...pick,
+        // 点名的模型核过列表才设（发话前那一步），开会话时不带
+        cwd: work, instructions: redact(input.instructions), ...(named ? {} : pick),
         ...(resume ? { resume, requireResume: resume, confirmResume: true } : {})
       })
       if (result) return
@@ -324,7 +419,33 @@ export class TaskRunner {
       // 帮手用什么模型、思考等级由 Crewdeck 定死：和这位员工本人在大脑面板选的一样（主对话每轮也这样设）。
       // 设不上就不发话，不悄悄落回各家默认模型（曾因此走了别的计费账户）。
       // 发话前读最新的面板设置：接头启动这一会儿里改选了也跟上
-      if (brain.setTurnSettings) await brain.setTurnSettings(readBrainSettings(employee.dir)[kind] ?? {}, () => !!result)
+      if (brain.setTurnSettings) {
+        const latest = named ?? readBrainSettings(employee.dir)[kind] ?? {}
+        // 启动这一会儿面板里把模型清空了：交给别的大脑的活照样不接（不落回它的默认模型）
+        if (!named && kind !== primary && !latest.模型) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
+        const noList = () => new Error(`这次没拿到 ${BRAIN_NAMES[kind]} 的可选模型列表，派活点名的模型 ${named!.模型} 核不了，这件没开工；过一会儿再派，或者交给别的大脑`)
+        let claude = kind === 'claude' && this.claudeModels ? this.claudeModels() : undefined
+        // 点名了 Claude 的模型、却从没问到过它的列表（比如 Crewdeck 开着时才装好 Claude Code）：先问一次，问不到才按兜底那几个核
+        if (named && claude && !claude.问到 && this.askClaude) {
+          await this.askClaude().catch(() => undefined)
+          if (result) return
+          claude = this.claudeModels!()
+        }
+        // 点名的一定按这家报的列表核过才发：Claude 没问到列表时按兜底那几个核；Codex 这次没列出来就不开工
+        if (named && kind === 'codex' && !listed?.length) throw noList()
+        const fit = claude ? fitClaudePick(latest, named ? { ...claude, 问到: true } : claude) : { pick: latest, gone: {} }
+        gone = fit.gone
+        try {
+          await brain.setTurnSettings(fit.pick, () => !!result)
+        } catch (error) {
+          if (named && /没有(?:返回|报)可用的模型/.test((error as Error).message)) throw noList()
+          throw error
+        }
+        // 选的下架了：帮手不落回默认（防止走到别的计费账户），停下说清
+        if (named && (gone.模型 || gone.思考)) throw new Error(this.namedMiss(kind, named, gone, claude?.列表 ?? listed))
+        const what = gone.模型 ? `模型 ${gone.模型}` : gone.思考 ? `思考等级 ${gone.思考}` : ''
+        if (what) throw new Error(`大脑面板里给这位员工的 ${BRAIN_NAMES[kind]} 选的${what} 已下架，先请老板在大脑面板改选再接着做`)
+      }
       if (result) return
       // 等设置的这一会儿员工文件夹可能被挪走：发话前再核一次
       if (!sameEmployee()) throw new Error('员工文件夹已经换了')

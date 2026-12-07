@@ -1,5 +1,5 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type TrayView } from '../shared/types'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
@@ -14,6 +14,7 @@ import { isChoice } from './components/Timeline'
 import type { CardContent } from './components/ApprovalCard'
 import type { SendFile } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
+import { ProgressTray } from './components/ProgressTray'
 import { doingParts, Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
@@ -105,6 +106,8 @@ export function App() {
   const pendingBrainSettings = useRef(new Map<string, Promise<void>>())
   const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({})
   const [lives, setLives] = useState<Record<string, LiveView>>({})
+  // 对话页输入框上方的「手上的活」：主进程按员工现读台账和帮手记录，这里只存最近一次
+  const [trays, setTrays] = useState<Record<string, TrayView>>({})
   // 两步之间只剩「刚做完的一步」时，侧栏那句也要每 5 秒跟着「已经多久」重算
   const [, setClock] = useState(0)
   const doneTicking = Object.values(lives).some((v) => !v.steps.length && !!v.last)
@@ -217,6 +220,18 @@ export function App() {
     api.runtime(sel).then((r) => setRuntimes((m) => ({ ...m, [sel]: r })), () => undefined)
   }, [sel, emps])
 
+  // 「手上的活」只在换员工时取一次，之后靠主进程推的变化；不跟着侧栏状态刷新反复读盘。
+  // 取回之前先来了推送的，以推送为准（用代数挡住迟到的旧回执）。
+  const trayFetch = useRef(new Map<string, number>())
+  useEffect(() => {
+    if (!sel) return
+    const seq = (trayFetch.current.get(sel) ?? 0) + 1
+    trayFetch.current.set(sel, seq)
+    api.progress(sel).then((v) => {
+      if (trayFetch.current.get(sel) === seq) setTrays((m) => ({ ...m, [sel]: v }))
+    }, () => undefined)
+  }, [sel])
+
   // 文件卡属于那段对话：切到别的员工就关掉
   useEffect(() => {
     cardSeq.current++
@@ -298,6 +313,9 @@ export function App() {
         setRuntimes((m) => ({ ...m, [id]: { ...(m[id] ?? { 状态: '空闲', 待答: [] }), 队列: l.队列 } }))
       } else if (l.t === 'tasks') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 后台活: l.后台活, 后台在做: l.后台在做 } : e)))
+      } else if (l.t === 'tray') {
+        trayFetch.current.set(id, (trayFetch.current.get(id) ?? 0) + 1)
+        setTrays((m) => ({ ...m, [id]: l.托盘 }))
       } else if (l.t === 'clone-deferred') {
         setEmps((list) => list.map((e) => e.id === id && e.分身 ? { ...e, 分身: { ...e.分身, 做完就关: l.开着 } } : e))
       } else if (l.t === 'clone-closed') {
@@ -315,6 +333,9 @@ export function App() {
       } else if (l.t === 'model-versions') {
         // 后台读完记录、或员工报了新版本：已经拿到的 Claude Code 名单一起换上新版本号
         setRuntimes((m) => Object.fromEntries(Object.entries(m).map(([k, r]) => [k, r.能选 ? { ...r, 能选: { ...r.能选, 版本: l.版本 } } : r])))
+      } else if (l.t === 'claude-models') {
+        // 问到了 Claude Code 新的模型列表：已经拿到 Claude Code 名单的员工一起换上
+        setRuntimes((m) => Object.fromEntries(Object.entries(m).map(([k, r]) => [k, r.能选 ? { ...r, 能选: l.能选 } : r])))
       }
     })
   }, [loadDrafts])
@@ -657,7 +678,8 @@ export function App() {
   })()
   // 大脑没登录：不能发，说清怎么办
   const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙', agy: '在终端里运行一次 agy，用 Google 账号登录' }
-  const loginBlock = rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
+  const thirdPartyPick = rt?.现在 === 'claude' && typeof rt?.选的?.模型 === 'string' && rt.选的.模型.includes('/')
+  const loginBlock = !thirdPartyPick && rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
   const work = rt?.状态 ?? summary?.状态 ?? '空闲'
   // 总管这一轮还在干（在干活、等你确认都算）：先不出草稿的「看一眼 / 入职」卡，等它停手再出
   const showDrafts = !!summary?.总管 && work === '空闲' && draftFresh
@@ -863,6 +885,10 @@ export function App() {
                     ))}
                   </ul>
                 )}
+                <ProgressTray
+                  tasks={trays[summary.id]?.任务 ?? []}
+                  onOpen={(href) => void api.openLink(href, summary.id)}
+                />
                 <Composer
                   key={summary.id}
                   name={summary.名字}
@@ -933,7 +959,7 @@ export function App() {
                         {...(rt?.选的 ? { picked: rt.选的 } : {})}
                         {...(rt?.起不来 ? { startError: rt.起不来 } : {})}
                         {...(rt?.能选
-                          ? { models: rt.能选.模型.map((id) => ({ id, 名字: id })), efforts: rt.能选.思考, ...(rt.能选.版本 ? { versions: rt.能选.版本 } : {}) }
+                          ? { models: rt.能选.列表, listKnown: rt.能选.问到, ...(rt.能选.版本 ? { versions: rt.能选.版本 } : {}) }
                           : rt?.大脑?.可选模型
                             ? { models: rt.大脑.可选模型 }
                             : {})}
@@ -942,6 +968,11 @@ export function App() {
                           // 换完大脑时你已经切去别的员工：不关那位员工的面板
                           if (!v && selNow.current !== summary.id) return
                           setOverlay((o) => (v ? 'brain' : o === 'brain' ? undefined : o))
+                          // 一打开就让它重新问一次能选的模型，问完换上最新的
+                          if (v) {
+                            const id = summary.id
+                            api.refreshModels(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
+                          }
                         }}
                         onPick={async (s) => {
                           const id = summary.id

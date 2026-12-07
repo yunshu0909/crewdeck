@@ -165,3 +165,47 @@ button.crow.open { background: var(--hover); }
 .quota-msg-box { display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.45; color: var(--bad); }
 /* Claude Code 还没报过：不是出错，灰字 */
 .quota-msg-box.quota-msg-soft { color: var(--text2); }
+
+/* ───── 模型接入：第三方模型 ───── */
+.pv { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 22px 18px; display: flex; flex-direction: column; gap: 12px; }
+.pv-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.pv-head h2 { margin: 0; font-size: 17px; }
+.pv-sub { font-size: 12px; color: var(--text3); }
+.pv-note { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text2); }
+.pv-note b { color: var(--text); }
+.pv-retest { padding: 8px 12px; border-radius: 9px; background: rgba(180, 120, 20, 0.1); color: #9a6a12; font-size: 12.5px; }
+.pv-card { background: var(--bg); border: 1px solid var(--border); border-radius: 13px; padding: 12px 14px 6px; }
+.pv-card-head { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; }
+.pv-ico { width: 26px; height: 26px; border-radius: 8px; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex: none; }
+.pv-name { font-weight: 600; font-size: 13.5px; }
+.pv-kind { font-size: 11px; color: var(--text3); }
+.pv-key { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: var(--text2); background: var(--hover); padding: 1px 6px; border-radius: 5px; }
+.pv-card-head .pv-btn { margin-left: auto; }
+.pv-btn { padding: 5px 11px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); font-size: 12px; color: var(--text); cursor: pointer; }
+.pv-btn:hover { background: var(--hover); }
+.pv-btn:disabled { opacity: .5; cursor: default; }
+.pv-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pv-model { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.pv-model-main { flex: 1; min-width: 0; }
+.pv-model-name { font-size: 13px; font-weight: 550; }
+.pv-model-sub { font-size: 11px; color: var(--text3); margin-top: 1px; }
+.pv-model-sub.bad { color: #c0392b; }
+.pv-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text3); flex: none; }
+.pv-dot.ok { background: #22a06b; }
+.pv-dot.bad { background: #d13838; }
+.pv-state { font-size: 11.5px; color: var(--text2); min-width: 52px; text-align: right; }
+.pv-state.ok { color: #1a7f5a; }
+.pv-state.bad { color: #c0392b; }
+.pv-x { border: 0; background: none; color: var(--text3); cursor: pointer; font-size: 15px; padding: 0 2px; }
+.pv-x:hover { color: #c0392b; }
+.pv-empty { margin: 0; padding: 9px 0 4px; font-size: 12px; color: var(--text3); border-top: 1px solid var(--border); }
+.pv-add { border: 0; background: none; color: var(--accent); font-size: 12px; padding: 8px 0 6px; cursor: pointer; text-align: left; }
+.pv-add:hover { text-decoration: underline; }
+.pv-foot { font-size: 11px; color: var(--text3); margin-top: 2px; }
+.pv-mask { position: fixed; inset: 0; background: rgba(0,0,0,.32); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.pv-modal { width: 400px; max-width: calc(100vw - 40px); background: var(--bg); border-radius: 14px; padding: 18px 20px 16px; box-shadow: 0 24px 60px rgba(0,0,0,.25); }
+.pv-modal h3 { margin: 0 0 4px; font-size: 15px; }
+.pv-modal-sub { margin: 0 0 12px; font-size: 12px; color: var(--text2); line-height: 1.6; }
+.pv-modal input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--hover); color: var(--text); font-size: 13px; }
+.pv-err { min-height: 17px; margin: 6px 0 0; font-size: 11.5px; color: #c0392b; }
+.pv-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }

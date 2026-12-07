@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CrewdeckApi, Live } from '../shared/types'
+import type { 额度脑 } from '../shared/quota'
 
 // 页面能用的只有这几个口，全部转给主进程；主进程再核对来源。
 
@@ -36,6 +37,8 @@ const api: CrewdeckApi = {
   readText: (href, id, from, exact) => ipcRenderer.invoke('crewdeck:read-text', href, id, from, exact),
   noteOpened: (id, file, 指纹, 改于) => ipcRenderer.invoke('crewdeck:note-opened', id, file, 指纹, 改于),
   runtime: (id) => ipcRenderer.invoke('crewdeck:runtime', id),
+  refreshModels: (id) => ipcRenderer.invoke('crewdeck:refresh-models', id),
+  progress: (id) => ipcRenderer.invoke('crewdeck:progress', id),
   answer: (id, card, a) => ipcRenderer.invoke('crewdeck:answer', id, card, a),
   pickChoice: (id, 序号, answers) => ipcRenderer.invoke('crewdeck:pick-choice', id, 序号, answers),
   stop: (id) => ipcRenderer.invoke('crewdeck:stop', id),
@@ -43,10 +46,21 @@ const api: CrewdeckApi = {
   setBrainSetting: (id, brain, s) => ipcRenderer.invoke('crewdeck:brain-setting', id, brain, s),
   handoff: (id, file) => ipcRenderer.invoke('crewdeck:handoff', id, file),
   settings: () => ipcRenderer.invoke('crewdeck:settings'),
-  openSettings: () => ipcRenderer.invoke('crewdeck:open-settings'),
+  openSettings: (tab) => ipcRenderer.invoke('crewdeck:open-settings', tab),
+  providerList: () => ipcRenderer.invoke('crewdeck:provider-list'),
+  providerSetKey: (id, key) => ipcRenderer.invoke('crewdeck:provider-set-key', id, key),
+  providerAddModel: (id, name) => ipcRenderer.invoke('crewdeck:provider-add-model', id, name),
+  providerRemoveModel: (id, modelId) => ipcRenderer.invoke('crewdeck:provider-remove-model', id, modelId),
+  providerTest: (id, modelName) => ipcRenderer.invoke('crewdeck:provider-test', id, modelName),
   usageRoster: () => ipcRenderer.invoke('crewdeck:usage-roster'),
   usagePage: (查询) => ipcRenderer.invoke('crewdeck:usage-page', 查询),
   quota: (脑) => ipcRenderer.invoke('crewdeck:quota', 脑),
+  quotaPreview: (脑) => ipcRenderer.invoke('crewdeck:quota-preview', 脑),
+  onQuotaInvalid: (cb) => {
+    const fn = (_e: unknown, 脑: 额度脑) => cb(脑)
+    ipcRenderer.on('crewdeck:quota-invalid', fn)
+    return () => ipcRenderer.removeListener('crewdeck:quota-invalid', fn)
+  },
   about: () => ipcRenderer.invoke('crewdeck:about'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),

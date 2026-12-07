@@ -23,10 +23,16 @@ export interface 有数卡 {
 export type 额度卡 =
   | 有数卡
   | { 状态: '没登录'; 怎么登: string }
-  | { 状态: '查不到'; 为什么: string }
+  | { 状态: '查不到'; 为什么: string; 作废旧数?: true }
   | { 状态: '还没报过' }
   | { 状态: '按量' }
   | { 状态: '没装' }
+
+/** 打开额度页时主进程先告诉页面：先画哪张卡（还没有就不画），要不要后台去问官方程序。 */
+export interface 额度预览 {
+  卡?: 额度卡
+  更新: boolean
+}
 
 export type 额度脑 = 'claude' | 'codex' | 'agy' | 'dsh'
 export const 额度脑们: 额度脑[] = ['claude', 'codex', 'agy', 'dsh']
@@ -100,6 +106,18 @@ export function 来源行(c: Pick<有数卡, '来源' | '时刻'>, now: number):
   const t = partsOf(c.时刻)
   const when = t.日 === partsOf(now).日 ? t.钟点 : `${t.月日} ${t.钟点}`
   return c.来源 === '干活时报' ? `${when} 干活时报 · 非实时` : `${when} 查的`
+}
+
+/** 有旧数、后台正在更新时卡底那行；不是今天的数带上日期。 */
+export function 更新中文案(时刻: number, now: number): string {
+  const t = partsOf(时刻)
+  const when = t.日 === partsOf(now).日 ? t.钟点 : `${t.月日} ${t.钟点}`
+  return `上次查于 ${when} · 更新中`
+}
+
+/** 这份旧数还能不能看：至少一个窗口没到刷新时间（不知道刷新时间的算能看）。 */
+export function 旧数还能看(c: 额度卡, now: number): c is 有数卡 {
+  return c.状态 === '有数' && c.窗口.some((w) => w.刷新于 === undefined || w.刷新于 > now)
 }
 
 /** R6 Codex 窗口名按窗口长度（分钟）；没报长度写「额度」。 */

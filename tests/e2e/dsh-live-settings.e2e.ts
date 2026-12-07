@@ -45,7 +45,8 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await reply(page, '都恢复')
   const logs = fake.read()
   const turns = logs.filter((row) => row.类 === '一轮')
-  expect(logs.filter((row) => row.类 === '开会话')).toHaveLength(1)
+  // 一条是这段对话；另一条是问 deepseek-v4-pro 有哪些档位的临时会话（档位不写死，问它）
+  expect(logs.filter((row) => row.类 === '开会话')).toHaveLength(2)
   expect(logs.filter((row) => row.类 === '接会话')).toHaveLength(0)
   expect(logs.filter((row) => row.类 === '环境' && row.DSH_HOME)).toHaveLength(1)
   expect(new Set(turns.map((row) => row.会话)).size).toBe(1)

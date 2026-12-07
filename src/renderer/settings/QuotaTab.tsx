@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { DeepSeek的话, 还没报过的话, 显示窗口, 来源行, 钟点, type 有数卡, type 额度卡, type 额度脑 } from '../../shared/quota'
+import { DeepSeek的话, 还没报过的话, 显示窗口, 来源行, 更新中文案, 钟点, type 有数卡, type 额度卡, type 额度脑 } from '../../shared/quota'
 
 // 额度分区（问题池 #62，照定稿「额度页-卡片.png」/ 方案A）：一家一张卡，写还剩多少、几点刷新；DeepSeek 一条灰条。
-// 切进这一页查一次；窗口重新拿到焦点、离上次查过了 60 秒再查。各家查完各自先出来，不互相等。
+// 问题池 #66：打开先画上一次查到的数（主进程说不用更新就不发查询），后台更新时卡底写「上次查于 … · 更新中」；
+// 回到窗口只后台更新，不把已有数字撤成「查询中…」；10 秒没结果时主进程给「查不到」，有旧数就继续显示旧数。
 
 const api = window.crewdeck
 const CARDS: Array<[额度脑, string]> = [
@@ -11,10 +12,10 @@ const CARDS: Array<[额度脑, string]> = [
   ['agy', 'Antigravity']
 ]
 const ALL: 额度脑[] = ['claude', 'codex', 'agy', 'dsh']
-const AGAIN_MS = 60_000
 
 type 查询中 = { 状态: '查询中' }
 type Shown = 额度卡 | 查询中
+type 卡 = { 显示: Shown; 更新中?: boolean }
 
 const lvClass = (lv: '正常' | '快用完' | '用完') => (lv === '用完' ? ' quota-out' : lv === '快用完' ? ' quota-warn' : '')
 
@@ -46,8 +47,8 @@ function Numbers({ c, now }: { c: 有数卡; now: number }) {
   }
   return (
     <div className="quota-win-list">
-      {ws.map((w) => (
-        <div className={`quota-win${lvClass(w.级别)}`} key={w.名}>
+      {ws.map((w, i) => (
+        <div className={`quota-win${lvClass(w.级别)}`} key={`${w.名}-${i}`}>
           <div className="quota-win-row">
             <span className="quota-win-lab">{w.名}</span>
             <span className="quota-win-val">
@@ -62,14 +63,14 @@ function Numbers({ c, now }: { c: 有数卡; now: number }) {
   )
 }
 
-function Card({ name, c, now }: { name: string; c: Shown; now: number }) {
+function Card({ name, c, now, 更新中 }: { name: string; c: Shown; now: number; 更新中?: boolean }) {
   let cls = 'quota-card'
   let tier: string | undefined
   let body: ReactNode
   let src: string | undefined
   if (c.状态 === '有数') {
     tier = c.档位
-    src = 来源行(c, now)
+    src = 更新中 ? 更新中文案(c.时刻, now) : 来源行(c, now)
     // 只有一个窗口：整张卡跟着变色（照方案A）；几个窗口：各窗口自己变色
     if (c.窗口.length === 1) cls += lvClass(显示窗口(c.窗口[0]!, now, c.来源).级别)
     body = <Numbers c={c} now={now} />
@@ -101,37 +102,101 @@ function Card({ name, c, now }: { name: string; c: Shown; now: number }) {
 }
 
 export function QuotaTab() {
-  const [cards, setCards] = useState<Partial<Record<额度脑, Shown>>>({})
+  const [cards, setCards] = useState<Partial<Record<额度脑, 卡>>>({})
   const [askedAt, setAskedAt] = useState<number>()
   // 页面一直开着也要跟着时间走（跨过刷新时刻换成「已过刷新时间」）：每 15 秒、窗口回到前面时重画一次
   const [, setTick] = useState(0)
-  const last = useRef(0)
   const seq = useRef(0)
+  const busy = useRef<Partial<Record<额度脑, boolean>>>({})
+  /** 主进程认出换号、旧数作废：这次查询的结果不能再拿旧数兜底。 */
+  const invalidated = useRef<Partial<Record<额度脑, boolean>>>({})
+  const cardsRef = useRef(cards)
+  cardsRef.current = cards
 
-  const refresh = useCallback(() => {
-    const id = ++seq.current
-    const t = Date.now()
-    last.current = t
-    setAskedAt(t)
-    // 每轮查询各家先写「查询中…」（R12），各自查完各自换上；已知没装的不再画出来
-    setCards((old) => Object.fromEntries(ALL.map((b) => [b, old[b]?.状态 === '没装' ? old[b] : { 状态: '查询中' }])))
-    for (const b of ALL) {
-      api.quota(b).then(
-        (c) => {
-          if (id === seq.current) setCards((old) => ({ ...old, [b]: c }))
-        },
-        () => {
-          if (id === seq.current) setCards((old) => ({ ...old, [b]: { 状态: '查不到', 为什么: '暂时查不到（Crewdeck 没问到），下次打开再查' } }))
-        }
-      )
-    }
+  const put = useCallback((b: 额度脑, 显示: Shown, 更新中 = false) => {
+    setCards((old) => ({ ...old, [b]: { 显示, 更新中 } }))
   }, [])
 
+  /** 真去问一次；保留是现在画面上的卡，查不到/超时且它还值得看就继续留着。 */
+  const query = useCallback(
+    (b: 额度脑, id: number, 保留?: Shown) => {
+      if (busy.current[b]) return
+      busy.current[b] = true
+      // 页头写这一轮查询开始的时刻：回窗口后台重查也要跟着换，不能一直停在第一次打开的时间
+      setAskedAt(Date.now())
+      api
+        .quota(b)
+        .then(
+          (c) => {
+            if (id !== seq.current) return
+            const 作废 = c.状态 === '查不到' && c.作废旧数 === true
+            if (c.状态 === '查不到' && !作废 && !invalidated.current[b] && 保留 && 保留.状态 === '有数') {
+              // 有旧数就留着；过期了也留，卡片要继续写「已过刷新时间」
+              put(b, 保留)
+              return
+            }
+            invalidated.current[b] = false
+            put(b, c)
+          },
+          () => {
+            if (id !== seq.current) return
+            if (!invalidated.current[b] && 保留 && 保留.状态 === '有数') put(b, 保留)
+            else put(b, { 状态: '查不到', 为什么: '暂时查不到（Crewdeck 没问到），下次打开再查' })
+            invalidated.current[b] = false
+          }
+        )
+        .finally(() => {
+          if (id === seq.current) busy.current[b] = false
+        })
+    },
+    [put]
+  )
+
+  /** 先问主进程「有没有旧数、要不要更新」，再决定画什么、要不要真去问。 */
+  const load = useCallback(
+    (b: 额度脑, id: number) => {
+      api.quotaPreview(b).then(
+        (p) => {
+          if (id !== seq.current) return
+          const 现在 = cardsRef.current[b]?.显示
+          // 主进程的旧数没有 Antigravity 的模型组名：只有它家、窗口一直开着时，画面上这张完整卡优先；
+          // 普通失败/还没拿到新卡时，也留着现有旧数（过期了也留，卡片要继续写「已过刷新时间」）
+          let 先画: Shown | undefined = p.卡
+          if (
+            b === 'agy' &&
+            现在?.状态 === '有数' &&
+            !invalidated.current[b] &&
+            (!先画 || 先画.状态 === '有数' || (先画.状态 === '查不到' && !先画.作废旧数))
+          ) {
+            先画 = 现在
+          }
+          if (先画) put(b, 先画, p.更新)
+          else put(b, { 状态: '查询中' })
+          if (p.更新) query(b, id, 先画)
+        },
+        () => {
+          if (id !== seq.current) return
+          const 现在 = cardsRef.current[b]?.显示
+          if (现在) put(b, 现在, 现在.状态 === '有数')
+          else put(b, { 状态: '查询中' })
+          query(b, id, 现在)
+        }
+      )
+    },
+    [put, query]
+  )
+
   useEffect(() => {
-    refresh()
+    const id = ++seq.current
+    setAskedAt(Date.now())
+    for (const b of ALL) load(b, id)
+    const offInvalid = api.onQuotaInvalid((b) => {
+      invalidated.current[b] = true
+      put(b, { 状态: '查询中' })
+    })
     const onFocus = () => {
       setTick((n) => n + 1)
-      if (Date.now() - last.current > AGAIN_MS) refresh()
+      for (const b of ALL) load(b, id)
     }
     const tick = setInterval(() => setTick((n) => n + 1), 15_000)
     window.addEventListener('focus', onFocus)
@@ -139,12 +204,16 @@ export function QuotaTab() {
       seq.current++
       clearInterval(tick)
       window.removeEventListener('focus', onFocus)
+      offInvalid()
     }
-  }, [refresh])
+  }, [load, put])
 
   const now = Date.now()
-  const shown = CARDS.filter(([b]) => cards[b] && cards[b].状态 !== '没装')
-  const dsh = cards.dsh?.状态 === '按量'
+  const shown = CARDS.filter(([b]) => {
+    const c = cards[b]?.显示
+    return c && c.状态 !== '没装'
+  })
+  const dsh = cards.dsh?.显示.状态 === '按量'
 
   return (
     <>
@@ -160,7 +229,7 @@ export function QuotaTab() {
           {!!shown.length && (
             <div className="quota-cards-grid">
               {shown.map(([b, name]) => (
-                <Card key={b} name={name} c={cards[b]!} now={now} />
+                <Card key={b} name={name} c={cards[b]!.显示} now={now} 更新中={cards[b]!.更新中} />
               ))}
             </div>
           )}

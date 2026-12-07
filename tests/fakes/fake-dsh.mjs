@@ -23,6 +23,46 @@ if (process.argv.includes('--version')) {
   console.log('0.0.0-fake-dsh')
   process.exit(0)
 }
+// --dump-config：照真机的样子打出整份配置（YAML，一项一个 `- id:`），里面「默认模型」那一项照 FAKE_DSH_DEFAULT_FILE（JSON：provider、model、reasoningEffort）；
+// 没给就是官方 deepseek-flash。FAKE_DSH_DESKTOP_ONLY 指桌面层路径：进程启动时没真的带上这一层，就只认官方、也不读 FAKE_DSH_DEFAULT_FILE，
+// 用来模拟「旧进程还没有千帆」。FAKE_DSH_RESUME_NO_CONFIG_FILE：这个文件在时，恢复会话不回目录（模拟回执缺目录）。
+// FAKE_DSH_DUMP_FAIL=1 打不出来（报错退出）。
+const DESKTOP_ONLY = process.env.FAKE_DSH_DESKTOP_ONLY
+const patchArgs = process.argv.flatMap((x, i) => (process.argv[i - 1] === '--patch' ? [x] : []))
+const desktopMissing = !!DESKTOP_ONLY && !(patchArgs.includes(DESKTOP_ONLY) && fs.existsSync(DESKTOP_ONLY))
+if (process.argv.includes('--dump-config')) {
+  if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ 类: '读配置', 参数: process.argv.slice(2) }) + '\n')
+  if (process.env.FAKE_DSH_DUMP_FAIL === '1') {
+    process.stderr.write('fake: dump failed\n')
+    process.exit(2)
+  }
+  // FAKE_DSH_DUMP_DELAY：慢慢打（毫秒），测读的这一会儿关掉接头、或读到一半桌面层才出现
+  const wait = Number(process.env.FAKE_DSH_DUMP_DELAY) || 0
+  if (wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait)
+  const file = process.env.FAKE_DSH_DEFAULT_FILE
+  const d = !desktopMissing && file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { provider: 'deepseek-official', model: 'deepseek-flash' }
+  process.stdout.write([
+    '# == @deepseek-ai/dsh-base',
+    '- id: llm-pi-ai',
+    "  name: '@deepseek-ai/dsh-llm-pi-ai'",
+    '  config:',
+    '    apiKeyEnv: FAKE_PROVIDER_API_KEY',
+    '    maxTokens: 8192',
+    '- id: agent-default-model',
+    "  name: '@deepseek-ai/dsh-agent-default-model'",
+    '  config:',
+    `    provider: ${d.provider}`,
+    `    model: ${d.model}`,
+    ...(d.reasoningEffort ? [`    reasoningEffort: ${d.reasoningEffort}`] : []),
+    '- id: acp',
+    "  name: '@deepseek-ai/dsh-acp'",
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-v4-flash',
+    ''
+  ].join('\n'))
+  process.exit(0)
+}
 
 const LOG = process.env.FAKE_LOG
 const MARK = process.env.FAKE_MARK_DIR
@@ -38,12 +78,19 @@ let sessions = 0
 const route = (provider, model) => JSON.stringify([provider, model])
 const flash = route('deepseek-official', 'deepseek-flash')
 const pro = route('deepseek-official', 'deepseek-v4-pro')
-const catalog = [
+// FAKE_DSH_CATALOG_FILE：换一份供应商目录（每次现读：测出新模型、下架）
+const builtinCatalog = [
   { provider: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }] },
   { provider: 'other-vendor', name: 'Other Vendor', models: [{ id: 'other-model', name: 'Other Model' }] },
   { provider: 'baiduqianfan', name: '百度千帆', models: [{ id: 'deepseek-v4.1-flash-1017', name: ' DeepSeek-V4.1-Flash-1017' }] }
 ]
-const choices = catalog.flatMap((group) => group.models.map((entry) => ({ provider: group.provider, model: entry.id, value: route(group.provider, entry.id) })))
+const catalogBase = () => process.env.FAKE_DSH_CATALOG_FILE && fs.existsSync(process.env.FAKE_DSH_CATALOG_FILE) ? JSON.parse(fs.readFileSync(process.env.FAKE_DSH_CATALOG_FILE, 'utf8')) : builtinCatalog
+const catalogOf = () => {
+  const base = catalogBase()
+  // 进程启动时没带上桌面层：这个进程就看不到千帆那组（和真机一样，目录是启动时那层配置给的）
+  return desktopMissing ? base.filter((group) => group.provider !== 'baiduqianfan') : base
+}
+const choicesOf = () => catalogOf().flatMap((group) => group.models.map((entry) => ({ provider: group.provider, model: entry.id, value: route(group.provider, entry.id) })))
 const DEFAULT_MODEL = flash
 const DEFAULT_EFFORT = 'high'
 // 每条会话各记各的模型、等级：Crewdeck 问档位用的是另一条临时会话，不能把正在聊的那条带歪
@@ -84,7 +131,7 @@ const configOptions = (sessionId) => {
   const st = stateOf(sessionId)
   const efforts = effortsFor(st.model)
   return [
-    { id: 'model', currentValue: st.model, options: catalog.map((group) => ({
+    { id: 'model', currentValue: st.model, options: catalogOf().map((group) => ({
       group: group.provider,
       name: group.name,
       options: group.models.map((entry) => ({ value: route(group.provider, entry.id), name: entry.name }))
@@ -406,6 +453,8 @@ rl.on('line', (line) => {
       log({ 类: '接会话', 参数: m.params })
       if (m.params.sessionId === 'bad') return out({ id: m.id, error: { code: -32000, message: 'session not found' } })
       stateOf(m.params.sessionId)
+      // 恢复会话的回执里没有目录（模拟旧会话接回来了、但没带配置）
+      if (process.env.FAKE_DSH_RESUME_NO_CONFIG_FILE && fs.existsSync(process.env.FAKE_DSH_RESUME_NO_CONFIG_FILE)) return out({ id: m.id, result: {} })
       return out({ id: m.id, result: { configOptions: configOptions(m.params.sessionId) } })
     }
     case 'session/set_config_option': {
@@ -413,7 +462,7 @@ rl.on('line', (line) => {
       const st = stateOf(m.params.sessionId)
       if (m.params.configId === 'model') {
         if (routeMatches(m.params.value, process.env.FAKE_DSH_EFFORT_ERROR)) return out({ id: m.id, error: { code: -32000, message: 'fake: probe failed' } })
-        if (!choices.some((entry) => entry.value === m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown model route' } })
+        if (!choicesOf().some((entry) => entry.value === m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown model route' } })
         st.model = m.params.value
         st.effort = effortsFor(st.model).includes('high') ? 'high' : effortsFor(st.model)[0]
       }

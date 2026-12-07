@@ -133,7 +133,7 @@ describe('Codex：app-server 回的额度', () => {
 
   it('R9 没登录（account 为空、要 OpenAI 登录）写怎么登；钥匙登录、不需要 OpenAI 登录的不叫你去登', () => {
     expect(codexCard({ account: null, requiresOpenaiAuth: true }, undefined, NOW)).toEqual({ 状态: '没登录', 怎么登: '没登录：在终端里运行一次 codex login 登录' })
-    const notSub = { 状态: '查不到', 为什么: '暂时查不到（Codex 不是用 ChatGPT 账号登录的，没有订阅额度），下次打开再查' }
+    const notSub = { 状态: '查不到', 为什么: '暂时查不到（Codex 不是用 ChatGPT 账号登录的，没有订阅额度），下次打开再查', 作废旧数: true }
     expect(codexCard({ account: { type: 'apiKey' } }, undefined, NOW)).toEqual(notSub)
     expect(codexCard({ account: null, requiresOpenaiAuth: false }, undefined, NOW)).toEqual(notSub)
   })

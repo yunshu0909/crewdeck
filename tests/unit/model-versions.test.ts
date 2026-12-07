@@ -108,9 +108,9 @@ describe('#47 模型版本号', () => {
     const again = new ModelVersions(state)
     await again.refresh(root)
     expect(again.get()).toEqual({ fable: 'claude-fable-5-4', opus: 'claude-opus-5-5' })
-    // 只报了简称、认不出是哪个简称的、别家的：不记
+    // 只报了简称、认不出是哪个系列的、别家的：不记
     v.report('opus')
-    v.report('claude-mystery-1')
+    v.report('claude-x')
     v.report('gpt-5.5')
     expect(new ModelVersions(state).get()).toEqual({ fable: 'claude-fable-5-4', opus: 'claude-opus-5-5' })
     expect(v.get()).toEqual({ fable: 'claude-fable-5-4', opus: 'claude-opus-5-5' })

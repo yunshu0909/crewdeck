@@ -1,11 +1,12 @@
 import crypto from 'node:crypto'
+import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
-import { crewdeckRoot, employeeDirOf, rootDirs, stateRoot, type Place } from './paths'
+import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
-import { findClone, isClone } from './clones/store'
-import { conversationDirOf } from './conversation/target'
+import { findClone, isClone, listClones } from './clones/store'
+import { conversationDirOf, conversationRecord } from './conversation/target'
 import { envFor } from './employees/extras'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { imageTarget } from './open-image'
@@ -18,7 +19,11 @@ import { receiptsDir, withReceipts } from './usage/receipts'
 import { DshBrain, dshPatch } from './brains/dsh'
 import { AgyBrain } from './brains/agy'
 import { agyUsageRoot } from './usage/agy'
-import { FIXED_CHOICES, readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
+import { readBrainSettings, writeBrainSetting, type BrainSetting } from './employees/brain-settings'
+import { PRESETS, PROVIDER_IDS, isProviderId, type ProviderId } from './provider/presets'
+import { ProviderStore } from './provider/store'
+import { retestProvider, testModel } from './provider/test'
+import { parseVersion } from './provider/verify'
 import { isBrain } from './employees/format'
 import { ClaudeBrain } from './brains/claude'
 import { dropZCodeState } from './cleanup'
@@ -26,6 +31,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { locateProgram } from './brains/locate'
 import { BrainRefresh } from './brains/refresh'
+import { ClaudeModels } from './brains/claude-models'
 import type { Brain } from './brains/types'
 import { Relay } from './relay'
 import { readLog, readTail } from './conversation/log'
@@ -39,6 +45,8 @@ import { Routines, routineEnded } from './routines/scheduler'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
+import { readTray } from './tasks/progress'
+import { ModelCatalog } from './tasks/models'
 import { createUsageStatistics, type ScanResult } from './usage'
 import { readUsagePage } from './usage/view'
 import { rosterOf } from './usage/roster'
@@ -46,7 +54,8 @@ import type { 名册结果, 用量查询 } from '../shared/usage'
 import type { WatchProcess } from './tasks/processes'
 import { listEmployees } from './employees/store'
 import { ModelVersions } from './brains/model-versions'
-import { quotaOf } from './quota'
+import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
+import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
@@ -124,6 +133,11 @@ if (TEST && (!process.env.CREWDECK_HOME?.trim() || !process.env.CREWDECK_STATE?.
 
 app.setName('Crewdeck')
 const place: Place = { root: crewdeckRoot(), state: stateRoot() }
+const providerStore = new ProviderStore(place.state)
+/** 正在自动重测的供应商：界面据此显示「重测中」。 */
+const providerRetesting = new Set<string>()
+/** 每家最近一轮重测的编号：旧一轮结束不能清掉新一轮的「重测中」。 */
+const providerRetestSeq = new Map<string, number>()
 // Electron 自己的用户数据也放进状态目录，测试时就是临时目录。
 app.setPath('userData', path.join(place.state, 'electron'))
 // 额度页（#62）记下的 Claude Code 最近一次额度放这里
@@ -192,19 +206,19 @@ function start(): void {
       const patch = path.join(dir, '覆盖层.yml')
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(patch, dshPatch(credentials))
-      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, ...(fs.existsSync(desktopPatch) ? { desktopPatch } : {}) }, watch)
+      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, desktopPatch }, watch)
     }
     if (b === 'agy') {
       const program = locateProgram('agy')
       if (!program) throw new Error('找不到 Antigravity（agy）：在终端里运行 curl -fsSL https://antigravity.google/cli/install.sh | bash 装好，再运行一次 agy 用 Google 账号登录')
-      // 原样起官方 agy；用量逐句记在 Crewdeck 自己的状态目录。后台帮手没人点卡：带它官方的全开参数（和后台 DeepSeek 一样）
-      // 员工自己的文件夹加进它的工作区（官方 --add-dir）：读说明、方法、记忆不用每次弹卡；改、跑照常问
-      return new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs, ...(token ? { background: true } : {}) }, watch)
+      // 原样起官方 agy；用量逐句记在 Crewdeck 自己的状态目录。主对话和后台帮手一样权限全开（带它官方的全开参数）
+      // 员工自己的文件夹加进它的工作区（官方 --add-dir）：读说明、方法、记忆不用每次弹卡
+      return new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs }, watch)
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
       if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
-      return new ClaudeBrain(program, env, watch)
+      return new ClaudeBrain(program, env, watch, providerStore)
     }
     throw new Error(`不认识的大脑：${b}`)
   }
@@ -220,13 +234,15 @@ function start(): void {
   // 点最近一条通知（测试和演练用：真点系统通知走的是同一个回调）
   ;(globalThis as unknown as { __crewdeckClickNotice: () => void }).__crewdeckClickNotice = () => lastNotice?.()
   // 设置窗口：只在第一次点「设置」（或 ⌘,）时建，之后一直用这一个。
-  const openSettings = (): void => {
+  const openSettings = (tab?: unknown): void => {
+    const hash = tab === 'provider' ? '#provider' : ''
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       if (!TEST) {
         if (settingsWindow.isMinimized()) settingsWindow.restore()
         settingsWindow.show()
         settingsWindow.focus()
       }
+      if (hash && !settingsWindow.webContents.isLoading()) void settingsWindow.loadURL(`${ORIGIN}/settings.html${hash}`)
       return
     }
     const w = new BrowserWindow({
@@ -254,8 +270,14 @@ function start(): void {
       if (settingsWindow === w) settingsWindow = undefined
     })
     if (!TEST) w.once('ready-to-show', () => w.show())
-    void w.loadURL(`${ORIGIN}/settings.html`)
+    void w.loadURL(`${ORIGIN}/settings.html${hash}`)
   }
+  // 额度页：认出 Codex 换号、旧数作废时，叫开着的设置窗口当场把旧数字撤下来
+  setQuotaInvalidNotifier((脑) => {
+    if (settingsWindow && !settingsWindow.isDestroyed() && !settingsWindow.webContents.isDestroyed()) {
+      settingsWindow.webContents.send('crewdeck:quota-invalid', 脑)
+    }
+  })
   const showWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return
     windowHidden = false
@@ -373,7 +395,53 @@ function start(): void {
     nowOverride = iso ? new Date(iso).getTime() : undefined
   }
   const usage = createUsageStatistics({ place, now: clock, spawnScan: spawnUsageScan })
-  const taskRunner = new TaskRunner(place, makeBrain, { now: () => nowOverride ?? Date.now(), usage })
+  // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新（问到列表后以列表报的为准）
+  const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本: { ...版本, ...claudeModels.get().版本 } }))
+  // 每家大脑程序升级没有：比程序文件的指纹
+  const brainRefresh = new BrainRefresh()
+  // 模型表：各家大脑最近一次报的可选模型，员工派活点名模型时去查（#65）
+  const modelCatalog = new ModelCatalog(place.state)
+  // Claude Code 能选哪些模型、各自的思考等级：问它自己（启动时、升级后、打开大脑面板时）；问到的变了推给面板
+  const thirdChoices = () => {
+    try {
+      return PROVIDER_IDS.flatMap((id) => providerStore.usableModels(id).map((m) => ({
+        id: `${id}/${m.name}`,
+        名字: `${PRESETS[id].name} · ${m.name}`,
+        思考: [] as string[],
+        组: PRESETS[id].name,
+        组id: id
+      })))
+    } catch {
+      // 第三方 store 坏了：官方模型照常列，不受影响
+      return []
+    }
+  }
+  const claudeModels = new ClaudeModels(place.state, {
+    // 测试模式没指定假大脑，绝不起真的 Claude Code
+    program: () => (TEST && !process.env.CREWDECK_BRAIN_CLAUDE ? undefined : locateProgram('claude')),
+    stamp: () => brainRefresh.stamp('claude'),
+    seen: () => modelVersions.get(),
+    onChange: (now) => {
+      // 官方模型表只记 Claude 自己报的；第三方是 Crewdeck 的标识，不进官方目录。
+      modelCatalog.note('claude', now.列表)
+      send({ 员工: '', t: 'claude-models', 能选: { ...now, 列表: [...now.列表, ...thirdChoices()], 版本: { ...modelVersions.get(), ...now.版本 } } })
+    }
+  })
+  modelCatalog.note('claude', claudeModels.get().列表)
+  const claudeChoices = () => {
+    const now = claudeModels.get()
+    return { ...now, 列表: [...now.列表, ...thirdChoices()], 版本: { ...modelVersions.get(), ...now.版本 } }
+  }
+  const trayHooks: { activity?: (employee: string) => void } = {}
+  const scrubHooks: { f?: (employee: string, text: string) => string } = {}
+  const progressHooks: { f?: (employee: string, uuid: string, rows: Array<{ 时间: string; 一句: string }>) => void } = {}
+  const taskRunner = new TaskRunner(place, makeBrain, {
+    now: () => nowOverride ?? Date.now(), usage, claudeModels: () => claudeModels.get(),
+    activity: (employee) => trayHooks.activity?.(employee),
+    progress: (employee, uuid, rows) => progressHooks.f?.(employee, uuid, rows),
+    catalog: modelCatalog,
+    askClaude: () => claudeModels.refresh()
+  })
   const tasks = new TaskScheduler(taskRunner, {
     wake: ({ employee }) => {
       try {
@@ -390,19 +458,22 @@ function start(): void {
         console.error(`[crewdeck] 派活回执没存下：${(err as Error).message}`)
       }
     },
+    scrub: (employee, text) => scrubHooks.f?.(employee, text) ?? text,
     changed: ({ employee, brain }) => {
       if (tasksEnabled(brain)) {
         const { 件数, 在做 } = tasks.summary(employee)
         send({ t: 'tasks', 员工: employee, 后台活: 件数, 后台在做: 在做 })
+        sendTraySoon(employee)
       }
     }
   })
-  // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新
-  const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本 }))
   const relay = new Relay(place, makeBrain, (employee, e) => {
     send({ 员工: employee, ...e })
+    if (e.t === 'info') modelCatalog.noteInfo(e.info)
     if (e.t === 'clone-closed') notifier.forget(employee)
-    if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型) modelVersions.report(e.info.模型)
+    if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型 && !relay.providerOf(employee)) modelVersions.report(e.info.模型)
+    // Claude Code 起来了：程序升级过（指纹变了）就重新问一次它能选哪些模型
+    if (e.t === 'info' && e.info.脑 === 'claude' && !relay.providerOf(employee)) void claudeModels.refresh(true).catch(() => undefined)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
     try {
       if (e.t === 'turn' && !e.不通知) notifier.turnEnded(employee, e.结果, e.结果.结果 === '问了你' || e.结果.结果 === '做完了' ? lastSaid(employee, e.结果.结果 === '问了你') : undefined)
@@ -412,7 +483,35 @@ function start(): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash, refresh: new BrainRefresh(), tasks, usage })
+  }, { trash, refresh: brainRefresh, tasks, usage, claudeModels: () => claudeModels.get() })
+  progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
+  scrubHooks.f = (employee, text) => relay.scrubFor(employee, text)
+
+  // 对话页输入框上方的「手上的活」：按员工文件夹现读（总管、普通员工、分身都一样）。
+  // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
+  const trayTimers = new Map<string, NodeJS.Timeout>()
+  const sendTrayNow = (employee: string): void => {
+    if (!tasksOn()) return
+    try {
+      const rec = conversationRecord(place, employee)
+      const brain = relay.effective(rec).脑
+      if (!tasksEnabled(brain)) return
+      const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
+      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work) })
+    } catch {
+      // 员工可能正在被删除或换文件夹：这一下不推，下一次变化再说
+    }
+  }
+  const sendTraySoon = (employee: string): void => {
+    if (trayTimers.has(employee)) return
+    const timer = setTimeout(() => {
+      trayTimers.delete(employee)
+      sendTrayNow(employee)
+    }, 300)
+    timer.unref()
+    trayTimers.set(employee, timer)
+  }
+  trayHooks.activity = sendTraySoon
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟、手动看一遍（__crewdeckTickRoutines）
   const routines = new Routines({
@@ -502,6 +601,7 @@ function start(): void {
     tasks.stopTaking()
     relay.shutdown()
     usage.stop()
+    stopQuotaChildren()
     // 上一次异常退出留下的帮手还在收：等收完再走，别刚重开就退出、把孤儿留在机器上
     if (childBusy.length || cleaning) {
       ev.preventDefault()
@@ -571,11 +671,16 @@ function start(): void {
 
   const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
     return list.map((s) => {
-      if (s.分身) return {
-        ...s,
-        状态: relay.status(s.id),
-        等你回答: relay.queueState(s.id).等你回答,
-        分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) }
+      if (s.分身) {
+        const base: EmployeeSummary = {
+          ...s,
+          状态: relay.status(s.id),
+          等你回答: relay.queueState(s.id).等你回答,
+          分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) }
+        }
+        if (!tasksOn()) return base
+        const { 件数, 在做 } = tasks.summary(s.id)
+        return { ...base, 后台活: 件数, 后台在做: 在做 }
       }
       if (!tasksOn() || !s.当前大脑 || !tasksEnabled(s.当前大脑)) return s
       const { 件数, 在做 } = tasks.summary(s.id)
@@ -661,7 +766,15 @@ function start(): void {
     const err = await shell.openPath(file)
     return err ? { 打不开: err } : { ok: true }
   })
-  handle('crewdeck:runtime', async (id) => {
+  handle('crewdeck:progress', (id) => {
+    if (!tasksOn()) return { 任务: [] }
+    const rec = conversationRecord(place, String(id))
+    const brain = relay.effective(rec).脑
+    if (!tasksEnabled(brain)) return { 任务: [] }
+    const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
+    return readTray(rec.dir, brain, work)
+  })
+  const runtimeOf = async (id: unknown) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
     let eff: ReturnType<Relay['effective']> | undefined
     let chosen: BrainSetting = {}
@@ -672,10 +785,13 @@ function start(): void {
     } catch {
       eff = undefined
     }
-    // DSH 已选第三方模型但这一项还没问过档位：打开面板时补问一次（员工设置里旧存的模型也能补上），不挡返回
-    if (eff?.脑 === 'dsh' && chosen.模型) {
-      const item = info?.可选模型?.find((m) => m.id === chosen.模型)
-      if (item && item.档位 === undefined) void relay.effortsFor(String(id), chosen.模型)
+    // DSH 会用的那个模型（选的，没选就是它的默认）还没问过档位：打开面板时补问一次（员工设置里旧存的模型也能补上），不挡返回
+    // 选的下架了（不在目录里）：下一句用的是默认，问默认的
+    const dshPicked = chosen.模型 && info?.可选模型?.some((m) => m.id === chosen.模型) ? chosen.模型 : undefined
+    const dshTarget = eff?.脑 === 'dsh' ? dshPicked ?? info?.可选模型?.find((m) => m.默认)?.id : undefined
+    if (dshTarget) {
+      const item = info?.可选模型?.find((m) => m.id === dshTarget)
+      if (item && item.档位 === undefined) void relay.effortsFor(String(id), dshTarget)
     }
     return {
       状态: relay.status(String(id)),
@@ -687,8 +803,21 @@ function start(): void {
       ...(eff ? { 选的: chosen } : {}),
       // Antigravity 起不来（比如没装）：把原因带给面板，直接说怎么装
       ...(!info && eff?.脑 === 'agy' && relay.startError(String(id)) ? { 起不来: relay.startError(String(id)) } : {}),
-      ...(eff?.脑 === 'claude' ? { 能选: { ...FIXED_CHOICES.claude, 版本: modelVersions.get() } } : {})
+      ...(eff?.脑 === 'claude' ? { 能选: claudeChoices() } : {})
     }
+  }
+  handle('crewdeck:runtime', runtimeOf)
+  // 打开大脑面板：让现在的大脑重新问一次能选的模型（Claude Code 起一个不发话的它来问；别家在已开的进程、会话上问），问完再给面板
+  handle('crewdeck:refresh-models', async (id) => {
+    let brain: BrainId | undefined
+    try {
+      brain = relay.effective(service.assertUsable(place, String(id))).脑
+    } catch {
+      brain = undefined
+    }
+    if (brain === 'claude') await claudeModels.refresh().catch(() => undefined)
+    else if (brain) await relay.refreshModels(String(id))
+    return runtimeOf(id)
   })
   handle('crewdeck:switch', async (id, to) => {
     const employee = String(id)
@@ -696,6 +825,7 @@ function start(): void {
     if (!isClone(employee) && tasksOn() && isBrain(to)) {
       const sum = tasksEnabled(to) ? tasks.summary(employee) : undefined
       send({ t: 'tasks', 员工: employee, 后台活: sum?.件数, 后台在做: sum?.在做 })
+      if (sum) sendTraySoon(employee)
     }
   })
   handle('crewdeck:brain-setting', (id, brain, s) => {
@@ -704,12 +834,118 @@ function start(): void {
     const pick = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
     const 模型 = pick(o.模型)
     writeBrainSetting(service.assertUsable(place, String(id)).dir, brain, { 模型, 思考: pick(o.思考) })
-    // 选了别家模型：不等发话，后台问一次它支持哪些思考档位；问到的信息经 info 事件当场刷到面板
-    if (brain === 'dsh' && 模型) void relay.effortsFor(String(id), 模型)
+    // 换了模型（改回照它自己的就是它的默认）：不等发话，后台问一次它支持哪些思考档位；问到的信息经 info 事件当场刷到面板
+    const target = brain === 'dsh' ? 模型 ?? relay.info(String(id))?.可选模型?.find((m) => m.默认)?.id : undefined
+    if (target) void relay.effortsFor(String(id), target)
+  })
+  // 第三方模型接入：列表、Key、模型、测一下、自动重测。Key 只写不读回页面。
+  const providerProgram = () => (TEST && !process.env.CREWDECK_BRAIN_CLAUDE ? undefined : locateProgram('claude'))
+  const providerVersion = () => new Promise<string | undefined>((resolve) => {
+    const program = providerProgram()
+    if (!program) return resolve(undefined)
+    execFile(program, ['--version'], { timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
+  })
+  const providerList = () => ({
+    providers: PROVIDER_IDS.map((id) => {
+      const p = PRESETS[id]
+      const view = providerStore.providerView(id)
+      return {
+        id,
+        name: p.name,
+        type: p.type,
+        keySet: view.keySet,
+        keyReadable: view.keyReadable,
+        ...(providerStore.keyTail(id) ? { keyTail: providerStore.keyTail(id) } : {}),
+        models: view.models.map((m) => ({ id: m.name, name: m.name })),
+        lastResults: Object.fromEntries(Object.entries(view.lastResults).map(([k, v]) => [k, { ok: v.ok, reason: v.reason, message: v.message, at: v.at, fresh: providerStore.usable(id, k) }]))
+      }
+    }),
+    retesting: [...providerRetesting]
+  })
+  const retestNow = async (id: ProviderId, seq: number): Promise<void> => {
+    try {
+      const program = providerProgram()
+      const version = await providerVersion()
+      if (!program || !version) throw new Error('找不到可用的 Claude Code，重测没做成')
+      await retestProvider({
+        program,
+        store: providerStore,
+        baseEnv: process.env,
+        configDir: path.join(providerStore.home, 'claude-home'),
+        cwd: place.root,
+        providerId: id,
+        cliVersion: version
+      })
+    } catch (e) {
+      console.error(`[crewdeck] ${id} 自动重测没做成：${(e as Error).message}`)
+    } finally {
+      if (providerRetestSeq.get(id) === seq) providerRetesting.delete(id)
+    }
+  }
+  handle('crewdeck:provider-list', () => providerList())
+  handle('crewdeck:provider-set-key', async (id, key) => {
+    if (!isProviderId(id)) throw new Error('不认识的供应商')
+    if (providerRetesting.has(id)) throw new Error('这家正在重测，等它测完再换 Key')
+    const busy = relay.providerBusy(id)
+    if (busy.length) throw new Error(`还有 ${busy.length} 位员工正在用这家，等这一轮结束再换 Key（不会中途把他们的内容换给别家）`)
+    providerStore.setKey(id, String(key ?? ''))
+    // 旧进程还能发旧 Key 的请求：先停掉实际连这家的所有运行时，再自动重测。
+    await relay.stopProvider(id)
+    const seq = (providerRetestSeq.get(id) ?? 0) + 1
+    providerRetestSeq.set(id, seq)
+    providerRetesting.add(id)
+    void retestNow(id, seq)
+    return providerList()
+  })
+  handle('crewdeck:provider-add-model', (id, name) => {
+    if (!isProviderId(id)) throw new Error('不认识的供应商')
+    providerStore.addModel(id, String(name ?? ''))
+    return providerList()
+  })
+  handle('crewdeck:provider-remove-model', (id, modelId) => {
+    if (!isProviderId(id)) throw new Error('不认识的供应商')
+    providerStore.removeModel(id, String(modelId ?? ''))
+    return providerList()
+  })
+  // 重启时发现这家的 Key 在、但还有模型没有和当前 Key 对得上的测试结果：自动续测。
+  setTimeout(() => {
+    try {
+      for (const id of PROVIDER_IDS) {
+        if (!providerStore.keyState(id).keyReadable) continue
+        const view = providerStore.providerView(id)
+        const fresh = providerStore.usableModels(id)
+        if (view.models.length > 0 && fresh.length === view.models.length) continue
+        if (providerRetesting.has(id)) continue
+        const seq = (providerRetestSeq.get(id) ?? 0) + 1
+        providerRetestSeq.set(id, seq)
+        providerRetesting.add(id)
+        void retestNow(id, seq)
+      }
+    } catch (e) {
+      console.error(`[crewdeck] 启动时检查第三方接入没做成：${(e as Error).message}`)
+    }
+  }, 3000)
+
+  handle('crewdeck:provider-test', async (id, modelName) => {
+    if (!isProviderId(id)) throw new Error('不认识的供应商')
+    const program = providerProgram()
+    const version = await providerVersion()
+    if (!program || !version) throw new Error('这台电脑上找不到 Claude Code，不能测')
+    await testModel({
+      program,
+      store: providerStore,
+      baseEnv: process.env,
+      configDir: path.join(providerStore.home, 'claude-home'),
+      cwd: place.root,
+      providerId: id,
+      modelName: String(modelName ?? ''),
+      cliVersion: version
+    })
+    return providerList()
   })
   handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
   handle('crewdeck:settings', () => readNotify(place.state))
-  handle('crewdeck:open-settings', () => openSettings())
+  handle('crewdeck:open-settings', (tab) => openSettings(tab))
   // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
   // 读不出来（不是「名册是空的」）时窗口不标已离职。
   let usageRoster: 名册结果 | undefined
@@ -726,6 +962,7 @@ function start(): void {
     return readUsagePage(place, q, { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) })
   })
   handle('crewdeck:quota', (脑) => quotaOf(脑))
+  handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))
   handle('crewdeck:about', () => ({ 版本: app.getVersion(), 员工文件夹: shortHome(rootDirs(place.root).employees) }))
   // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
   // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）
@@ -1009,6 +1246,8 @@ function start(): void {
       relay.startup()
       // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
       setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
+      // 问 Claude Code 能选哪些模型（起一个不发话的它，几秒）：放后台
+      setTimeout(() => void claudeModels.refresh().catch(() => undefined), 0)
       // 用量统计：正式模式一直跑；测试模式只有设了 CREWDECK_USAGE_TICK_MS 才自己转。
       if (!TEST || process.env.CREWDECK_USAGE_TICK_MS) usage.start()
       // ZCode 下线后留下的状态目录（配置副本、会话库）清掉；排在关残留进程之后，免得刚删又被写回。
@@ -1020,9 +1259,20 @@ function start(): void {
       }
       void taskRunner.recover()
       if (tasksOn()) {
-        tasks.recover(listEmployees(place).flatMap((rec) => rec.config && !rec.problems.length ? [{
-          employee: rec.id, dir: rec.dir, brain: relay.effective(rec).脑
-        }] : []))
+        const targets: Array<{ employee: string; dir: string; brain: BrainId }> = []
+        for (const rec of listEmployees(place)) {
+          if (!rec.config || rec.problems.length) continue
+          targets.push({ employee: rec.id, dir: rec.dir, brain: relay.effective(rec).脑 })
+          for (const clone of listClones(place, rec.id, rec.dir)) {
+            try {
+              const cr = conversationRecord(place, clone.id)
+              if (cr.config && !cr.problems.length) targets.push({ employee: clone.id, dir: clone.dir, brain: relay.effective(cr).脑 })
+            } catch {
+              // 分身文件夹已换：跳过
+            }
+          }
+        }
+        tasks.recover(targets)
       }
       routines.start()
       void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次

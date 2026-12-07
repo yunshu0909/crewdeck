@@ -5,10 +5,17 @@
 // 关键词：越界（要确认跑一条建标记文件的命令）、改文件（要确认改文件）、看不清（要额外权限）、
 // 选择（问一道选择题）、慢（慢慢说，等你停下）、退出（说到一半自己退出）、记住（回一段带「记住：」「进度：」的话）、
 // 等很久（要确认，2 秒后自己说不等了）。别的话回「收到：……」。
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+
+// 额度页测试：到点也不理 SIGTERM、也不因 stdin 关掉而退出，看 Crewdeck 会不会强制收掉
+if (process.env.FAKE_CODEX_IGNORE_TERM === '1') {
+  process.on('SIGTERM', () => {})
+  process.stdin.on('end', () => {})
+  setInterval(() => {}, 1000)
+}
 
 const PIDS = process.env.FAKE_BRAIN_PIDS
 if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-session-persistence') && process.argv[2] !== 'auth') {
@@ -20,6 +27,15 @@ if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-
     fs.writeFileSync(mine, started)
     process.on('exit', () => { try { fs.rmSync(mine, { force: true }) } catch { /* 已经没了 */ } })
   } catch { /* 记不下也不要紧 */ }
+}
+
+// 照 npm 启动器再派一层原生进程的样子：这层不理 SIGTERM，只杀启动器收不掉它，要靠整组收
+if (PIDS && process.env.FAKE_CODEX_SPAWN_STUBBORN === '1' && process.argv[2] === 'app-server') {
+  try {
+    const kid = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.stdin.resume(); setInterval(() => {}, 1000)"], { stdio: 'ignore' })
+    fs.mkdirSync(PIDS, { recursive: true })
+    if (kid.pid) fs.writeFileSync(path.join(PIDS, String(kid.pid)), 'stubborn-child')
+  } catch { /* 起不来就不要紧 */ }
 }
 
 if (process.argv[2] === '--version') {
@@ -43,6 +59,15 @@ let threadModel
 let threadEffort
 
 function defaults(cwd) {
+  // FAKE_CODEX_DEFAULT_FILE：默认模型从文件现读（模拟你改了工作目录的 Codex 默认）
+  if (process.env.FAKE_CODEX_DEFAULT_FILE && fs.existsSync(process.env.FAKE_CODEX_DEFAULT_FILE)) {
+    try {
+      const got = JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_DEFAULT_FILE, 'utf8'))
+      return { model: typeof got.model === 'string' ? got.model : 'gpt-fake-default', effort: typeof got.effort === 'string' ? got.effort : 'medium' }
+    } catch {
+      // 文件坏了照下面的默认
+    }
+  }
   if (process.env.FAKE_CODEX_PROJECT_CWD && cwd === process.env.FAKE_CODEX_PROJECT_CWD) {
     return { model: 'gpt-fake-big', effort: 'high' }
   }
@@ -394,6 +419,13 @@ rl.on('line', (line) => {
       initialized = true
       return
     case 'model/list':
+      // FAKE_CODEX_MODELS_FILE：换一份列表（每次现读：测出新模型、下架、换默认）
+      log({ 类: '列模型' })
+      // FAKE_CODEX_MODELS_HANG_FILE：这个文件在时不回（测刷新总时限）
+      if (process.env.FAKE_CODEX_MODELS_HANG_FILE && fs.existsSync(process.env.FAKE_CODEX_MODELS_HANG_FILE)) return
+      if (process.env.FAKE_CODEX_MODELS_FILE && fs.existsSync(process.env.FAKE_CODEX_MODELS_FILE)) {
+        return reply(m.id, { data: JSON.parse(fs.readFileSync(process.env.FAKE_CODEX_MODELS_FILE, 'utf8')), nextCursor: null })
+      }
       return reply(m.id, {
         data: [
           { id: 'gpt-fake-big', model: 'gpt-fake-big', displayName: 'Fake Big', description: '', ...(process.env.FAKE_CODEX_TEXT_ONLY ? { inputModalities: ['text'] } : {}), hidden: false, isDefault: true, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
@@ -406,6 +438,15 @@ rl.on('line', (line) => {
     case 'config/read': {
       if (process.env.FAKE_CODEX_CONFIG_READ_FAIL === '1') return out({ id: m.id, error: { code: -32000, message: 'config read unavailable' } })
       const config = defaults(m.params.cwd)
+      // FAKE_CODEX_CONFIG_HANG_FILE：这个文件在时不回（测刷新总时限）
+      if (process.env.FAKE_CODEX_CONFIG_HANG_FILE && fs.existsSync(process.env.FAKE_CODEX_CONFIG_HANG_FILE)) return
+      // FAKE_CODEX_CONFIG_DELAY_FILE：这个文件在时延后回（测刷新期间发话、等待中停下）
+      if (process.env.FAKE_CODEX_CONFIG_DELAY_FILE && fs.existsSync(process.env.FAKE_CODEX_CONFIG_DELAY_FILE)) {
+        log({ 类: '读配置延迟' })
+        const ms = Number(process.env.FAKE_CODEX_CONFIG_DELAY) || 600
+        setTimeout(() => reply(m.id, { config: { model: config.model, model_reasoning_effort: config.effort }, layers: null }), ms)
+        return
+      }
       return reply(m.id, { config: { model: config.model, model_reasoning_effort: config.effort }, layers: null })
     }
     case 'thread/read':
@@ -416,12 +457,19 @@ rl.on('line', (line) => {
     case 'account/read':
       // 测「大脑没登录」：FAKE_CODEX_LOGGED_OUT=1 时说没登录
       if (process.env.FAKE_CODEX_LOGGED_OUT === '1' || (process.env.FAKE_CODEX_LOGGED_OUT_FILE && fs.existsSync(process.env.FAKE_CODEX_LOGGED_OUT_FILE))) return reply(m.id, { account: null, requiresOpenaiAuth: true })
-      return reply(m.id, { account: { type: 'chatgpt', email: null, planType: 'pro' }, requiresOpenaiAuth: true })
+      // 测「换成 API Key」：官方回一个不是 chatgpt 的账号
+      if (process.env.FAKE_CODEX_APIKEY === '1' || (process.env.FAKE_CODEX_APIKEY_FILE && fs.existsSync(process.env.FAKE_CODEX_APIKEY_FILE))) return reply(m.id, { account: { type: 'apiKey', email: null, planType: null }, requiresOpenaiAuth: false })
+      // FAKE_CODEX_EMAIL_FILE：换账号测；每次请求现读文件
+      const email = process.env.FAKE_CODEX_EMAIL_FILE && fs.existsSync(process.env.FAKE_CODEX_EMAIL_FILE) ? fs.readFileSync(process.env.FAKE_CODEX_EMAIL_FILE, 'utf8').trim() : null
+      return reply(m.id, { account: { type: 'chatgpt', email, planType: 'pro' }, requiresOpenaiAuth: true })
     case 'account/rateLimits/read': {
       // 照官方协议：先 initialize 再 initialized 通知，没走完握手的请求不认
       if (!initialized) return out({ id: m.id, error: { code: -32002, message: 'Not initialized' } })
       // 额度页：照真机 2026-12-06 的形状（每周一个窗口、已用 23%、Pro Lite）。FAKE_CODEX_RATE：JSON 换掉 rateLimits；hang 不回；error 报错
-      const rate = process.env.FAKE_CODEX_RATE
+      // FAKE_CODEX_RATE_FILE：每次请求现读这个文件，用来在中途换数或换成 hang
+      const rate = process.env.FAKE_CODEX_RATE_FILE && fs.existsSync(process.env.FAKE_CODEX_RATE_FILE)
+        ? fs.readFileSync(process.env.FAKE_CODEX_RATE_FILE, 'utf8').trim()
+        : process.env.FAKE_CODEX_RATE
       if (rate === 'hang') return
       if (rate === 'error') return out({ id: m.id, error: { code: -32000, message: 'rate limits unavailable\nsecond line' } })
       // 报错原话里带钥匙（合成的假值）：Crewdeck 要先打码再给页面
@@ -522,4 +570,4 @@ rl.on('line', (line) => {
       if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'fake: unknown method' } })
   }
 })
-rl.on('close', () => process.exit(0))
+rl.on('close', () => { if (process.env.FAKE_CODEX_IGNORE_TERM !== '1') process.exit(0) })

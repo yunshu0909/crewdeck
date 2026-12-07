@@ -93,7 +93,7 @@ it('意见 3：后台派给 Antigravity 的活额度用完，结案按 agy usage
   const f = fakeEnv()
   const { TaskRunner } = (await modules['../../src/main/tasks/runner.ts']!())
   const lane = new TaskRunner(place, (_employee, _brain, watch) => {
-    const b = new AgyBrain(FAKE_AGY, f.env, { usage: path.join(place.state, 'agy', '用量'), background: true }, watch)
+    const b = new AgyBrain(FAKE_AGY, f.env, { usage: path.join(place.state, 'agy', '用量') }, watch)
     return b
   }, { enabled: () => true })
   lanes.push(lane)
@@ -123,8 +123,9 @@ it('复查意见 7：记下的默认模型 agy 后来下架了，重开接旧会
   await until(() => ended(again.events) === 2)
   expect(again.events.filter((e) => e.t === 'turn-end').map((e) => (e as { 状态: string }).状态)).toEqual(['完成', '完成'])
   expect(f.read().filter((l) => l.类 === '设置' && l.值 === 'retired-model')).toHaveLength(0)
-  // 体检意见 8：记下的默认已经下架，面板不再把它当默认（照它这会儿实际在用的显示）
-  const info = [...again.events].reverse().find((e) => e.t === 'info') as { info: { 默认模型?: string; 可选模型?: Array<{ 默认?: boolean }> } }
-  expect(info.info.默认模型).toBeUndefined()
-  expect(info.info.可选模型!.some((m) => m.默认)).toBe(false)
+  // 体检意见 8：记下的默认已经下架，面板不再把它当默认；
+  // cd-model-lists 新规矩：没选模型时问 Antigravity 它现在的默认，面板标出问到的那个（new-model），不再留空
+  const info = [...again.events].reverse().find((e) => e.t === 'info') as { info: { 默认模型?: string; 可选模型?: Array<{ id: string; 默认?: boolean }> } }
+  expect(info.info.默认模型).toBe('new-model')
+  expect(info.info.可选模型!.filter((m) => m.默认).map((m) => m.id)).toEqual(['new-model'])
 })

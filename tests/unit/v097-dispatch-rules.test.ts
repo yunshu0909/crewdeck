@@ -33,7 +33,8 @@ describe('派活说明：员工自己定何时派，Crewdeck 只定护栏', () =
     expect(text).not.toContain('难的、要判断的交给强的')
     expect(text).toContain('派给谁照你自己说明里写的')
     expect(text).toContain('没写就用你自己的大脑')
-    expect(text).toContain('派了会被退回')
+    // #65：别的大脑点名了模型就能派，不再一律退回
+    expect(text).toContain('写了「模型」可派')
   })
 
   it('告诉员工帮手可能再开子代理，这些也花额度', () => {

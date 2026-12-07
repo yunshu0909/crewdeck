@@ -18,6 +18,8 @@ type Json = Record<string, unknown>
 type CodexSettings = { model?: string; effort?: string }
 type ThreadOpened = { thread: { id: string }; model?: unknown; reasoningEffort?: unknown }
 const asString = (value: unknown) => typeof value === 'string' ? value : undefined
+/** 打开面板那次重读最多等这么久（列表和配置共用）；超时就用旧缓存，发话不被挂住。 */
+const REFRESH_TIMEOUT_MS = 4000
 
 function missingThread(error: unknown): boolean {
   return error instanceof Error && /^(?:no rollout found for thread id |no such thread\b|thread not found\b)/i.test(error.message)
@@ -29,15 +31,18 @@ export class CodexBrain implements Brain {
   readonly id = 'codex' as const
   private proc?: ChildProcessWithoutNullStreams
   private seq = 0
-  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void; rejected: new (message: string) => Error }>()
+  private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void; rejected: new (message: string) => Error; timer?: ReturnType<typeof setTimeout> }>()
   private listeners: Array<(e: BrainEvent) => void> = []
   private asks = new Map<string, { id: number | string; method: string }>()
   private fileChanges = new Map<string, Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }>>()
   private steps = new Map<string, { 种类: StepKind; 标题: string; 输出: string }>()
   private threadId?: string
   private pick: BrainSetting = {}
+  private cwd?: string
   private defaults: CodexSettings = {}
   private applied: CodexSettings = {}
+  /** 打开面板时正在重读列表和默认；发话前等它读完，不拿刷新前的旧默认。 */
+  private refreshing?: Promise<void>
   private defaultEfforts = new Map<string, string>()
   private infoRevision = 0
   private turnId?: string
@@ -46,6 +51,8 @@ export class CodexBrain implements Brain {
   private infoCache?: BrainInfo
   /** 它自己说了只收文字的模型。 */
   private textOnly = new Set<string>()
+  /** 列表里没报档位的模型（不知道，不判等级下架）。 */
+  private effortsUnknown = new Set<string>()
 
   constructor(
     private program: string,
@@ -70,14 +77,24 @@ export class CodexBrain implements Brain {
     this.proc.stdin.write(JSON.stringify(o) + '\n')
   }
 
-  private call<T = Json>(method: string, params: unknown): Promise<T> {
+  private call<T = Json>(method: string, params: unknown, timeout = 0): Promise<T> {
     const id = ++this.seq
     return new Promise<T>((ok, fail) => {
-      this.calls.set(id, { ok: ok as (v: unknown) => void, fail, rejected: method === 'turn/start' ? SendRejected : Error })
+      const timer = timeout ? setTimeout(() => {
+        this.calls.delete(id)
+        fail(new Error('Codex 等太久了，这次先不等'))
+      }, timeout) : undefined
+      this.calls.set(id, {
+        ok: ok as (v: unknown) => void,
+        fail,
+        rejected: method === 'turn/start' ? SendRejected : Error,
+        ...(timer ? { timer } : {})
+      })
       try {
         this.write({ id, method, params })
       } catch (err) {
         this.calls.delete(id)
+        if (timer) clearTimeout(timer)
         fail(err as Error)
       }
     })
@@ -125,23 +142,87 @@ export class CodexBrain implements Brain {
       // 查不到就写不知道
     }
     // 能选的模型和各自的思考等级（藏起来的不列）；列不出来就不给选（照它自己的设置）
-    let 可选模型: BrainInfo['可选模型']
-    try {
-      type M = { id: string; displayName?: string; hidden?: boolean; isDefault?: boolean; inputModalities?: unknown; defaultReasoningEffort?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string }> }
-      const list = await this.call<{ data?: M[] }>('model/list', {})
-      // 只收文字的模型不给图（它自己说了输入只有文字才算；没说的照能看图）
-      this.textOnly = new Set((list.data ?? []).filter((m) => Array.isArray(m.inputModalities) && !m.inputModalities.includes('image')).map((m) => m.id))
-      for (const m of list.data ?? []) {
-        if (typeof m.id === 'string' && typeof m.defaultReasoningEffort === 'string') this.defaultEfforts.set(m.id, m.defaultReasoningEffort)
-      }
-      可选模型 = (list.data ?? [])
-        .filter((m) => !m.hidden && typeof m.id === 'string')
-        .map((m) => ({ id: m.id, 名字: m.displayName || m.id, 思考: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter((e): e is string => typeof e === 'string'), ...(m.isDefault ? { 默认: true } : {}) }))
-    } catch {
-      可选模型 = undefined
-    }
-    this.infoCache = { 脑: 'codex', 程序: this.program, 版本: await this.version(), 登录, 计费, ...(可选模型 ? { 可选模型 } : {}) }
+    const models = await this.listModels()
+    if (models) this.commitModels(models)
+    this.infoCache = { 脑: 'codex', 程序: this.program, 版本: await this.version(), 登录, 计费, ...(models ? { 可选模型: models.可选模型 } : {}) }
     return this.infoCache
+  }
+
+  /** 问 Codex 能选哪些模型（一页页收齐；哪一页没问到就当这次没问到，不拿半份当完整的）。
+   *  timeout 是这次收列表的总时限（毫秒，0 是不限）；超时返回 undefined，这次刷新按没问到处理。
+   *  模型列表和它带的「哪些模型只收文字 / 没报档位」先放这一份结果里，整次刷新成功后才一起发布。 */
+  private async listModels(timeout = 0): Promise<{ 可选模型: NonNullable<BrainInfo['可选模型']>; textOnly: Set<string>; defaultEfforts: Map<string, string>; effortsUnknown: Set<string> } | undefined> {
+    type M = { id: string; displayName?: string; hidden?: boolean; isDefault?: boolean; inputModalities?: unknown; defaultReasoningEffort?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string }> }
+    const all: M[] = []
+    const deadline = timeout ? Date.now() + timeout : 0
+    const left = () => deadline ? Math.max(1, deadline - Date.now()) : 0
+    try {
+      let cursor: string | undefined
+      for (let page = 0; page < 20; page++) {
+        if (deadline && Date.now() >= deadline) return undefined
+        const list = await this.call<{ data?: M[]; nextCursor?: string | null }>('model/list', cursor ? { cursor } : {}, left())
+        all.push(...(list.data ?? []))
+        cursor = typeof list.nextCursor === 'string' && list.nextCursor ? list.nextCursor : undefined
+        if (!cursor) break
+      }
+      if (cursor) return undefined
+    } catch {
+      return undefined
+    }
+    // 只收文字的模型不给图（它自己说了输入只有文字才算；没说的照能看图）
+    const textOnly = new Set(all.filter((m) => Array.isArray(m.inputModalities) && !m.inputModalities.includes('image')).map((m) => m.id))
+    const defaultEfforts = new Map<string, string>()
+    const effortsUnknown = new Set<string>()
+    for (const m of all) {
+      if (typeof m.id === 'string' && typeof m.defaultReasoningEffort === 'string') defaultEfforts.set(m.id, m.defaultReasoningEffort)
+      // 没报档位这一项（和「报了一个都没有」不同）：不知道，不拿它判等级下架
+      if (typeof m.id === 'string' && !Array.isArray(m.supportedReasoningEfforts)) effortsUnknown.add(m.id)
+    }
+    const 可选模型 = all
+      .filter((m) => !m.hidden && typeof m.id === 'string')
+      .map((m) => ({ id: m.id, 名字: m.displayName || m.id, 思考: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter((e): e is string => typeof e === 'string'), ...(m.isDefault ? { 默认: true } : {}) }))
+    return { 可选模型, textOnly, defaultEfforts, effortsUnknown }
+  }
+
+  /** 收下这一份完整的模型列表（打开时和整次刷新成功时用）。 */
+  private commitModels(models: { 可选模型: NonNullable<BrainInfo['可选模型']>; textOnly: Set<string>; defaultEfforts: Map<string, string>; effortsUnknown: Set<string> }): void {
+    this.textOnly = models.textOnly
+    this.defaultEfforts = models.defaultEfforts
+    this.effortsUnknown = models.effortsUnknown
+  }
+
+  /** 打开大脑面板时重新问一次列表；开着会话的顺带重读这个工作目录的默认模型（它换了默认，没手选的员工下一句就跟上）。
+   *  这次刷新有总时限；发话前（setTurnSettings）会等它结束，超时就按没问到、用旧缓存。 */
+  refreshModels(): Promise<void> {
+    if (!this.proc || !this.infoCache) return Promise.resolve()
+    if (this.refreshing) return this.refreshing
+    const running = this.reloadModels().catch(() => undefined)
+    this.refreshing = running
+    return running.finally(() => { if (this.refreshing === running) this.refreshing = undefined })
+  }
+
+  private async reloadModels(): Promise<void> {
+    if (!this.proc || !this.infoCache || this.closed) return
+    const deadline = Date.now() + REFRESH_TIMEOUT_MS
+    const models = await this.listModels(REFRESH_TIMEOUT_MS)
+    const info = this.infoCache
+    if (!models || this.closed || !info) return
+    if (this.cwd) {
+      const left = deadline - Date.now()
+      if (left <= 0) return
+      const r = await this.call<{ config: { model?: unknown; model_reasoning_effort?: unknown } }>('config/read', { cwd: this.cwd, includeLayers: false }, left).catch(() => undefined)
+      // 列表读到了、默认没读到：这次刷新整份不发布，继续用旧列表和旧默认（不混着用）
+      if (!r?.config) return
+      const model = asString(r.config.model) ?? models.可选模型.find((m) => m.默认)?.id
+      if (!model) return
+      this.commitModels(models)
+      this.defaults = { model, effort: asString(r.config.model_reasoning_effort) }
+    } else {
+      this.commitModels(models)
+    }
+    const before = JSON.stringify([info.可选模型, info.默认模型])
+    this.infoCache = { ...info, 可选模型: models.可选模型, ...(this.threadId ? { 默认模型: this.defaults.model } : {}) }
+    if (JSON.stringify([this.infoCache.可选模型, this.infoCache.默认模型]) !== before) this.emit({ t: 'info', info: this.infoCache })
   }
 
   async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
@@ -170,6 +251,7 @@ export class CodexBrain implements Brain {
     if (!r && o.requireResume) throw new Error('原来的会话接不上了')
     if (!r) r = await this.call<ThreadOpened>('thread/start', { ...common, ...(!o.handoffPending && o.handoffIfNew ? { developerInstructions: `${o.instructions}\n\n${o.handoffIfNew}` } : {}), ephemeral: false })
     this.threadId = r.thread.id
+    this.cwd = o.cwd
     this.pick = o
     this.applied = { model: asString(r.model), effort: asString(r.reasoningEffort) }
     this.defaults = await this.readDefaults(o.cwd, resumed ? undefined : this.applied)
@@ -178,11 +260,11 @@ export class CodexBrain implements Brain {
   }
 
   private async readDefaults(cwd: string, initial?: CodexSettings): Promise<CodexSettings> {
-    const r = await this.call<{ config: { model?: unknown; model_reasoning_effort?: unknown } }>('config/read', { cwd, includeLayers: false }).catch(() => undefined)
+    const r = await this.call<{ config: { model?: unknown; model_reasoning_effort?: unknown } }>('config/read', { cwd, includeLayers: false }, REFRESH_TIMEOUT_MS).catch(() => undefined)
     const model = initial?.model ?? asString(r?.config?.model) ?? (r?.config ? this.infoCache?.可选模型?.find((m) => m.默认)?.id : undefined)
     if (model) return { model, effort: r?.config ? asString(r.config.model_reasoning_effort) : initial?.effort }
     // 接回的会话可能还保留旧覆盖。只在无法直接确定默认时，问一段不落盘的会话实际会用哪一档。
-    const defaults = await this.call<ThreadOpened>('thread/start', { cwd, ephemeral: true }).catch(() => undefined)
+    const defaults = await this.call<ThreadOpened>('thread/start', { cwd, ephemeral: true }, REFRESH_TIMEOUT_MS).catch(() => undefined)
     return { model: asString(defaults?.model), effort: asString(defaults?.reasoningEffort) }
   }
 
@@ -192,8 +274,26 @@ export class CodexBrain implements Brain {
     this.emit({ t: 'info', info: this.infoCache })
   }
 
-  setTurnSettings(pick: BrainSetting): void {
-    this.pick = pick
+  /** 这一句的设置。选之前先等打开面板那次刷新读完（最多等总时限），免得拿刷新前的旧列表判下架、
+   *  也免得等刷新时点停下之后又把这一句发出去。 */
+  async setTurnSettings(pick: BrainSetting, stopped?: () => boolean): Promise<void> {
+    if (this.refreshing) await this.refreshing
+    if (stopped?.()) return
+    const list = this.infoCache?.可选模型
+    const next: BrainSetting = { ...pick }
+    const gone: { 模型?: string; 思考?: string } = {}
+    if (list && next.模型 && !list.some((m) => m.id === next.模型)) {
+      gone.模型 = next.模型
+      delete next.模型
+    }
+    const model = next.模型 ?? this.defaults.model
+    const item = model ? list?.find((m) => m.id === model) : undefined
+    if (item && next.思考 && !this.effortsUnknown.has(item.id) && !item.思考.includes(next.思考)) {
+      gone.思考 = next.思考
+      delete next.思考
+    }
+    this.pick = next
+    if (gone.模型 || gone.思考) this.emit({ t: 'delisted', ...gone })
   }
 
   private turnSettings(): CodexSettings {
@@ -316,6 +416,7 @@ export class CodexBrain implements Brain {
       const c = this.calls.get(id as number)
       if (!c) return
       this.calls.delete(id as number)
+      if (c.timer) clearTimeout(c.timer)
       if (m.error) c.fail(new c.rejected(String((m.error as Json).message ?? 'Codex 报错')))
       else c.ok(m.result)
       return

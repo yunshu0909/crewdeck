@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isBrain } from './format'
 import type { BrainId } from '../../shared/types'
+import { isProviderId } from '../provider/presets'
 
 // 每个员工给每个大脑选的模型和思考等级：你在大脑面板里点着选，Crewdeck 记进员工文件夹的「大脑设置.json」，
 // 带走文件夹就跟着走。没选的就是「照它自己的设置」。
@@ -14,29 +15,21 @@ export type BrainSettings = Partial<Record<BrainId, BrainSetting>>
 
 export const SETTINGS_FILE = '大脑设置.json'
 
-/** Claude Code 认的名字（Codex 的从它自己那里列）。 */
-export const FIXED_CHOICES: Record<'claude', { 模型: string[]; 思考: string[] }> = {
-  claude: { 模型: ['fable', 'opus', 'sonnet', 'haiku'], 思考: ['low', 'medium', 'high', 'xhigh', 'max'] }
-}
-
-/** 这一版能在面板里选模型、思考等级的大脑。 */
+/** DeepSeek Harness 起步模型：它的自动化入口要求配置里写一个起步模型（不写目录就空了，2026-12-06 真机 0.2.2-rc.5 实测）。 */
 export const DSH_DEFAULT_MODEL = 'deepseek-flash'
-export const DSH_MODELS = [
-  { id: DSH_DEFAULT_MODEL, 名字: 'DeepSeek V4.1 Flash', 默认: true },
-  { id: 'deepseek-v4-pro', 名字: 'DeepSeek V4 Pro' }
-]
-export const DSH_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+/** DeepSeek 官方这家供应商的编号：它的模型在设置里用裸名字存（以前存的 `deepseek-flash` 照样认）。 */
+export const DSH_OFFICIAL = 'deepseek-official'
 
 export const PICKABLE: BrainId[] = ['claude', 'codex', 'dsh', 'agy']
 
-// Codex、Antigravity 的模型、思考等级名字（列表是它们自己报的）：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
+// 模型、思考等级名字（列表都是各家大脑自己报的）：只收字母数字和 . _ - （会原样交给它，不能夹带别的）
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 // DSH 的别家模型键是「编码后的 route / 编码后的模型」：两段各自 encodeURIComponent，
-// 所以 route 或模型里有 / : 甚至空格也不会拼出同样的键。
+// 所以 route 或模型里有 / : 甚至空格也不会拼出同样的键。官方的用裸名字。
 const SAFE_KEY_PART = /^[A-Za-z0-9._~!*'()%+-]+$/
 
 function dshModel(v: string): boolean {
-  if (DSH_MODELS.some((m) => m.id === v)) return true
+  if (!v.includes('/')) return SAFE.test(v)
   const parts = v.split('/')
   if (parts.length !== 2 || !parts[0] || !parts[1]) return false
   if (!parts.every((x) => SAFE_KEY_PART.test(x))) return false
@@ -50,11 +43,31 @@ function dshModel(v: string): boolean {
   }
 }
 
+/** 以前存成「deepseek-official/型号」的官方模型：读出来换成裸名字，和目录里的对得上。 */
+function dshKey(v: string): string {
+  const parts = v.split('/')
+  if (parts.length !== 2) return v
+  try {
+    const model = decodeURIComponent(parts[1]!)
+    return decodeURIComponent(parts[0]!) === DSH_OFFICIAL && SAFE.test(model) ? model : v
+  } catch {
+    return v
+  }
+}
+
+/** Claude 的第三方模型：供应商/模型，两段各自是已知供应商和安全名字；官方简称照旧。 */
+function claudeModel(v: string): boolean {
+  if (!v.includes('/')) return SAFE.test(v)
+  const parts = v.split('/')
+  if (parts.length !== 2) return false
+  const [provider, model] = parts
+  return !!provider && !!model && isProviderId(provider) && SAFE.test(model)
+}
+
 function ok(brain: BrainId, key: '模型' | '思考', v: string): boolean {
-  if (brain === 'claude') return FIXED_CHOICES.claude[key].includes(v)
-  if (brain === 'codex' || brain === 'agy') return SAFE.test(v)
-  if (brain === 'dsh') return key === '模型' ? dshModel(v) : DSH_EFFORTS.includes(v)
-  return false
+  if (brain === 'dsh' && key === '模型') return dshModel(v)
+  if (brain === 'claude' && key === '模型') return claudeModel(v)
+  return PICKABLE.includes(brain) && SAFE.test(v)
 }
 
 function clean(brain: BrainId, s: unknown): BrainSetting {
@@ -63,7 +76,7 @@ function clean(brain: BrainId, s: unknown): BrainSetting {
   const out: BrainSetting = {}
   for (const key of ['模型', '思考'] as const) {
     const v = o[key]
-    if (typeof v === 'string' && ok(brain, key, v)) out[key] = v
+    if (typeof v === 'string' && ok(brain, key, v)) out[key] = brain === 'dsh' && key === '模型' ? dshKey(v) : v
   }
   return out
 }
@@ -88,6 +101,29 @@ export function readBrainSettings(dir: string): BrainSettings {
   return out
 }
 
+/** 设置文件本身读不出/形状不对：返回给人看的原因；没有就是好的。
+ *  读坏时不能当成「没写、照官方默认」——那会把第三方选择悄悄抹掉。 */
+export function brainSettingsProblem(dir: string): string | undefined {
+  const file = path.join(dir, SETTINGS_FILE)
+  try {
+    if (!fs.existsSync(file)) return undefined
+    // 链接/别的：沿用旧行为当没写（这是安全边界，不是坏选择）
+    if (!fs.lstatSync(file).isFile()) return undefined
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '大脑设置.json 格式不对'
+    // 合法 JSON 里的非法选择也算读坏：不能清洗成空、再当成「官方默认」发出去。
+    const claude = raw.claude
+    if (claude !== undefined && (typeof claude !== 'object' || claude === null || Array.isArray(claude))) return '大脑设置.json 里的 Claude 设置格式不对'
+    if (claude && typeof claude === 'object' && '模型' in (claude as Record<string, unknown>)) {
+      const model = (claude as Record<string, unknown>).模型
+      if (typeof model !== 'string' || !ok('claude', '模型', model)) return '大脑设置.json 里的 Claude 模型读不出'
+    }
+    return undefined
+  } catch {
+    return '大脑设置.json 读不出'
+  }
+}
+
 /** 记下这个员工给某个大脑选的模型、思考等级（undefined 是「照它自己的设置」）。认不得的名字不收。 */
 export function writeBrainSetting(dir: string, brain: BrainId, s: BrainSetting): void {
   if (!PICKABLE.includes(brain) && (s.模型 || s.思考)) throw new Error('这一版还不能给这个大脑选模型和思考等级')
@@ -95,6 +131,8 @@ export function writeBrainSetting(dir: string, brain: BrainId, s: BrainSetting):
     const v = s[key]
     if (v !== undefined && !ok(brain, key, v)) throw new Error(`${key}「${v}」这个大脑不认`)
   }
+  const problem = brainSettingsProblem(dir)
+  if (problem) throw new Error(`${problem}；先修好再改`)
   const all = readBrainSettings(dir)
   const next: BrainSetting = {}
   if (s.模型) next.模型 = s.模型

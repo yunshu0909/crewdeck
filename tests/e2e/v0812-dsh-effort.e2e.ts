@@ -107,7 +107,7 @@ test('D4 选回「照它自己的设置」：实际在用变回 deepseek-flash�
   ])
   expect(new Set(turns().map((l) => l.会话)).size).toBe(1)
 })
-test('D5 已存的旧档位供应商已经取消：下拉里标成不能选，能清空后再发', async () => {
+test('D5 已存的旧档位供应商已经取消：下拉里标「已下架」、不能选，能清空', async () => {
   const root = tmp('dsh-old-root')
   const state = tmp('dsh-old-state')
   const dir = seedEmployee(root, '甲', config({ 名字: '甲员工', 主脑: 'dsh', 能换成: ['codex'], 工作目录: '{根}/演练项目' }), '只做测试。')
@@ -121,10 +121,11 @@ test('D5 已存的旧档位供应商已经取消：下拉里标成不能选，�
   await openPanel(page)
   await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'medium', 'high', 'max'])
   await expect(effortSelect(page).locator('option[value="max"]')).toBeDisabled()
-  await expect(panel(page)).toContainText('这段对话用不了已选的设置，请改选或清空')
+  await expect(effortSelect(page).locator('option[value="max"]')).toHaveText('max（已下架）')
+  await expect(panel(page)).toContainText('这个思考等级已下架，下一句起先用 DeepSeek Harness 自己的思考等级。')
   expect(turns()).toHaveLength(0)
 
   await effortSelect(page).selectOption('')
-  await expect(panel(page)).not.toContainText('这段对话用不了已选的设置，请改选或清空')
+  await expect(panel(page)).not.toContainText('这个思考等级已下架')
   await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'medium', 'high'])
 })

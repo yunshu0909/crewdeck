@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AboutTab } from './AboutTab'
 import { KeysTab } from './KeysTab'
+import { ProviderTab } from './ProviderTab'
 import { NotifyTab } from './NotifyTab'
 import { QuotaTab } from './QuotaTab'
 import { UsageTab } from './UsageTab'
@@ -10,18 +11,19 @@ import { UsageTab } from './UsageTab'
 
 const api = window.crewdeck
 
-type Tab = 'usage' | 'quota' | 'notify' | 'keys' | 'about'
+type Tab = 'usage' | 'quota' | 'provider' | 'notify' | 'keys' | 'about'
 
 const TABS: Array<[Tab, string]> = [
   ['usage', '用量'],
   ['quota', '额度'],
+  ['provider', '模型接入'],
   ['notify', '通知'],
   ['keys', '键盘'],
   ['about', '关于']
 ]
 
 export function SettingsWindow() {
-  const [tab, setTab] = useState<Tab>('usage')
+  const [tab, setTab] = useState<Tab>(() => (window.location.hash === '#provider' ? 'provider' : 'usage'))
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -52,6 +54,7 @@ export function SettingsWindow() {
       <section className="sw-main">
         {tab === 'usage' && <UsageTab />}
         {tab === 'quota' && <QuotaTab />}
+        {tab === 'provider' && <ProviderTab />}
         {tab === 'notify' && <NotifyTab />}
         {tab === 'keys' && <KeysTab />}
         {tab === 'about' && <AboutTab />}

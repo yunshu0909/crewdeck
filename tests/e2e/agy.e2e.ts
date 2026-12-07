@@ -35,7 +35,7 @@ async function toAgy(page: Page) {
 const values = (page: Page, label: string) =>
   panel(page).getByLabel(label, { exact: true }).locator('option').evaluateAll((nodes) => nodes.map((n) => (n as HTMLOptionElement).value))
 
-test('AG1 换成 Antigravity：模型、思考等级列 agy 报的；说明写走 Google 账号额度；选了下一句生效；改文件卡拒绝不建、允许才建', async () => {
+test('AG1 换成 Antigravity：模型、思考等级列 agy 报的；说明写走 Google 账号额度；选了下一句生效；主对话建文件不弹确认卡、直接建好', async () => {
   L = await launch()
   const { page } = L
   await toAgy(page)
@@ -44,23 +44,22 @@ test('AG1 换成 Antigravity：模型、思考等级列 agy 报的；说明写�
   await expect(panel(page)).toContainText('走你的 Google 账号额度（Antigravity Starter Quota）')
   await expect.poll(() => values(page, '模型'), BRAIN_UP).toEqual(['', 'gemini-4-hydrogen'])
   expect(await values(page, '思考等级')).toEqual(['', 'low', 'medium', 'high', 'xhigh'])
+  // 详情里的权限说明跟主对话的实际情况一致：全开，不再写「改文件、跑命令先问你」
+  await panel(page).locator('summary').click()
+  await expect(panel(page).locator('.kv')).toContainText('全开（什么事要先问你，看它自己的说明和插件）')
+  await expect(panel(page).locator('.kv')).not.toContainText('改文件、跑命令先问你')
   await panel(page).getByLabel('思考等级', { exact: true }).selectOption('low')
   await say(page, '你好')
   await expect(page.locator('.say').last()).toHaveText('收到：你好', BRAIN_UP)
-  expect(agyLog(L).filter((x) => x.类 === '一轮').at(-1)).toMatchObject({ 思考: 'low', 模式: 'default' })
-  // 员工自己的文件夹用官方 --add-dir 加进它的工作区（读说明、方法不用每次弹卡）
+  expect(agyLog(L).filter((x) => x.类 === '一轮').at(-1)).toMatchObject({ 思考: 'low' })
+  // 员工自己的文件夹用官方 --add-dir 加进它的工作区（读说明、方法不用每次弹卡）；主对话也带官方的全开参数
   const args = agyLog(L).filter((x) => x.类 === '环境').at(-1)!.参数 as string[]
   expect(args.slice(0, 2)).toEqual(['acp', '--add-dir'])
   expect(fs.realpathSync(args[2]!)).toBe(fs.realpathSync(path.join(L.root, '员工', '演练员工')))
+  expect(args).toContain('--dangerously-skip-permissions')
   await say(page, '建文件')
-  const card = page.locator('.card-ask')
-  await expect(card).toContainText('hello.txt', BRAIN_UP)
-  await card.getByRole('button', { name: '拒绝' }).click()
-  await expect(page.locator('.say').last()).toHaveText('你拒绝了，没建。')
-  expect(fs.existsSync(path.join(L.fake.mark, 'hello.txt'))).toBe(false)
-  await say(page, '建文件')
-  await page.locator('.card-ask').last().getByRole('button', { name: '允许这一次' }).click()
-  await expect(page.locator('.say').last()).toHaveText('建好了。')
+  await expect(page.locator('.say').last()).toHaveText('建好了。', BRAIN_UP)
+  expect(page.locator('.card-ask')).toHaveCount(0)
   expect(fs.readFileSync(path.join(L.fake.mark, 'hello.txt'), 'utf8')).toBe('hi')
 })
 
@@ -75,16 +74,17 @@ test('AG2 没登录：点换成 Antigravity 不换，面板写清怎么登', asy
   await expect(menu(page)).toContainText('Codex')
 })
 
-test('AG3 存的模型不在 agy 这次报的列表里：面板提示改选，这一句不发并说清', async () => {
+test('AG3 存的模型不在 agy 这次报的列表里（下架了）：这一句照它的默认发，对话里说一声，面板标已下架', async () => {
   L = await launch()
   const { page, root } = L
   await toAgy(page)
   fs.writeFileSync(path.join(root, '员工', '演练员工', '大脑设置.json'), JSON.stringify({ agy: { 模型: 'gemini-3-old' } }))
   await say(page, '你好')
-  await expect(page.getByText('这段 Antigravity 对话用不了 gemini-3-old，请在大脑面板改选').last()).toBeVisible(BRAIN_UP)
-  expect(agyLog(L).filter((x) => x.类 === '一轮')).toHaveLength(0)
+  await expect(page.getByText('已选的模型 gemini-3-old 已下架，这一句先用 Antigravity 自己的默认模型').last()).toBeVisible(BRAIN_UP)
+  await expect.poll(() => agyLog(L!).filter((x) => x.类 === '一轮').length, BRAIN_UP).toBe(1)
   await menu(page).click()
-  await expect(panel(page)).toContainText('这段对话用不了已选的设置，请改选或清空。')
+  await expect(panel(page)).toContainText('这个模型已下架，下一句起先用 Antigravity 自己的默认模型。')
+  await expect(panel(page).getByRole('combobox', { name: '模型' }).locator('option[value="gemini-3-old"]')).toHaveText('gemini-3-old（已下架）')
 })
 
 test('AG4 换过去时开会话出错（不是要登录）：不换，留在原来的大脑，面板照实说', async () => {

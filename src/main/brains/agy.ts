@@ -59,8 +59,6 @@ export function beijingReset(line: string): string {
 export interface AgyOptions {
   /** Crewdeck 给 agy 逐句记用量的目录（在 Crewdeck 自己的状态目录里）。 */
   usage: string
-  /** 后台帮手：没人点卡，起 agy 时带它官方的 --dangerously-skip-permissions（和后台派给 DeepSeek 一样全开）。 */
-  background?: boolean
   /** 员工自己的文件夹（说明、方法、记忆、派活稿都在这里）：用官方的 --add-dir 加进它的工作区，读这些不用每次弹卡。 */
   dirs?: string[]
   /** agy 新会话自带的模型、等级记在这里（Crewdeck 状态目录）：重开后只接旧会话、没开新会话时，「照它自己的设置」也设得回去。 */
@@ -107,7 +105,6 @@ export class AgyBrain implements Brain {
   private efforts: Choice[] = []
   private actualModel?: string
   private actualEffort?: string
-  private actualMode?: string
   /** agy 新会话自带的模型、等级：面板选「照它自己的设置」时设回这一对。 */
   private defaults?: { model?: string; effort?: string }
   private tier?: string
@@ -115,6 +112,10 @@ export class AgyBrain implements Brain {
   private probeCwd?: string
   private probeResume?: string
   private probePromise?: Promise<void>
+  /** 这个进程开过新会话（或专门问过），记着的默认是它现在的。 */
+  private defaultsFresh = false
+  /** 打开面板时正在重新问列表：这一句的设置等它问完再设。 */
+  private refreshing?: Promise<void>
   /** 上一次设值超时或没回完整：下一句不许凭旧值跳过设置。 */
   private settingsUncertain = false
 
@@ -166,7 +167,8 @@ export class AgyBrain implements Brain {
 
   async open(): Promise<BrainInfo> {
     if (this.infoCache && this.proc) return this.infoCache
-    const args = ['acp', ...(this.opts.dirs ?? []).flatMap((d) => ['--add-dir', d]), ...(this.opts.background ? ['--dangerously-skip-permissions'] : [])]
+    // 和另外三家一样权限全开：主对话、后台帮手都带官方的全开参数，要不要停下问由员工按说明自己判断
+    const args = ['acp', ...(this.opts.dirs ?? []).flatMap((d) => ['--add-dir', d]), '--dangerously-skip-permissions']
     this.proc = spawn(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
@@ -307,13 +309,20 @@ export class AgyBrain implements Brain {
     return { sessionId: this.sessionId, resumed: false }
   }
 
-  /** 新会话自带的模型和等级：之后「照它自己的设置」就设回这一对。记进状态目录，重开后只接旧会话也知道。 */
+  /** 新会话自带的模型和等级：之后「照它自己的设置」就设回这一对。记进状态目录，重开后只接旧会话也知道。
+   *  临时会话问默认时它可能报回一份更新的目录：同一份回执里的模型列表也收下，后面才能用它确认新默认、在原会话里切过去。 */
   private noteDefaults(options?: ConfigOption[]): void {
     if (!Array.isArray(options)) return
+    const clean = (list?: Choice[]) => (Array.isArray(list) ? list : []).filter((x) => typeof x?.value === 'string' && x.value)
+    const models = clean(options.find((x) => x.id === 'model')?.options)
+    if (models.length) this.models = models
+    const efforts = clean(options.find((x) => x.id === 'thought_level')?.options)
+    if (efforts.length) this.efforts = efforts
     const model = options.find((x) => x.id === 'model')?.currentValue
     const effort = options.find((x) => x.id === 'thought_level')?.currentValue
     if (!model && !effort) return
     this.defaults = { model, effort }
+    this.defaultsFresh = true
     if (!this.opts.defaultsFile) return
     try {
       fs.mkdirSync(path.dirname(this.opts.defaultsFile), { recursive: true })
@@ -348,7 +357,7 @@ export class AgyBrain implements Brain {
     return d
   }
 
-  /** 收下它报的设置（模型、思考等级、模式），推给面板；返回这次回执里有没有可用的模型这一项。 */
+  /** 收下它报的设置（模型、思考等级），推给面板；返回这次回执里有没有可用的模型这一项。 */
   private applyConfig(options?: ConfigOption[]): boolean {
     if (!Array.isArray(options)) return false
     const model = options.find((x) => x.id === 'model')
@@ -359,7 +368,6 @@ export class AgyBrain implements Brain {
     this.efforts = clean(thought?.options)
     this.actualModel = model.currentValue
     this.actualEffort = thought?.currentValue
-    this.actualMode = options.find((x) => x.id === 'mode')?.currentValue
     if (!this.infoCache) return true
     const efforts = this.efforts.map((x) => x.value!)
     const known = this.knownDefaults()
@@ -383,6 +391,7 @@ export class AgyBrain implements Brain {
   }
 
   async setTurnSettings(pick: BrainSetting, stopped: () => boolean): Promise<void> {
+    if (this.refreshing) await this.refreshing
     if (!this.sessionId) return
     const update = async (configId: string, value: string) => {
       try {
@@ -395,33 +404,70 @@ export class AgyBrain implements Brain {
     }
     this.savedDefaults()
     try {
-      // 主对话：改文件、跑命令先问你（default 模式）。后台帮手由启动参数全开，不动模式
-      if (!this.opts.background && this.actualMode !== undefined && (this.settingsUncertain || this.actualMode !== 'default')) {
-        await update('mode', 'default')
-        if (stopped()) return
-        if (this.actualMode !== 'default') throw new Error('Antigravity 未确认改成先问再做，请重试')
-      }
+      // 权限由起程序时的官方全开参数给足；模式不再强制成 default（先问再做），agy 自己报什么就留什么
       if (!this.models.length) {
         if (pick.模型 || pick.思考) throw new Error('Antigravity 没有报可用的模型，请在大脑面板清空选择后重试')
         return
       }
-      if (pick.模型 && !this.models.some((m) => m.value === pick.模型)) throw new Error(`这段 Antigravity 对话用不了 ${pick.模型}，请在大脑面板改选`)
+      const gone: { 模型?: string; 思考?: string } = {}
+      // 选的模型不在它这次报的列表里（下架了）：这一句用它自己的默认，说一声
+      const picked = pick.模型 && this.models.some((m) => m.value === pick.模型) ? pick.模型 : undefined
+      if (pick.模型 && !picked) gone.模型 = pick.模型
+      // 要用它的默认（没选、或选的下架了）：这个进程还没开过新会话、或记着的默认已经不在这次报的目录里，
+      // 先开一段临时会话问它现在的默认（问完关掉）——它换了默认、或记着的默认下架了都跟得上；
+      // 不拿记着的旧默认、也不接着用这段对话上一句的模型
+      if (!picked && (!this.defaultsFresh || !this.knownDefaults())) {
+        await this.learnDefault()
+        if (stopped()) return
+      }
       const known = this.knownDefaults()
-      const model = pick.模型 ?? known?.model
+      const actualListed = !!this.actualModel && this.models.some((m) => m.value === this.actualModel)
+      // 问不到它的默认：选的下架了时用这段对话正在用的（还在列表里的话），不然用列表第一个
+      const current = actualListed ? this.actualModel : this.models[0]?.value
+      const model = picked ?? known?.model ?? (gone.模型 ? current : undefined)
       if (model && (this.settingsUncertain || this.actualModel !== model)) await update('model', model)
       if (stopped()) return
       if (model && this.actualModel !== model) throw new Error('Antigravity 未确认已切换模型，请重试')
-      if (pick.思考 && !this.efforts.some((x) => x.value === pick.思考)) throw new Error(`这个 Antigravity 模型用不了「${pick.思考}」，请在大脑面板改选`)
+      // 这个模型的等级里没有选的那一档：照它的默认等级，说一声
+      if (pick.思考 && !this.efforts.some((x) => x.value === pick.思考)) gone.思考 = pick.思考
       const backTo = known?.effort && this.efforts.some((x) => x.value === known.effort) ? known.effort : undefined
-      const effort = pick.思考 ?? backTo
+      const effort = (gone.思考 ? undefined : pick.思考) ?? backTo
       if (effort && (this.settingsUncertain || this.actualEffort !== effort)) {
         await update('thought_level', effort)
         if (!stopped() && this.actualEffort !== effort) throw new Error('Antigravity 未确认已切换思考等级，请重试')
       }
       this.settingsUncertain = false
+      if (gone.模型 || gone.思考) this.emit({ t: 'delisted', ...gone })
     } catch (e) {
       if (!stopped()) throw e
     }
+  }
+
+  /** 开一段临时会话，记下它现在的默认模型和等级，马上关掉（只在记着的默认和正在用的都下架时用）。 */
+  private async learnDefault(): Promise<void> {
+    try {
+      const r = await this.call<SessionState>('session/new', { cwd: this.cwd, mcpServers: [] }, this.opts.sessionWaitMs ?? SESSION_TIMEOUT_MS, 'Antigravity 开会话一直没回话，请稍后再试')
+      this.noteDefaults(r.configOptions)
+      void this.call('session/close', { sessionId: String(r.sessionId) }, CONFIG_TIMEOUT_MS).catch(() => undefined)
+    } catch {
+      // 问不到：用列表里还在的
+    }
+  }
+
+  /** 打开大脑面板时重新问一次列表：在已有的会话上把思考等级设成它现在的值（不改任何东西），读回执里的列表；不另开会话。 */
+  refreshModels(): Promise<void> {
+    if (this.refreshing) return this.refreshing
+    const sessionId = this.sessionId ?? this.probeSessionId ?? this.probeResume
+    if (!this.proc || !sessionId) return Promise.resolve()
+    const [configId, value] = this.actualEffort ? ['thought_level', this.actualEffort] : this.actualModel ? ['model', this.actualModel] : []
+    if (!configId || !value) return Promise.resolve()
+    this.refreshing = this.call<SessionState>('session/set_config_option', { sessionId, configId, value }, CONFIG_TIMEOUT_MS)
+      .then((state) => { if (!this.closed && (this.sessionId ?? this.probeSessionId ?? this.probeResume) === sessionId) this.applyConfig(state.configOptions) }, () => {
+        // 设回原值被拒（多半是正在用的那一项下架了）：下一句先重设模型拿到新列表，再判下架
+        this.settingsUncertain = true
+      })
+      .finally(() => { this.refreshing = undefined })
+    return this.refreshing
   }
 
   async send(said: string, files?: AttachFile[]): Promise<{ turnId: string }> {

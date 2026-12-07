@@ -83,7 +83,7 @@ describe('0.8.8 DeepSeek Harness 按供应商列模型、原会话切（假程�
     expect(readBrainSettings(dir).dsh).toEqual({ 模型: 'openai/gpt-5', 思考: 'xhigh' })
     writeBrainSetting(dir, 'dsh', { 模型: 'deepseek-v4-pro', 思考: 'off' })
     expect(readBrainSettings(dir).dsh).toEqual({ 模型: 'deepseek-v4-pro', 思考: 'off' })
-    for (const 模型 of ['gpt-6', 'a b/c', '../x', 'baiduqianfan/../x']) {
+    for (const 模型 of ['gpt 6', 'a b/c', '../x', 'baiduqianfan/../x']) {
       expect(() => writeBrainSetting(dir, 'dsh', { 模型 })).toThrow(/不认/)
     }
     // 模型 ID 含 / 和 : 时内部键是编码过的，也存得下

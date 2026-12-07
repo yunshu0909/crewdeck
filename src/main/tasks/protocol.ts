@@ -12,8 +12,9 @@ export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
 
 export type TaskMode = '只读' | '会改'
 export type Draft =
-  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 大脑?: BrainId }
+  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 大脑?: BrainId; 模型?: string; 思考?: string }
   | { 操作: '接着说'; 编号: number; 内容: string }
+  | { 操作: '等老板定'; 编号: number; 内容?: string }
   | { 操作: '撤掉'; 编号: number }
 export type Verdict = { 结案: '做完' | '等员工回答' | '卡住'; 内容: string }
 export type Submission = { file: string; draft: Draft } | { file: string; title?: string; error: string }
@@ -54,6 +55,15 @@ function text(x: unknown, name: string, max = 4000): string {
   return x.trim()
 }
 
+/** 模型、思考等级的名字：不带空白和控制字符、不以 - 开头；像钥匙的整稿退回，不把原值写进台账和退回话。 */
+function pickName(x: unknown, name: '模型' | '思考'): string {
+  if (typeof x !== 'string' || !x || x.length > 200 || /[\s\p{Cc}]/u.test(x) || x.startsWith('-')) {
+    throw new Error(`${name}须为那家大脑可选模型表里的 id 原样（不带空格）`)
+  }
+  if (redact(x) !== x) throw new Error(`${name}一栏像是钥匙或密码，没收`)
+  return x
+}
+
 function draftOf(x: Record<string, unknown>): Draft {
   if (x.操作 === '派出') {
     if (x.方式 !== '只读' && x.方式 !== '会改') throw new Error('方式须为「只读」或「会改」')
@@ -67,12 +77,24 @@ function draftOf(x: Record<string, unknown>): Draft {
       if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh、agy')
       draft.大脑 = x.大脑 as BrainId
     }
+    // 点名用哪个模型（可带思考等级）：这里只挡乱写的，列没列着等帮手开工时按那家报的列表原样比
+    if (x.模型 !== undefined) draft.模型 = pickName(x.模型, '模型')
+    if (x.思考 !== undefined) {
+      if (draft.模型 === undefined) throw new Error('写「思考」要同时写「模型」')
+      draft.思考 = pickName(x.思考, '思考')
+    }
     return draft
   }
-  if (x.操作 !== '接着说' && x.操作 !== '撤掉') throw new Error('操作须为「派出」「接着说」或「撤掉」')
+  if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定') {
+    throw new Error('操作须为「派出」「接着说」「等老板定」或「撤掉」')
+  }
   const n = x.编号
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('编号须为正整数')
-  return x.操作 === '撤掉' ? { 操作: x.操作, 编号: n } : { 操作: x.操作, 编号: n, 内容: text(x.内容, '内容') }
+  if (x.操作 === '撤掉') return { 操作: x.操作, 编号: n }
+  if (x.操作 === '等老板定') {
+    return { 操作: x.操作, 编号: n, ...(x.内容 !== undefined ? { 内容: text(x.内容, '内容') } : {}) }
+  }
+  return { 操作: x.操作, 编号: n, 内容: text(x.内容, '内容') }
 }
 
 function postNames(dir: string): string[] {

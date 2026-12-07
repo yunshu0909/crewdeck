@@ -23,9 +23,15 @@ export function instructionSections(o: {
   方法: string[]
   记忆: string[]
   派活?: boolean
+  /** 派活稿和台账写在哪（分身写自己的文件夹）；没写就用员工文件夹。 */
+  台账目录?: string
   分身目录?: string
   /** 员工本人的大脑（派活说明里写它能派给谁） */
   大脑?: BrainId
+  /** 模型表的位置（派活点名模型时去查） */
+  模型表?: string
+  /** 第三方干净会话：不指向旧对话、不读旧记录。 */
+  不读旧对话?: boolean
 }): InstructionSection[] {
   const sections: InstructionSection[] = []
   sections.push({
@@ -41,7 +47,9 @@ export function instructionSections(o: {
         ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。里面的东西由 Crewdeck 管，你不要改。`
         : `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
       `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
-      `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
+      o.不读旧对话
+        ? '- 这一组会话不读旧对话、旧记忆和交接；只按这次交给你的材料做。'
+        : `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
     ].join('\n')
   })
   if (o.方法.length) {
@@ -80,7 +88,7 @@ export function instructionSections(o: {
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
     ].join('\n')
   })
-  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.文件夹, o.大脑) })
+  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.台账目录 ?? o.文件夹, o.大脑, o.模型表) })
   return sections
 }
 

@@ -17,7 +17,22 @@ export interface TaskRecord {
   目录?: string
   /** 交给哪个大脑做；没写就是员工本人的大脑。 */
   大脑?: TaskSession['brain']
+  /** 派活点名的模型、思考等级；没写就跟员工在大脑面板给那家大脑选的。 */
+  模型?: string
+  思考?: string
   状态: TaskStatus
+  /** 最近一次开工实际用的大脑（没写「大脑」时就是员工当时的大脑）；旧台账没有。 */
+  实际大脑?: TaskSession['brain']
+  /** 做完、卡住、不做了的时间（ISO）；接着说重新排队时清掉。旧台账没有。 */
+  结束?: string
+  /** 员工替这件活向老板提了问，等老板回话；值是员工实际问老板的那句话。老板回话后自动清掉。 */
+  等老板定?: string
+  /** 这件活已经向老板汇报过的时间（ISO）；老板在这之后发话，做完的才收起。 */
+  交代于?: string
+  /** 状态变化：几点排着、在做、等员工定、等你回答、老板回话、做完、卡住；太多了只留最近 40 条。 */
+  经过?: Array<{ 时间: string; 状态: TaskStatus | '等老板定' | '老板回答'; 文本?: string }>
+  /** 帮手报过的「进度：」句；只留最近 40 条，长任务里命令输出再多也不会把进度挤掉。 */
+  进度记录?: Array<{ 时间: string; 一句: string }>
   子轮: number
   已交给: number
   顺序: number
@@ -36,6 +51,8 @@ export interface TaskBook {
   内部已接: number
   已纠正: boolean
   活: TaskRecord[]
+  /** 老板最后一句送到这位员工的时间（ISO）；旧台账没有。 */
+  老板上次发话?: string
 }
 
 /** 台账里认得的大脑：旧台账里还可能有已下线的 zcode，照读不误，免得一本旧台账整本读不出把员工卡死。 */
@@ -54,7 +71,18 @@ function valid(x: TaskRecord): boolean {
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
     (x.目录 === undefined || typeof x.目录 === 'string') &&
     (x.大脑 === undefined || KNOWN_BRAINS.includes(x.大脑)) &&
+    (x.模型 === undefined || typeof x.模型 === 'string') && (x.思考 === undefined || typeof x.思考 === 'string') &&
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
+    (x.实际大脑 === undefined || KNOWN_BRAINS.includes(x.实际大脑)) &&
+    (x.结束 === undefined || typeof x.结束 === 'string') &&
+    (x.等老板定 === undefined || (typeof x.等老板定 === 'string' && x.等老板定.trim().length > 0)) &&
+    (x.交代于 === undefined || typeof x.交代于 === 'string') &&
+    (!x.经过 || (Array.isArray(x.经过) && x.经过.every((row) =>
+      row && typeof row.时间 === 'string' && typeof row.状态 === 'string' &&
+      (row.文本 === undefined || typeof row.文本 === 'string') &&
+      ['排队', '在做', '等员工回答', '做完', '卡住', '不做了', '等老板定', '老板回答'].includes(row.状态)))) &&
+    (!x.进度记录 || (Array.isArray(x.进度记录) && x.进度记录.every((row) =>
+      row && typeof row.时间 === 'string' && typeof row.一句 === 'string' && !!row.一句.trim()))) &&
     (!x.重启前 || ((x.重启前.题面 === undefined || typeof x.重启前.题面 === 'string') &&
       (x.重启前.待续 === undefined || typeof x.重启前.待续 === 'string'))) &&
     (!x.会话 || (typeof x.会话.id === 'string' && KNOWN_BRAINS.includes(x.会话.brain)))
@@ -69,7 +97,8 @@ export function readBook(dir: string): TaskBook {
     if (!info.isFile() || info.nlink !== 1) throw new Error('台账不是普通文件')
     const x = JSON.parse(fs.readFileSync(file, 'utf8')) as TaskBook
     if (x?.版本 !== 1 || !Array.isArray(x.活) || !x.活.every(valid) ||
-        !Number.isSafeInteger(x.内部已接) || typeof x.已纠正 !== 'boolean') throw new Error('台账格式不对')
+        !Number.isSafeInteger(x.内部已接) || typeof x.已纠正 !== 'boolean' ||
+        (x.老板上次发话 !== undefined && typeof x.老板上次发话 !== 'string')) throw new Error('台账格式不对')
     return x
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || !fs.existsSync(path.join(dir, '活'))) return empty
@@ -88,9 +117,30 @@ export function writeBook(dir: string, book: TaskBook): void {
   }
 }
 
-export function finishRecord(task: TaskRecord, status: TaskStatus, text: string, inferred = false): void {
+/** 记一条状态变化；连着同一个状态只留一条（托盘展开时按时间排）。 */
+export function noteStage(task: TaskRecord, status: NonNullable<TaskRecord['经过']>[number]['状态'], at = new Date().toISOString(), 文本?: string): void {
+  const 经过 = task.经过 ??= []
+  if (经过.at(-1)?.状态 === status) return
+  经过.push({ 时间: at, 状态: status, ...(文本 ? { 文本 } : {}) })
+  if (经过.length > 40) 经过.splice(0, 经过.length - 40)
+}
+
+/** 记帮手报的进度句；时间加句子去重，只留最近 40 条。 */
+export function noteProgress(task: TaskRecord, rows: Array<{ 时间: string; 一句: string }>): void {
+  const list = task.进度记录 ??= []
+  for (const row of rows) {
+    if (!row.一句.trim()) continue
+    if (list.some((old) => old.时间 === row.时间 && old.一句 === row.一句)) continue
+    list.push({ 时间: row.时间, 一句: row.一句.trim() })
+  }
+  if (list.length > 40) list.splice(0, list.length - 40)
+}
+
+export function finishRecord(task: TaskRecord, status: TaskStatus, text: string, inferred = false, at = new Date().toISOString()): void {
   task.状态 = status
+  if (status === '做完' || status === '卡住' || status === '不做了') task.结束 = at
   task.内容 = redact(text).slice(0, 4000)
+  noteStage(task, status, at, task.内容)
   task.推断 = inferred || undefined
   task.未交代 = isTerminal(task) || undefined
   delete task.停止
@@ -131,18 +181,31 @@ export function interruptForRestart(book: TaskBook): boolean {
 }
 
 /** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
-export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean): TaskRecord {
-  if (capped && draft.操作 !== '撤掉' && book.内部已接 >= 6) throw new Error('先向老板汇报，等老板发话再接新活')
+export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString()): TaskRecord {
+  // 「等老板定」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度
+  const 占额度 = draft.操作 !== '撤掉' && draft.操作 !== '等老板定'
+  if (capped && 占额度 && book.内部已接 >= 6) throw new Error('先向老板汇报，等老板发话再接新活')
   let task: TaskRecord
+  if (draft.操作 === '等老板定') {
+    const found = book.活.find((row) => row.编号 === draft.编号)
+    if (!found) throw new Error('找不到这件活')
+    if (found.状态 === '不做了') throw new Error('这件活已经撤掉了')
+    found.等老板定 = (draft.内容 ? redact(draft.内容) : found.内容) ?? '在等老板回答'
+    noteStage(found, '等老板定', at, found.等老板定)
+    return found
+  }
   if (draft.操作 === '派出') {
     task = {
       编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),
       ...(draft.大脑 ? { 大脑: draft.大脑 } : {}),
+      ...(draft.模型 ? { 模型: draft.模型 } : {}),
+      ...(draft.思考 ? { 思考: draft.思考 } : {}),
       状态: '排队', 子轮: 1, 已交给: 0, 顺序: order
     }
     book.活.push(task)
+    noteStage(task, '排队', at)
   } else {
     const found = book.活.find((row) => row.编号 === draft.编号)
     if (!found) throw new Error('找不到这件活')
@@ -150,6 +213,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
     if (draft.操作 === '撤掉') {
       if (task.状态 === '不做了' || task.停止) return task
       if (task.状态 === '做完') throw new Error('这件活已经做完')
+      delete task.等老板定
       if (task.状态 === '在做') task.停止 = true
       else {
         task.子轮++
@@ -164,6 +228,8 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       if (legacyZCode) {
         delete task.大脑
         delete task.会话
+        delete task.模型
+        delete task.思考
       }
       task.待续 = [
         legacyZCode && '原活是 ZCode 做的，这次改用员工自己的大脑',
@@ -177,13 +243,17 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       task.子轮++
       task.顺序 = order
       delete task.内容
+      delete task.结束
+      delete task.交代于
+      delete task.等老板定
+      noteStage(task, '排队')
       delete task.未交代
       delete task.可能给过
       delete task.推断
       delete task.重启前
     }
   }
-  if (capped && draft.操作 !== '撤掉') book.内部已接++
+  if (capped && 占额度) book.内部已接++
   return task
 }
 

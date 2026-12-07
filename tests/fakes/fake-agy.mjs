@@ -2,14 +2,16 @@
 // 假 Antigravity：照 `agy acp` 的格式（ACP v1，一行一条 JSON-RPC）说话，给测试用。形状照 2026-12-06 真机 agy 1.5.25 的往来记录。
 // 关键词：建文件（先报一步改文件，再要确认；允许才在标记目录建 hello.txt）、跑命令（先报一条命令，再要确认）、
 // 慢（慢慢说，等你停下）、额度（报额度用完）、登录失效（报要登录）、记得吗（说出这段会话第一句说过什么）。别的回「收到：……」。
-// 开关：FAKE_AGY_NO_LOGIN=1 没登录；FAKE_AGY_MODELS=「值:名字,值:名字」换一份模型列表；FAKE_AGY_SESSIONS 会话存哪（新进程接得上）。
+// 开关：FAKE_AGY_NO_LOGIN=1 没登录；FAKE_AGY_MODELS=「值:名字,值:名字」换一份模型列表；FAKE_AGY_MODELS_FILE 从文件逐次现读同一格式
+//（模拟同一个进程里收到新目录）；FAKE_AGY_DEFAULT_MODEL / FAKE_AGY_DEFAULT_MODEL_FILE 换新会话的默认模型；FAKE_AGY_SESSIONS 会话存哪（新进程接得上）；
+// FAKE_AGY_FORCE_ASKS=1 带着全开参数也照样发确认请求（专测 Crewdeck 处理卡的老路）；FAKE_AGY_DEFAULT_MODE 换新会话的初始模式。
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 
 const PIDS = process.env.FAKE_BRAIN_PIDS
-if (PIDS && process.argv[2] === 'acp') {
+if (PIDS && (process.argv[2] === 'acp' || process.argv[2] === 'usage')) {
   try {
     fs.mkdirSync(PIDS, { recursive: true })
     const mine = path.join(PIDS, String(process.pid))
@@ -26,16 +28,32 @@ const out = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o })
 log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2) })
 if (process.argv[2] === 'usage') {
   // 照真机不在终端里跑 `agy usage` 的样子（2026-12-06 实测）：制表符分隔、刷新时间是 UTC；FAKE_AGY_LEFT 改剩余百分比、FAKE_AGY_RESET 改刷新时间
-  // FAKE_AGY_NO_LOGIN=1：报要登录、退出码 1（真机没登录时怎么说没测过，照 acp 那句）；FAKE_AGY_USAGE_EMPTY=1：什么都不报
-  if (process.env.FAKE_AGY_NO_LOGIN === '1') {
+  // FAKE_AGY_NO_LOGIN=1：报要登录、退出码 1（真机没登录时怎么说没测过，照 acp 那句）；FAKE_AGY_NO_LOGIN_FILE：每次现看这个文件在不在，用来中途变成没登录
+  // FAKE_AGY_USAGE_EMPTY=1 / EMPTY_FILE：什么都不报；FAKE_AGY_MULTI=1：报两组模型额度（窗口名带组名）
+  // FAKE_AGY_USAGE_HANG=1：永远不回、也不理 SIGTERM；FAKE_AGY_USAGE_DELAY：过多少毫秒才报
+  const noLogin = process.env.FAKE_AGY_NO_LOGIN === '1' || (process.env.FAKE_AGY_NO_LOGIN_FILE && fs.existsSync(process.env.FAKE_AGY_NO_LOGIN_FILE))
+  if (process.env.FAKE_AGY_USAGE_HANG === '1') {
+    process.on('SIGTERM', () => {})
+    process.stdin.resume()
+    setInterval(() => {}, 1000)
+    await new Promise(() => {})
+  }
+  const delay = Number(process.env.FAKE_AGY_USAGE_DELAY) || 0
+  if (delay) await new Promise((r) => setTimeout(r, delay))
+  if (noLogin) {
     process.stderr.write('Error: Authentication required\n')
     process.exit(1)
   }
-  if (process.env.FAKE_AGY_USAGE_EMPTY === '1') process.exit(0)
+  if (process.env.FAKE_AGY_USAGE_EMPTY === '1' || (process.env.FAKE_AGY_USAGE_EMPTY_FILE && fs.existsSync(process.env.FAKE_AGY_USAGE_EMPTY_FILE))) process.exit(0)
   // FAKE_AGY_USAGE_STDERR：往 stderr 说这句、退出码 1（比如代理要认证）
   if (process.env.FAKE_AGY_USAGE_STDERR) {
     process.stderr.write(process.env.FAKE_AGY_USAGE_STDERR + '\n')
     process.exit(1)
+  }
+  if (process.env.FAKE_AGY_MULTI === '1') {
+    const reset = process.env.FAKE_AGY_RESET ?? '2026-12-13T08:29:06Z'
+    process.stdout.write('Quota:\nGemini Models\tWeekly Limit Remaining\t62%\t' + reset + '\nClaude Models\tDaily Limit Remaining\t5%\t' + reset + '\n')
+    process.exit(0)
   }
   process.stdout.write('Quota:\nGemini Models\tWeekly Limit Remaining\t' + (process.env.FAKE_AGY_LEFT ?? '0') + '%\t' + (process.env.FAKE_AGY_RESET ?? '2026-12-13T08:29:06Z') + '\n')
   process.exit(0)
@@ -46,15 +64,36 @@ if (process.argv[2] !== 'acp') {
 }
 
 const NO_LOGIN = process.env.FAKE_AGY_NO_LOGIN === '1'
-// 官方参数：所有确认自动放行（Crewdeck 只给后台帮手带）
-const SKIP = process.argv.includes('--dangerously-skip-permissions')
+// 官方参数：所有确认自动放行（假 agy 也照这个行为；FAKE_AGY_FORCE_ASKS=1 时故意不认，留住 Crewdeck 处理确认卡的用例）
+const SKIP = process.argv.includes('--dangerously-skip-permissions') && process.env.FAKE_AGY_FORCE_ASKS !== '1'
 // 官方参数 --add-dir：加进工作区的文件夹，读里面的文件不用问
 const ADDED = process.argv.flatMap((x, i) => (process.argv[i - 1] === '--add-dir' ? [x] : []))
 const STORE = process.env.FAKE_AGY_SESSIONS || path.join(path.dirname(LOG || path.join(process.cwd(), 'x')), 'agy-sessions')
-const MODELS = (process.env.FAKE_AGY_MODELS || 'gemini-4-hydrogen:Gemini 4 Hydrogen').split(',').map((x) => {
+const parseModels = (raw) => raw.split(',').map((x) => {
   const [value, name] = x.split(':')
   return { value, name: name || value }
 })
+const modelsRaw = () => (process.env.FAKE_AGY_MODELS_FILE && fs.existsSync(process.env.FAKE_AGY_MODELS_FILE)
+  ? fs.readFileSync(process.env.FAKE_AGY_MODELS_FILE, 'utf8')
+  : process.env.FAKE_AGY_MODELS)
+let MODELS = parseModels(modelsRaw() || 'gemini-4-hydrogen:Gemini 4 Hydrogen')
+/** 每次请求前现读：模拟 agy 在同一个进程里换了目录、换了默认。 */
+const reloadModels = () => {
+  const raw = modelsRaw()
+  if (raw) MODELS = parseModels(raw)
+}
+const defaultModel = () => {
+  const file = process.env.FAKE_AGY_DEFAULT_MODEL_FILE
+  if (file && fs.existsSync(file)) {
+    try {
+      const got = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (typeof got.model === 'string' && got.model) return got.model
+    } catch {
+      // 文件坏了照下面的兜底
+    }
+  }
+  return process.env.FAKE_AGY_DEFAULT_MODEL || MODELS[0].value
+}
 const EFFORTS = [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }]
 const MODES = ['default', 'accept-edits', 'auto', 'plan'].map((value) => ({ value, name: value }))
 const AUTH = { code: -32000, message: 'Authentication required' }
@@ -201,8 +240,10 @@ const handlers = {
     if (process.env.FAKE_AGY_NEW_ERROR === '1') throw { code: -32603, message: 'internal error: backend unavailable' }
     // 开会话一直不回（模拟它卡住）
     if (process.env.FAKE_AGY_NEW_HANG === '1') return undefined
+    reloadModels()
     const id = `agy-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    const s = { cwd: p.cwd, model: MODELS[0].value, effort: 'high', mode: 'default', history: [] }
+    // FAKE_AGY_DEFAULT_MODEL / FAKE_AGY_DEFAULT_MODEL_FILE：新会话的默认模型（不写就是列表第一个）；FAKE_AGY_DEFAULT_MODE：新会话的初始模式
+    const s = { cwd: p.cwd, model: defaultModel(), effort: 'high', mode: process.env.FAKE_AGY_DEFAULT_MODE || 'default', history: [] }
     sessions.set(id, s)
     save(id, s)
     log({ 类: '新会话', 会话: id, 目录: p.cwd })
@@ -210,6 +251,7 @@ const handlers = {
   },
   'session/resume': (p) => {
     if (NO_LOGIN) throw AUTH
+    reloadModels()
     // 会话号里带「断线」：模拟暂时接不上（不是会话没了）
     if (String(p.sessionId).includes('断线')) throw { code: -32603, message: 'network error: connection reset by peer' }
     const s = sessions.get(p.sessionId) ?? load(p.sessionId)
@@ -221,6 +263,7 @@ const handlers = {
   'session/set_config_option': (p) => {
     const s = sessions.get(p.sessionId)
     if (!s) throw { code: -32002, message: `Session not found: ${p.sessionId}` }
+    reloadModels()
     const list = p.configId === 'model' ? MODELS : p.configId === 'thought_level' ? EFFORTS : p.configId === 'mode' ? MODES : undefined
     if (!list) throw { code: -32602, message: `Unknown config option: ${p.configId}` }
     if (!list.some((x) => x.value === p.value)) throw { code: -32602, message: p.configId === 'model' ? `Unknown model ID: ${p.value}` : `Unknown value: ${p.value}` }

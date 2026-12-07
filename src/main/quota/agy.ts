@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import type { 额度卡, 额度窗口 } from '../../shared/quota'
 import { agyEnv } from '../brains/agy'
+import { killQuotaChild, trackQuotaChild } from './children'
 import { whyOf } from './why'
 
 // Antigravity 的额度：打开额度页时跑一次官方 `agy usage`（不花额度）。
@@ -36,26 +37,64 @@ export function parseAgyUsage(out: string): 额度窗口[] {
   return rows.map((r) => ({ 名: rows.length > 1 && r.group ? `${r.group} · ${r.period}` : r.period, 剩: r.left, ...(r.reset !== undefined ? { 刷新于: r.reset } : {}) }))
 }
 
-/** 跑一次 `agy usage`。 */
+/** 跑一次 `agy usage`。到点不等它自己退：先请它退，300 毫秒不走就强制收掉，页面马上拿到「没回话」。 */
 export function queryAgy(program: string, env: NodeJS.ProcessEnv, opts: { timeoutMs: number; now: () => number }): Promise<额度卡> {
   return new Promise((resolve) => {
-    execFile(program, ['usage'], { env: agyEnv(env), timeout: opts.timeoutMs, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      const out = String(stdout ?? '')
-      const 窗口 = parseAgyUsage(out)
+    let done = false
+    let child: ReturnType<typeof spawn> | undefined
+    let stdout = ''
+    let stderr = ''
+    const finish = (card: 额度卡) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(card)
+    }
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      killQuotaChild(child)
+      resolve(cannot('agy usage 没回话'))
+    }, opts.timeoutMs)
+    const collect = (into: 'out' | 'err') => (d: Buffer) => {
+      if (into === 'out') {
+        if (stdout.length < 1024 * 1024) stdout += String(d)
+      } else if (stderr.length < 1024 * 1024) stderr += String(d)
+    }
+    try {
+      child = spawn(program, ['usage'], { env: agyEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      trackQuotaChild(child)
+    } catch {
+      finish(cannot('agy 没起来'))
+      return
+    }
+    child.stdout?.on('data', collect('out'))
+    child.stderr?.on('data', collect('err'))
+    child.on('error', (err) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      const code = (err as NodeJS.ErrnoException).code
+      resolve(cannot(code === 'ENOENT' ? 'agy 没起来' : whyOf('agy usage', err)))
+    })
+    child.on('close', (code, signal) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      const 窗口 = parseAgyUsage(stdout)
       if (窗口.length) {
         // 不画档位标签（老板 2026-12-06 定 A）：agy usage 不报档位，不显示就永远不会显示错
         resolve({ 状态: '有数', 窗口, 来源: '查的', 时刻: opts.now() })
         return
       }
-      const said = `${out}\n${String(stderr ?? '')}\n${err ? String(err.message) : ''}`
+      const said = `${stdout}\n${stderr}`
       if (needsLogin(said)) {
         resolve({ 状态: '没登录', 怎么登: AGY_LOGIN })
         return
       }
-      if (err && (err as NodeJS.ErrnoException & { killed?: boolean }).killed) return resolve(cannot('agy usage 没回话'))
-      if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return resolve(cannot('agy 没起来'))
-      const first = String(stderr ?? '').trim()
-      resolve(cannot(err && first ? whyOf('agy usage', first) : 'agy usage 没报额度'))
+      if (signal) return resolve(cannot('agy usage 没回话'))
+      const first = stderr.trim()
+      resolve(cannot(code && first ? whyOf('agy usage', first) : 'agy usage 没报额度'))
     })
   })
 }

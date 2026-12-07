@@ -45,6 +45,8 @@ export function BrainLine(props: {
   startError?: string
   models?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考?: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
   efforts?: string[]
+  /** 模型列表是大脑自己报的（false：Claude Code 没问到、兜底猜的），只有报的才标「已下架」。 */
+  listKnown?: boolean
   /** Claude Code：每个简称最近见过的实际版本（Crewdeck 记着的，重启后不用等发话）。 */
   versions?: Record<string, string>
   onPick?: (s: { 模型?: string; 思考?: string }) => Promise<void>
@@ -76,19 +78,25 @@ export function BrainLine(props: {
   const fallback = props.now === 'dsh'
     ? listedDefault
     : (props.models ?? []).find((m) => m.id === defaultModel) ?? listedDefault
-  const chosen = props.picked?.模型 ? (props.models ?? []).find((m) => m.id === props.picked?.模型) : fallback
+  const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
+  // 列表是大脑自己报的（四家都是；Claude Code 没问到时是猜的）：已选的不在里面就是下架了
+  const judge = props.listKnown !== false && !waitingDirectory
+  const thirdPicked = props.now === 'claude' && typeof props.picked?.模型 === 'string' && props.picked.模型.includes('/')
+  const unavailableModel = judge && !!props.picked?.模型 && !thirdPicked && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
+  const thirdPending = !!thirdPicked && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
+  // 选的模型下架了：下一句用的是它自己的默认，思考等级照默认那个模型的来判
+  const chosen = props.picked?.模型 && !unavailableModel ? (props.models ?? []).find((m) => m.id === props.picked?.模型) : fallback
   // DSH 专门问过这个模型支持哪些档位：问到了就只列它报的；'没问到' 时旧值不能当能选，但也别误报「用不了」
   const dsh档位 = props.now === 'dsh' ? chosen?.档位 : undefined
-  const baseEfforts = props.efforts ?? chosen?.思考 ?? []
+  // Claude Code 不知道会用哪个模型时（兜底列表没标默认）：列出它报过的所有等级
+  const anyEfforts = props.now === 'claude' && !chosen ? [...new Set((props.models ?? []).flatMap((m) => m.思考 ?? []))] : undefined
+  const baseEfforts = props.efforts ?? chosen?.思考 ?? anyEfforts ?? []
   // 还没问过、也没切过去确认过的模型：保留员工已存的等级，别在面板上误报「用不了」；拿到真实列表后不再把旧值塞回去
   const efforts = !props.efforts && dsh档位 === undefined && chosen?.确认 === false && props.picked?.思考 && !baseEfforts.includes(props.picked.思考)
     ? [...baseEfforts, props.picked.思考]
     : baseEfforts
-  const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
-  // 列表是大脑自己报的（DeepSeek Harness、Antigravity）：已选的不在里面就灰掉、请你改选
-  const listed = props.now === 'dsh' || props.now === 'agy'
-  const unavailableModel = !waitingDirectory && !!props.picked?.模型 && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
-  const unavailableEffort = !waitingDirectory && !(props.now === 'dsh' && dsh档位 === '没问到') && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
+  // 不知道会用哪个模型（没有默认、也没选）时不判等级下架
+  const unavailableEffort = judge && !!chosen && !(props.now === 'dsh' && dsh档位 === '没问到') && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
   // 没问到时旧值仍显示在框里（灰的、不能选），好让你看见并清掉，但不说是「用不了」
   const danglingEffort = props.now === 'dsh' && dsh档位 === '没问到' && !!props.picked?.思考 && !efforts.includes(props.picked.思考)
   // 查不到时把此刻知道的真实档位一并说出来（这是这段对话实际在用的那一档）
@@ -114,14 +122,14 @@ export function BrainLine(props: {
     <option key={m.id} value={m.id}>
       {props.now === 'dsh'
         ? `${m.名字}${(nameCount.get(m.名字) ?? 0) > 1 && m.组id ? `（${m.组id}）` : ''}`
-        : versions?.[m.id]
+        : versions?.[m.id] && versions[m.id] !== m.id
           ? `${m.id}（${versions[m.id]}）`
           : m.名字 === m.id ? m.id : `${m.名字}（${m.id}）`}
     </option>
   )
   const listedOptions = () => {
     const list = props.models ?? []
-    if (props.now !== 'dsh') return list.map(optionFor)
+    if (props.now !== 'dsh' && props.now !== 'claude') return list.map(optionFor)
     const groups = new Map<string, typeof list>()
     for (const m of list) {
       const group = m.组id ?? (m.组 ?? '').trim()
@@ -203,9 +211,16 @@ export function BrainLine(props: {
                   onChange={(e) => {
                     // 换了模型：新模型（改回照它自己的就是它会用的那个）列出了它能用的等级（哪怕一个都没有），不在里面的清掉
                     const 模型 = e.target.value || undefined
+                    // 第一次选第三方：先说清内容会发给谁、历史不带过去；取消就不改。
+                    if (props.now === 'claude' && 模型 && 模型.includes('/')) {
+                      const group = (props.models ?? []).find((x) => x.id === 模型)?.组 ?? '那家供应商'
+                      if (!window.confirm(`这个员工的内容会发给「${group}」，当前会话的历史不会带过去。继续？`)) return
+                    }
                     // 改回「照它自己的设置」：思考等级一起改回照它自己的（它会用哪个模型说不准，不留可能不支持的等级）
                     const m = 模型 ? (props.models ?? []).find((x) => x.id === 模型) : props.now === 'dsh' ? fallback : undefined
-                    const keep = (模型 || (props.now === 'dsh' && m)) && props.picked?.思考 && (!m || m.思考 === undefined || m.思考.includes(props.picked.思考)) ? props.picked.思考 : undefined
+                    // 新模型的档位还没问到（DeepSeek、Antigravity 只知道当前模型的）：先留着，问到了再说
+                    const unknown = !!m && m.确认 === false && m.档位 === undefined
+                    const keep = (模型 || (props.now === 'dsh' && m)) && props.picked?.思考 && (!m || m.思考 === undefined || unknown || m.思考.includes(props.picked.思考)) ? props.picked.思考 : undefined
                     void act(() => props.onPick?.({ ...(模型 ? { 模型 } : {}), ...(keep ? { 思考: keep } : {}) }))
                   }}
                 >
@@ -213,7 +228,8 @@ export function BrainLine(props: {
                     {version && !props.picked?.模型 ? `照它自己的设置 · ${version.简称}（${version.全名}）` : '照它自己的设置'}
                   </option>
                   {listedOptions()}
-                  {unavailableModel && <option value={props.picked?.模型} disabled={listed}>{props.picked?.模型}</option>}
+                  {unavailableModel && <option value={props.picked?.模型} disabled>{`${props.picked?.模型}（已下架）`}</option>}
+                  {thirdPending && <option value={props.picked?.模型} disabled>{`${props.picked?.模型}（待重测）`}</option>}
                 </select>
               </label>
               <label className="field">
@@ -225,13 +241,15 @@ export function BrainLine(props: {
                       {x}
                     </option>
                   ))}
-                  {unavailableEffort && <option value={props.picked?.思考} disabled={listed}>{props.picked?.思考}</option>}
+                  {unavailableEffort && <option value={props.picked?.思考} disabled>{`${props.picked?.思考}（已下架）`}</option>}
                   {danglingEffort && <option value={props.picked?.思考} disabled>{props.picked?.思考}</option>}
                 </select>
               </label>
               {dshEffortNote && <div className="note">{dshEffortNote}</div>}
               {waitingDirectory && <div className="note">正在读 DeepSeek Harness 的供应商目录…</div>}
-              {listed && (unavailableModel || unavailableEffort) && <div className="bad-text">这段对话用不了已选的设置，请改选或清空。</div>}
+              {unavailableModel && <div className="note">这个模型已下架，下一句起先用 {props.name} 自己的默认模型。</div>}
+              {thirdPending && <div className="note">这个第三方模型在重测或没测通，先停住；不会用官方默认继续发。</div>}
+              {unavailableEffort && <div className="note">这个思考等级已下架，下一句起先用 {props.name} 自己的思考等级。</div>}
               <div className="note">这个员工自己记着，下一句起生效。</div>
             </>
           ) : props.onPick ? (
@@ -239,8 +257,13 @@ export function BrainLine(props: {
           ) : null}
           <div className="note">
             {!b && props.startError ? props.startError : b ? `${props.name}${b.供应商 ? `（${b.供应商}）` : ' '}走${b.计费 === '不知道' ? '什么方式计费不知道' : b.计费 === '账号额度' ? `你的 Google 账号额度${b.额度档 ? `（${b.额度档}）` : ''}` : b.计费}` : `${props.name} 还没起，选中员工后会起来看一眼`}
-            {b?.模型 ? `，实际在用 ${b.模型}${listed && b.思考 ? ` · 思考${effortName(b.思考)}` : ''}` : ''}。换大脑时它会把手上的事交接给新大脑。
+            {b?.模型 ? `，实际在用 ${b.模型}${(props.now === 'dsh' || props.now === 'agy') && b.思考 ? ` · 思考${effortName(b.思考)}` : ''}` : ''}。换大脑时它会把手上的事交接给新大脑。
           </div>
+          {props.now === 'claude' && (
+            <button type="button" className="manage" onClick={() => void window.crewdeck.openSettings('provider')}>
+              管理接入 →
+            </button>
+          )}
           <details className="more">
             <summary>详情</summary>
             <div className="kv">
@@ -253,7 +276,7 @@ export function BrainLine(props: {
               <span>工作目录</span>
               <span className="path">{props.workDir ?? '—'}</span>
               <span>权限</span>
-              <span>{props.now === 'agy' ? '改文件、跑命令先问你（Antigravity 自己设置里已放行的照它的）' : '全开（什么事要先问你，看它自己的说明和插件）'}</span>
+              <span>全开（什么事要先问你，看它自己的说明和插件）</span>
             </div>
           </details>
           {err && <div className="bad-text">{err}</div>}
