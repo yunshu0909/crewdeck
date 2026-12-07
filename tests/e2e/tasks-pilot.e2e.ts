@@ -170,7 +170,7 @@ test('普通聊天只回答当前问题时，刚完成的子活仍会补报', as
   await expect(page.locator('.say').filter({ hasText: '员工汇报：结果-保留汇报' })).toBeVisible()
 })
 
-test('普通聊天已合报两件的结果，两件都记为已交代', async () => {
+test('普通聊天合报两件的结果并标已交代，两件都记为已交代', async () => {
   const { page, a, fake } = await start()
   await say(page, '试派 甲对照、乙对照')
   await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲对照、乙对照')

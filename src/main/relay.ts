@@ -99,10 +99,6 @@ interface Runtime {
   notices?: TaskNotices
   internal?: InternalTurn
   taskTurn?: TaskTurn
-  taskSpeech?: boolean
-  taskReports?: Set<number>
-  /** 这一轮员工公开说的话，供调度按事名判断交代过没有。 */
-  taskSaid?: string
   taskDispatched?: boolean
   dir: string
   brain?: Brain
@@ -162,29 +158,6 @@ interface Runtime {
 
 const MEMORY_LINE = /^\s*记住[:：]\s*(.+?)\s*$/
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
-const CHINESE_DIGITS = '零一二三四五六七八九'
-
-function reportNumber(value: string): number {
-  if (/^\d+$/.test(value)) return Number(value)
-  if (value.length === 1 && value !== '十') return CHINESE_DIGITS.indexOf(value)
-  const [tens, units] = value.split('十')
-  return value.includes('十') ? (tens ? CHINESE_DIGITS.indexOf(tens) : 1) * 10 + (units ? CHINESE_DIGITS.indexOf(units) : 0) : NaN
-}
-
-function reportsIn(text: string): number[] {
-  const outsideTitles = text.replace(/「[^」]*」|『[^』]*』/g, '')
-  const references = [...outsideTitles.matchAll(/第\s*([\d零一二三四五六七八九十]+(?:\s*[、和及，,]\s*[\d零一二三四五六七八九十]+)*)\s*件/g)]
-  if (!references.length) return []
-  const terminal = (line: string) => /做完|完成|撤掉|卡住|不做了/.test(line) && !/未完成|还没|尚未|没做完/.test(line)
-  const lead = outsideTitles.slice(0, references[0]!.index)
-  const group = /(?:都|均|全部)(?:已经|已)?(?:做完|完成|撤掉|卡住)/.test(lead) && terminal(lead)
-  return references.flatMap((item, i) => {
-    const after = outsideTitles.slice(item.index + item[0].length, references[i + 1]?.index).split(/[。！？；\n]/, 1)[0]!
-    if (!terminal(after) && (!group || /还没|尚未|未完成|在做|排队/.test(after))) return []
-    return item[1]!.split(/\s*[、和及，,]\s*/).map(reportNumber).filter((n) => Number.isSafeInteger(n) && n > 0)
-  })
-}
-
 const inside = (parent: string, child: string) => {
   const rel = path.relative(parent, child)
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
@@ -673,7 +646,6 @@ export class Relay {
     for (const text of internal.words) {
       const spoken = publicText(text, silent)
       if (spoken) this.log(id, '员工', spoken)
-      this.noteTaskSpeech(r, spoken)
       // 内部轮的「进度：」只进档案，不在主对话里冒「记了 1 句进度」
       this.saveNotes(id, r, text, 'conversation', false)
     }
@@ -725,16 +697,6 @@ export class Relay {
   /** 大脑报错换成给人看的话：写锁、额度用完、登录失效说中文，能换的别的大脑一并提示。 */
   private friendly(r: Runtime, raw: string): string {
     return friendlyBrainError(raw, { 别的大脑: this.otherBrainNames(r), 脑: r.info?.脑 })
-  }
-
-  private noteTaskSpeech(r: Runtime, text: string): void {
-    if (!r.taskTurn) return
-    const spoken = text.split('\n').filter((line) => line.trim() && !isSilence(line) &&
-      !MEMORY_LINE.test(line) && !PROGRESS_LINE.test(line)).join('\n')
-    if (!spoken) return
-    r.taskSpeech = true
-    r.taskSaid = r.taskSaid ? `${r.taskSaid}\n${spoken}` : spoken
-    for (const number of reportsIn(spoken)) r.taskReports?.add(number)
   }
 
   /** 老板在员工这一轮里答了话：让托盘把「等你回答」改回老板答过。 */
@@ -1132,9 +1094,6 @@ export class Relay {
             methods: userOnlyFiles(rec.clone?.ownerDir ?? rec.dir).filter((file) => file.startsWith('方法/')),
             ...(rec.clone ? { methodDir: rec.clone.ownerDir } : {})
           }, origin)
-          r.taskSpeech = undefined
-          r.taskReports = new Set()
-          r.taskSaid = undefined
         }
         const material = tasksEnabled(kind) && !target && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
         if (internal) this.archiveInternal(r, '输入', material)
@@ -1520,7 +1479,6 @@ export class Relay {
         r.partial.set(e.itemId, text)
         this.rewritePartial(r)
         const said = this.log(id, '员工', text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
-        this.noteTaskSpeech(r, text)
         if (e.选择?.length) this.queueUpdate(id, r, (q) => q.asked(said.序号))
         r.partial.delete(e.itemId)
         this.rewritePartial(r)
@@ -1837,7 +1795,6 @@ export class Relay {
         if (!text.trim()) continue
         try {
           this.log(id, '员工', text)
-          this.noteTaskSpeech(r, text)
           this.saveNotes(id, r, text)
         } catch (err) {
           console.error(`[crewdeck] ${id} 最后一句没记下：${(err as Error).message}`)
@@ -1873,24 +1830,7 @@ export class Relay {
     }
     const taskTurn = r.taskTurn
     r.taskTurn = undefined
-    let saidAt: string | undefined
-    let saidParts: Array<{ 时间: string; 文字: string }> | undefined
-    if (taskTurn) {
-      try {
-        const spoken = readTail(r.dir).filter((e) =>
-          e.类 === '员工' && typeof e.内容 === 'string' && e.内容.trim() &&
-          (r.queueStart === undefined || e.序号 > r.queueStart))
-        saidAt = spoken.at(-1)?.时间
-        saidParts = spoken.slice(-50).map((e) => ({ 时间: e.时间, 文字: String(e.内容) }))
-      } catch {
-        saidAt = undefined
-        saidParts = undefined
-      }
-      r.taskDispatched = this.tasks?.finish(taskTurn, {
-        normal: trusted && !r.queueUncertain, spoken: !!r.taskSpeech, reported: r.taskReports, said: r.taskSaid,
-        ...(saidAt ? { saidAt } : {}), ...(saidParts?.length ? { saidParts } : {})
-      })
-    }
+    if (taskTurn) r.taskDispatched = this.tasks?.finish(taskTurn, { normal: trusted && !r.queueUncertain })
     this.pushStatus(id)
     // 点选项还在提交：等它确认后再算这一轮的结果，别先弹「问了你」又改
     if (this.pickingFor(id)) r.outcomeDeferred = true

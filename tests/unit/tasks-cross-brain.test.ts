@@ -27,7 +27,7 @@ function submit(s: Awaited<ReturnType<typeof setup>>, drafts: unknown[]) {
   const dir = path.join(s.target.dir, '活', '投稿')
   fs.mkdirSync(dir, { recursive: true })
   drafts.forEach((d, i) => fs.writeFileSync(path.join(dir, `${i}.json`), JSON.stringify(d)))
-  s.scheduler.finish(turn, { normal: true, spoken: false })
+  s.scheduler.finish(turn, { normal: true })
   const f = path.join(s.target.dir, '活', '台账.json')
   return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).活 : []
 }

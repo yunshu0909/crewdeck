@@ -35,7 +35,7 @@ export interface TaskRecord {
   结果?: string
   /** 帮手结案里明写的验收页（本机 HTML 的绝对路径）；托盘按钮直接打开它。旧台账没有。 */
   验收页?: string
-  /** 帮手报过的「进度：」句；只留最近 40 条，长任务里命令输出再多也不会把进度挤掉。 */
+  /** 帮手报过的「进度：」句和员工投的「进度」稿；只留最近 40 条，长任务里命令输出再多也不会把进度挤掉。 */
   进度记录?: Array<{ 时间: string; 一句: string }>
   子轮: number
   已交给: number
@@ -196,10 +196,34 @@ export function interruptForRestart(book: TaskBook): boolean {
 
 /** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
 export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString()): TaskRecord {
-  // 「等老板定」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度
-  const 占额度 = draft.操作 !== '撤掉' && draft.操作 !== '等老板定'
+  // 「等老板定」「进度」「已交代」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度
+  const 占额度 = draft.操作 === '派出' || draft.操作 === '接着说'
   if (capped && 占额度 && book.内部已接 >= 6) throw new Error('先向老板汇报，等老板发话再接新活')
   let task: TaskRecord
+  if (draft.操作 === '进度') {
+    const found = book.活.find((row) => row.编号 === draft.编号)
+    if (!found) throw new Error('找不到这件活')
+    if (found.状态 === '不做了' || found.停止) throw new Error('这件活已经撤掉了')
+    noteProgress(found, [{ 时间: at, 一句: redact(draft.内容) }])
+    return found
+  }
+  if (draft.操作 === '已交代') {
+    const found = book.活.find((row) => row.编号 === draft.编号)
+    if (!found) throw new Error('找不到这件活')
+    // 正在停的（撤掉了还没停下）：先记下撤单已经交代，帮手确认停下时不再叫员工汇报
+    if (found.停止) {
+      found.交代于 = at
+      return found
+    }
+    if (!isTerminal(found)) throw new Error('这件活还没结束，不用标已交代')
+    // 已经交代过的（重投、升级前就收起的旧活）什么都不动：不然收起了的又冒回托盘
+    if (!found.未交代) return found
+    delete found.未交代
+    delete found.可能给过
+    found.已交给 = found.子轮
+    if (found.状态 === '做完') found.交代于 = at
+    return found
+  }
   if (draft.操作 === '等老板定') {
     const found = book.活.find((row) => row.编号 === draft.编号)
     if (!found) throw new Error('找不到这件活')

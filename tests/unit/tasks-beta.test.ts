@@ -36,7 +36,7 @@ function submit(scheduler: Awaited<ReturnType<typeof setup>>['scheduler'], targe
   const dir = path.join(target.dir, '活', '投稿')
   fs.mkdirSync(dir, { recursive: true })
   drafts.forEach((d, i) => fs.writeFileSync(path.join(dir, `${i}.json`), JSON.stringify(d)))
-  return scheduler.finish(turn, { normal: true, spoken: false })
+  return scheduler.finish(turn, { normal: true })
 }
 
 const book = (target: TaskTarget) => JSON.parse(fs.readFileSync(path.join(target.dir, '活', '台账.json'), 'utf8')).活
@@ -112,16 +112,13 @@ it('原会话接不上时自动新开一次，还算同一件事；没有会话�
   expect(book(target)).toHaveLength(1)
 })
 
-it('员工按事名交代过就不再催', async () => {
+it('员工投了「已交代」就不再催（话里提没提事名不算）', async () => {
   const { target, runs, scheduler } = await setup()
   submit(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '查导出', 交代: '查', 方式: '只读' }])
   await until(() => runs.length === 1)
   runs[0]!.end({ normal: true, session: { brain: 'claude', id: 's' }, outcome: { 结果: '做完了' }, text: '找到了', exited: true, released: Promise.resolve() })
   await until(() => book(target)[0].状态 === '做完')
-  const turn = scheduler.begin(target, 'user')!
-  scheduler.sent(turn)
-  scheduler.context(turn)
-  scheduler.finish(turn, { normal: true, spoken: true, reported: new Set(), said: '查导出做完了：少一页是分页边界' } as never)
+  submit(scheduler, target, [{ 版本: 1, 操作: '已交代', 编号: 1 }])
   expect(book(target)[0].未交代).toBeUndefined()
 })
 
@@ -136,14 +133,6 @@ it('同一个项目写没写目录、带不带尾斜杠、走不走链接，都�
   await until(() => runs.length === 1)
   await new Promise((r) => setTimeout(r, 100))
   expect(runs).toHaveLength(1)
-})
-
-it('提到事名就算交代（结案已写做完没，不再猜正文）；简称也认，别的事名里也有的字不算', async () => {
-  const mod = await schedulers['../../src/main/tasks/scheduler.ts']!()
-  const reportedIn = (mod as unknown as { reportedIn: (said: string, title: string, others: string[]) => boolean }).reportedIn
-  expect(reportedIn('查导出这件我回头看。查搜索还没空汇报', '查导出', ['查搜索'])).toBe(true)
-  expect(reportedIn('查颜色那件看完了：是海蓝', '查颜色.txt写的是什么颜色', ['查数字.txt写的是几'])).toBe(true)
-  expect(reportedIn('查颜色那件看完了：是海蓝', '查数字.txt写的是几', ['查颜色.txt写的是什么颜色'])).toBe(false)
 })
 
 it('路径大小写不同但是同一个目录，也算同一处', async () => {

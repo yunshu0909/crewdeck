@@ -196,6 +196,8 @@ function pilot(text) {
       setTimeout(() => speak('无需打扰', () => finish()), 350)
     } else {
       const results = [...text.matchAll(/结果-[^\n ·]+/g)].map(([result]) => result)
+      // 照派活说明：汇报了做完的，同一轮给每件投一份「已交代」
+      if (results.length) markReported(posts, text)
       setTimeout(() => speak(results.length ? '员工汇报：' + results.join('、') : '无需打扰', () => finish()), 350)
     }
     return true
@@ -204,10 +206,18 @@ function pilot(text) {
     const reply = user === '顺带说说两件结果'
       ? '两件都做完了：\n- 第一件「甲对照」读到海蓝。\n- 第 2 件「乙对照」读到 17。'
       : '收到：' + user
+    if (posts && user === '顺带说说两件结果') markReported(posts, text)
     speak(reply, () => finish())
     return true
   }
   return false
+}
+
+/** 给台账里做完、还没交代的每件投一份「已交代」稿。 */
+function markReported(posts, text) {
+  for (const [, number] of text.matchAll(/做完（编号 (\d+)[^\n]*还没向老板交代/g)) {
+    fs.writeFileSync(path.join(posts, `交代-${number}.json`), JSON.stringify({ 版本: 1, 操作: '已交代', 编号: Number(number) }))
+  }
 }
 
 function runTurn(text) {

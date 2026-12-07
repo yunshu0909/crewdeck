@@ -8,7 +8,6 @@ import { readBook, type TaskBook, type TaskRecord } from './ledger'
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 const FILE_LINE = /(?:^|[\s（(【「：:=])((?:~\/|\/)[^\s，。；、）)】」'"]+)/g
 const URL_LINE = /https?:\/\/[^\s，。；、）)】」'"]+/g
-const STEP_VERB: Record<string, string> = { 命令: '跑完', 读文件: '读完', 改文件: '改完', 其他: '做完' }
 const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 在做: 2, 等员工定: 3, 排着: 4, 做完: 5 }
 /** 只读末尾这一段：托盘要的是最新进度，长活不用整份档案都读。 */
 const TAIL_BYTES = 512 * 1024
@@ -32,10 +31,9 @@ function resultLine(text: string): string {
 
 const brainName = (brain: string): string => BRAIN_NAMES[brain as BrainId] ?? LEGACY_BRAIN_NAMES[brain] ?? brain
 
-/** 帮手对话里的进度句、做完的一步。只看「进度：」和状态点，不列每条命令。 */
-function recordsOf(entries: ReturnType<typeof readTail>): { 进度: TrayRecord[]; 最后一步?: TrayRecord } {
+/** 帮手对话里的进度句：只看「进度：」，不列每条命令（帮手没报时托盘写大白话，不露命令）。 */
+function recordsOf(entries: ReturnType<typeof readTail>): TrayRecord[] {
   const 进度: TrayRecord[] = []
-  let 最后一步: TrayRecord | undefined
   for (const entry of entries) {
     if (entry.类 === '员工' && typeof entry.内容 === 'string') {
       for (const line of entry.内容.split('\n')) {
@@ -46,11 +44,9 @@ function recordsOf(entries: ReturnType<typeof readTail>): { 进度: TrayRecord[]
     }
     if (entry.类 !== '过程') continue
     const c = (entry.内容 ?? {}) as { 种类?: string; 标题?: string }
-    if (!c.标题?.trim()) continue
-    if (c.种类 === '进度') 进度.push({ 时间: entry.时间, 一句: c.标题.trim() })
-    else 最后一步 = { 时间: entry.时间, 一句: `刚${STEP_VERB[c.种类 ?? ''] ?? '做完'}：${c.标题.trim()}` }
+    if (c.种类 === '进度' && c.标题?.trim()) 进度.push({ 时间: entry.时间, 一句: c.标题.trim() })
   }
-  return { 进度, 最后一步 }
+  return 进度
 }
 
 const stripTail = (s: string) => s.replace(/[.,;:，。；：、]+$/, '').trim()
@@ -325,7 +321,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
   const mine = recordsOf(entries)
   const saved = (task.进度记录 ?? []).map((row) => ({ 时间: row.时间, 一句: row.一句 }))
   const seen = new Set<string>()
-  const 进度 = [...saved, ...mine.进度]
+  const 进度 = [...saved, ...mine]
     .filter((row) => {
       const key = row.时间 + '\0' + row.一句
       if (seen.has(key)) return false
@@ -351,7 +347,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
           ? line1(task.结果)
           : task.状态 === '做完' && task.内容
             ? resultLine(task.内容)
-            : latest ?? mine.最后一步?.一句 ?? (task.状态 === '排队' ? '等前一件做完' : '')
+            : latest ?? (task.状态 === '排队' ? '等前一件做完' : task.状态 === '在做' ? '在干活（没报进度）' : '')
   const 开始 = firstTime(dir, task)
   const 结束 = task.状态 === '做完' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)

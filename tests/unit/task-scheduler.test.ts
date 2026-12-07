@@ -48,7 +48,7 @@ function submit(scheduler: TaskScheduler, target: TaskTarget, drafts: unknown[],
   const turn = scheduler.begin(target, origin)!
   if (origin === 'user') scheduler.sent(turn)
   drafts.forEach((input, i) => post(target, i + '.json', input))
-  return scheduler.finish(turn, { normal: true, spoken: false })
+  return scheduler.finish(turn, { normal: true })
 }
 
 function ledger(target: TaskTarget) {
@@ -65,7 +65,7 @@ const end = (run: { request: TaskRequest; end: (r: TaskRunResult) => void },
   })
 }
 
-const normal = { normal: true, spoken: false }
+const normal = { normal: true }
 
 it('关闭开关时不碰投稿或台账、不叫醒，说明切回普通版有撤回提示', async () => {
   const { a, scheduler, runner, wake } = await setup()
@@ -92,7 +92,7 @@ it('仅接可信轮，旧稿清掉，同轮别名判重，后轮同内容新编�
   const first = scheduler?.begin(a, 'user') as TaskTurn
   expect(fs.existsSync(path.join(a.dir, '活', '投稿', '旧.json'))).toBe(false)
   post(a, '失败.json', draft('失败稿'))
-  scheduler?.finish(first, { normal: false, spoken: false })
+  scheduler?.finish(first, { normal: false })
   expect(ledger(a)).toEqual([])
   if (!scheduler) return
   const second = scheduler.begin(a, 'user')!
@@ -135,7 +135,7 @@ it('限制两个名额和每员工一条会改；撤单的晚结案无效，确�
   await until(() => !scheduler.occupied('甲') && !scheduler.occupied('乙'))
 })
 
-it('题面只交员工，原会话续做；静默和失败保留待交代，公开后清除', async () => {
+it('题面只交员工，原会话续做；失败、只开口没投标记都保留待交代，投了「已交代」才清除', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { a, runs, scheduler, wake } = await setup()
   expect(scheduler).toBeDefined()
@@ -153,18 +153,19 @@ it('题面只交员工，原会话续做；静默和失败保留待交代，公�
   expect(runs[1]!.request.prompt).toContain('选甲')
   end(runs[1]!, undefined, '甲已核对')
   await until(() => ledger(a)[0]?.状态 === '做完')
-  for (const outcome of [{ normal: false, spoken: true }, normal]) {
-    const turn = scheduler.begin(a, 'internal')!
-    expect(scheduler.context(turn)).toContain('还没向老板交代')
-    scheduler.finish(turn, outcome)
-  }
+  const failed = scheduler.begin(a, 'internal')!
+  expect(scheduler.context(failed)).toContain('还没向老板交代')
+  scheduler.finish(failed, { normal: false })
   const report = scheduler.begin(a, 'user')!
   expect(scheduler.context(report)).toContain('甲已核对')
-  // 只开口没提这件事不算交代；提到事名、说了结论才算
-  scheduler.finish(report, { normal: true, spoken: true, said: '好的，我看看' } as never)
+  // 老板发话那一轮：说了什么都不算交代，只看「已交代」稿；没投就再叫员工一次
+  wake.mockClear()
+  scheduler.finish(report, normal)
+  expect(wake).toHaveBeenCalled()
   const again = scheduler.begin(a, 'user')!
   expect(scheduler.context(again)).toContain('还没向老板交代')
-  scheduler.finish(again, { normal: true, spoken: true, said: '一号做完了：甲已核对' } as never)
+  post(a, '交代.json', { 版本: 1, 操作: '已交代', 编号: 1 })
+  scheduler.finish(again, normal)
   expect(scheduler.context(scheduler.begin(a, 'user')!)).not.toContain('还没向老板交代')
 })
 
@@ -262,13 +263,13 @@ it('废弃失败轮，不让同编号的旧结果或旧稿越过新一轮', asyn
   await until(() => wake.mock.calls.length === 1)
   const fail = scheduler!.begin(a, 'internal')!
   expect(scheduler!.context(fail)).toContain('新通知')
-  scheduler!.finish(fail, { normal: false, spoken: false })
+  scheduler!.finish(fail, { normal: false })
   const nextTurn = scheduler!.begin(a, 'internal')!
   expect(scheduler!.context(nextTurn)).toContain('上次可能已给过你')
   post(a, '返工.json', next(1, '再核对一次'))
   scheduler!.finish(nextTurn, normal)
   await until(() => runs.length === 2)
-  expect(scheduler!.finish(fail, { normal: true, spoken: true })).toBe(false)
+  expect(scheduler!.finish(fail, { normal: true })).toBe(false)
   expect(ledger(a)[0]).toMatchObject({ 状态: '在做', 子轮: 2, 已交给: 1 })
 })
 

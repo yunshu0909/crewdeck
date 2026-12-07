@@ -180,7 +180,7 @@ it('U8 旧台账：没结束的 zcode 活收尾成卡住并落盘，问题不丢
     const posts = path.join(dir, '活', '投稿')
     fs.mkdirSync(posts, { recursive: true })
     fs.writeFileSync(path.join(posts, '1.json'), JSON.stringify({ 版本: 1, 操作: '接着说', 编号: 1, 内容: '接着做完' }))
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     await until(() => !!readBookFile(dir)[0]!.待续)
     const after = readBookFile(dir)[0]!
     expect(after.待续).toContain('原活是 ZCode 做的，这次改用员工自己的大脑')

@@ -62,50 +62,8 @@ export interface TaskTurn {
 }
 
 interface TurnResult {
+  /** 正常收轮才接稿；交没交代只看「已交代」稿，不看员工这一轮说了什么。 */
   normal: boolean
-  spoken: boolean
-  reported?: ReadonlySet<number>
-  /** 员工这一轮公开说的话：提到事名也算交代过。 */
-  said?: string
-  /** 最后一条公开的「员工」记录的时间：老板在这之后发话才算看过汇报。 */
-  saidAt?: string
-  /** 这一轮公开的「员工」发言和各自时间：按事名找到真正那条汇报，别用后面补话的时间。 */
-  saidParts?: Array<{ 时间: string; 文字: string }>
-}
-
-/** 一个事名里别的事名没有的三字片段：员工常用简称（「查颜色那件」），按片段认。 */
-function marks(title: string, others: readonly string[]): string[] {
-  const chars = [...title.replace(/\s+/g, '')]
-  const out = new Set<string>()
-  // 简称取事名开头 3～6 字，不取中间的字：免得「验收页」这种通用词蹭上别人的事名
-  for (let len = 3; len <= Math.min(6, chars.length); len++) {
-    const piece = chars.slice(0, len).join('')
-    if (!others.some((o) => o.replace(/\s+/g, '').includes(piece))) out.add(piece)
-  }
-  return [...out]
-}
-
-/**
- * 员工这一轮有没有把这件事交代给老板：只看有没有提到事名。做完没做完看结案（做完/卡住/等员工回答），
- * 不再从正文里数「复验」「通过」「如果」这些词。标题相近时只认最长的那个（「修导出样式」不算「修导出」）。
- */
-export function reportedIn(said: string, title: string, others: readonly string[]): boolean {
-  const norm = (s: string) => s.replace(/\s+/g, '')
-  const mine = norm(title)
-  const longer = others.filter((o) => norm(o).length > mine.length && norm(o).includes(mine))
-  const pieces = marks(title, others).map(norm)
-  for (const line of said.split('\n')) {
-    // 事名整个在行里就算（标题本身带逗号、句号也不会被拆开）；这一行提到的是更长的那件事就不算这件
-    const whole = norm(line)
-    const shadowed = longer.some((o) => whole.includes(norm(o)))
-    if (whole.includes(mine) && !shadowed) return true
-    if (shadowed) continue
-    for (const clause of line.split(/[。！？!?，,；;]/).map(norm).filter(Boolean)) {
-      if (longer.some((o) => clause.includes(norm(o)))) continue
-      if (clause.includes(mine) || pieces.some((p) => clause.includes(p))) return true
-    }
-  }
-  return false
 }
 
 const lostSession = (text: string | undefined) => !!text && /会话/.test(text) && /接不上|找不到|丢了|不存在/.test(text)
@@ -287,33 +245,29 @@ export class TaskScheduler {
     return needsEmployee(task) && task.已交给 < task.子轮
   }
 
-  private deliver(turn: TaskTurn, { normal, spoken, reported, said, saidAt, saidParts }: TurnResult): void {
+  /**
+   * 这一轮看过的活记成已交给。交没交代只看员工投的「已交代」稿（在 finish 里处理），不从话里猜；
+   * 没投的兜底：内部轮正常收轮就当汇报过（老板下一次发话收起，不永远挂着）；老板发话那一轮
+   * 还挂着「还没交代」的，交回要再叫员工一次的那几件，等稿件处理完再看要不要叫。
+   */
+  private deliver(turn: TaskTurn, { normal }: TurnResult): string[] {
     const { ref, delivered } = turn
-    if (!delivered) return
-    let followUp = false
+    if (!delivered) return []
+    const followUp: string[] = []
     if (delivered.tasks.length) {
+      const at = new Date().toISOString()
       this.edit(ref, (book) => {
         for (const { uuid, step } of delivered.tasks) {
           const task = book.活.find((t) => t.UUID === uuid)
           if (!task || task.子轮 !== step || !needsEmployee(task)) continue
           if (normal) {
-            const titles = book.活.filter((t) => t.UUID !== task.UUID).map((t) => t.标题)
-            // 提到事名就算汇报：做完没做完由结案（做完/卡住/等员工回答）说，不再从正文猜；没有原话可判时才退回「开了口就算」
-            const named = !!said && reportedIn(said, task.标题, titles)
-            const told = spoken && (!!reported?.has(task.编号) || named || (turn.origin !== 'user' && !said))
-            if (turn.origin === 'user' && task.未交代 && !told && this.undelivered(task)) followUp = true
             task.已交给 = step
             delete task.可能给过
-            if (told) {
+            if (!task.未交代) continue
+            if (turn.origin === 'user') followUp.push(uuid)
+            else {
               delete task.未交代
-              if (task.状态 === '做完') {
-                // 汇报时间取这一轮里最后一次提到它的时刻：先说「等会给你结果」、后来才给结果的，
-                // 不能把预告当成已经交代（代价是结果后又补一句时，要多等老板下一次发话）
-                const reportAt = saidParts
-                  ?.filter((part) => reportedIn(part.文字, task.标题, titles))
-                  .at(-1)?.时间
-                task.交代于 = reportAt ?? saidAt ?? new Date().toISOString()
-              }
+              if (task.状态 === '做完') task.交代于 = at
             }
           } else if (this.undelivered(task)) task.可能给过 = true
         }
@@ -321,7 +275,7 @@ export class TaskScheduler {
     }
     if (normal) ref.notes = ref.notes.filter((n) => !delivered.notes.includes(n))
     else for (const note of delivered.notes) note.attempted = true
-    if (followUp) this.hooks.wake(ref.target)
+    return followUp
   }
 
   /** 回报本轮是否接收了新派出，供主对话抑制普通的完成通知。 */
@@ -331,17 +285,33 @@ export class TaskScheduler {
     ref.turn = undefined
     let accepted = false
     const errors: string[] = []
+    let followUp: string[] = []
+    const wakeFor: string[] = []
     try {
-      this.deliver(turn, outcome)
+      followUp = this.deliver(turn, outcome)
       if (!outcome.normal || !turn.writable) return false
       if (turn.origin === 'routine' && ref.book.已纠正) this.edit(ref, (book) => { book.已纠正 = false })
-      for (const submitted of readPosts(ref.target.dir)) {
+      // 「已交代」说的是这一轮之前的结果，先处理：同轮再「接着说」不会把它退回；
+      // 同轮也撤了那件的，等撤掉处理完再标（标的是这次撤单）
+      const posts = readPosts(ref.target.dir)
+      const cancelled = new Set(posts.flatMap((x) => 'draft' in x && x.draft.操作 === '撤掉' ? [x.draft.编号] : []))
+      const marked = (x: (typeof posts)[number]) => 'draft' in x && x.draft.操作 === '已交代'
+      const late = (x: (typeof posts)[number]) => marked(x) && 'draft' in x && cancelled.has((x.draft as { 编号: number }).编号)
+      // 进度最后收：同轮撤掉的，不管文件名先后都不再记进度
+      const progress = (x: (typeof posts)[number]) => 'draft' in x && x.draft.操作 === '进度'
+      const ordered = [
+        ...posts.filter((x) => marked(x) && !late(x)),
+        ...posts.filter((x) => !marked(x) && !progress(x)),
+        ...posts.filter(late),
+        ...posts.filter(progress)
+      ]
+      for (const submitted of ordered) {
         if ('error' in submitted) {
           errors.push(`「${submitted.title ?? submitted.file}」没派出去：${submitted.error}`)
           continue
         }
         let { draft } = submitted
-        if (draft.操作 === '等老板定' && draft.内容) draft.内容 = this.hooks.scrub?.(ref.target.employee, draft.内容) ?? draft.内容
+        if ((draft.操作 === '等老板定' || draft.操作 === '进度') && draft.内容) draft.内容 = this.hooks.scrub?.(ref.target.employee, draft.内容) ?? draft.内容
         // 点名了模型、没写大脑：记下员工现在的大脑（模型名是那家的），员工之后换了大脑，这件续做、重开也还交给原来那家
         if (draft.操作 === '派出' && draft.模型 && !draft.大脑) draft = { ...draft, 大脑: ref.target.brain }
         // 交给别的大脑：那个大脑用哪个模型由派活稿点名，没点名就由面板定死；都没有就不接，免得落回默认模型走别的计费账户
@@ -361,16 +331,19 @@ export class TaskScheduler {
         try {
           let writtenAt = new Date().toISOString()
           try { writtenAt = fs.statSync(path.join(ref.target.dir, POSTS, submitted.file)).mtime.toISOString() } catch { /* 用现在 */ }
-          const task = this.edit(ref, (book) => applyDraft(book, draft, ++this.order, turn.origin === 'internal', writtenAt))
+          // 已交代记收轮这一刻：员工常先写稿再说汇报，记稿件时刻会让老板中途插话就提前收起
+          const at = draft.操作 === '已交代' ? new Date().toISOString() : writtenAt
+          const task = this.edit(ref, (book) => applyDraft(book, draft, ++this.order, turn.origin === 'internal', at))
           if (draft.操作 === '撤掉') {
             if (task.停止) this.runner.stop(task.UUID)
-            else if (this.undelivered(task)) this.hooks.wake(ref.target)
+            else wakeFor.push(task.UUID)
           }
           if (draft.操作 === '派出') accepted = true
         } catch (error) {
           const name = draft.操作 === '派出' ? draft.标题 : ref.book.活.find((t) => t.编号 === draft.编号)?.标题 ?? `编号 ${draft.编号} 的活`
           const reason = (error as NodeJS.ErrnoException).code ? '台账暂时存不下' : (error as Error).message
-          errors.push(redact(draft.操作 === '等老板定' ? `「${name}」没标成等老板定：${reason}` : `「${name}」没派出去：${reason}`))
+          const what = { 等老板定: '没标成等老板定', 进度: '进度没记上', 已交代: '没标成已交代' }[draft.操作 as string] ?? '没派出去'
+          errors.push(redact(`「${name}」${what}：${reason}`))
         }
       }
       if (turn.answeredAt) this.edit(ref, (book) => {
@@ -396,6 +369,10 @@ export class TaskScheduler {
     } catch {
       for (const error of errors.length ? errors : ['后台活的台账暂时存不下']) this.hooks.mark(ref.target, error)
     } finally {
+      // 老板发话那一轮看到做完的、却没投「已交代」，或撤下来的还没交代：再叫员工一次。稿件都处理完再看
+      const pending = (uuid: string) => ref.book.活.find((t) => t.UUID === uuid)
+      if (followUp.some((uuid) => pending(uuid)?.未交代) ||
+          wakeFor.some((uuid) => { const t = pending(uuid); return !!t && this.undelivered(t) })) this.hooks.wake(ref.target)
       this.hooks.changed?.(ref.target)
       this.pump()
     }
@@ -408,7 +385,8 @@ export class TaskScheduler {
       if (!tasksEnabled(target.brain)) continue
       try {
         const ref = this.ensure(target)
-        if (ref.book.活.some((task) => this.undelivered(task))) this.hooks.wake(target)
+        // 还挂着「还没向老板交代」的也叫：重开前安排的补报轮可能没跑成
+        if (ref.book.活.some((task) => this.undelivered(task) || task.未交代)) this.hooks.wake(target)
       } catch {
         this.hooks.mark(target, '后台活的重启记录暂时读不了')
       }
@@ -494,6 +472,7 @@ export class TaskScheduler {
       this.hooks.changed?.(target)
     }
     let released: Promise<void> | undefined
+    let stopTold = false
     try {
       update((t) => {
         t.状态 = '在做'
@@ -529,15 +508,22 @@ export class TaskScheduler {
       update((task) => {
         if (result?.session) task.会话 = result.session
         if (task.停止) {
+          // 只在确认退出时免汇报：接头还没确认退出，照样叫员工去告诉老板
+          stopTold = !!task.交代于 && !!result?.exited
           finishRecord(task, '不做了', result?.exited
             ? '已撤掉，已产生的改动保留'
             : '已撤掉，接头还没确认退出，已产生的改动保留')
+          // 员工撤的时候已经向老板交代过（同轮投了「已交代」）：不再叫他汇报一遍
+          if (stopTold) {
+            delete task.未交代
+            task.已交给 = task.子轮
+          }
         } else if (verdict) finishRecord(task, verdict.结案, verdict.内容, false, undefined, { 结果: verdict.结果, 验收页: verdict.验收页 })
         else if (result?.normal && result.outcome.结果 === '做完了') finishRecord(task, '做完', result.text || '请核对子活档案', true)
         else if (result?.normal && result.outcome.结果 === '问了你') finishRecord(task, '等员工回答', result.text || '请核对题面', true)
         else finishRecord(task, '卡住', result?.outcome.一句 || '子活没正常收尾', true)
       })
-      this.hooks.wake(target)
+      if (!stopTold) this.hooks.wake(target)
     } catch (error) {
       if (this.usable(ref) && !this.closing) {
         try {

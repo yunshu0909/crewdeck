@@ -16,6 +16,10 @@ export type Draft =
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '等老板定'; 编号: number; 内容?: string }
   | { 操作: '撤掉'; 编号: number }
+  /** 员工替某件活报一句进度（和帮手自己报的一起按时间取最新）。 */
+  | { 操作: '进度'; 编号: number; 内容: string }
+  /** 员工已经向老板汇报了这件（做完、卡住、撤掉）：老板下一次发话时托盘收起。 */
+  | { 操作: '已交代'; 编号: number }
 export type Verdict = {
   结案: '做完' | '等员工回答' | '卡住'
   内容: string
@@ -28,6 +32,8 @@ export type Submission = { file: string; draft: Draft } | { file: string; title?
 
 const LIMIT = 32 * 1024
 const MAX_POSTS = 8
+/** 「进度」「已交代」只是记号，不占八份名额，也不设份数上限（每份都限 32 KiB，下轮清掉）。 */
+const isMark = (draft: Draft) => draft.操作 === '进度' || draft.操作 === '已交代'
 
 /** 先校验文件，再限量读一份。链接、目录、管道和过大的稿件都不能接单。 */
 function readDraft(dir: string, rel: string): Record<string, unknown> {
@@ -92,12 +98,13 @@ function draftOf(x: Record<string, unknown>): Draft {
     }
     return draft
   }
-  if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定') {
-    throw new Error('操作须为「派出」「接着说」「等老板定」或「撤掉」')
+  if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定' && x.操作 !== '进度' && x.操作 !== '已交代') {
+    throw new Error('操作须为「派出」「接着说」「等老板定」「撤掉」「进度」或「已交代」')
   }
   const n = x.编号
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('编号须为正整数')
-  if (x.操作 === '撤掉') return { 操作: x.操作, 编号: n }
+  if (x.操作 === '撤掉' || x.操作 === '已交代') return { 操作: x.操作, 编号: n }
+  if (x.操作 === '进度') return { 操作: x.操作, 编号: n, 内容: text(x.内容, '内容', 200) }
   if (x.操作 === '等老板定') {
     return { 操作: x.操作, 编号: n, ...(x.内容 !== undefined ? { 内容: text(x.内容, '内容') } : {}) }
   }
@@ -120,22 +127,33 @@ export function readPosts(dir: string): Submission[] {
   const files = postNames(dir)
   const out: Submission[] = []
   const seen = new Set<string>()
-  for (const file of files.slice(0, MAX_POSTS)) {
+  let counted = 0
+  let over = false
+  for (const file of files) {
     let title: string | undefined
     try {
       const value = readDraft(dir, path.join(POSTS, file))
       if (typeof value.标题 === 'string' && value.标题.trim()) title = redact(value.标题.trim().slice(0, 80))
       const draft = draftOf(value)
+      // 名额照旧按份数算（重复的也占）；只有记号不占
+      if (!isMark(draft) && ++counted > MAX_POSTS) {
+        over = true
+        continue
+      }
       const fingerprint = JSON.stringify(draft)
       if (seen.has(fingerprint)) continue
       seen.add(fingerprint)
       out.push({ file, draft })
     } catch (error) {
+      if (++counted > MAX_POSTS) {
+        over = true
+        continue
+      }
       const message = (error as NodeJS.ErrnoException).code ? '稿件读不了' : (error as Error).message
       out.push({ file: redact(file), title, error: redact(message) })
     }
   }
-  if (files.length > MAX_POSTS) out.push({ file: '其余投稿', error: '一轮最多收八份稿件' })
+  if (over) out.push({ file: '其余投稿', error: '一轮最多收八份稿件' })
   return out
 }
 

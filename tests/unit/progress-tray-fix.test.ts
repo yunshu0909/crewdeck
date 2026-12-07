@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { reportedIn, type TaskScheduler, type TaskTarget } from '../../src/main/tasks/scheduler'
+import type { TaskScheduler, TaskTarget } from '../../src/main/tasks/scheduler'
 import { until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
@@ -56,19 +56,6 @@ it('做完那行写结案结果第一句，不写做完前最后一条进度', a
   const tray = await trayOf(dir, 'claude', work)
   expect(tray?.任务[0]?.进度).toBe('结果一句话')
   expect(tray?.任务[0]?.验收页).toBe(page)
-})
-
-it('不再从正文猜做完没：提到事名就算交代，怎么说都行', () => {
-  // 结案已经说了做完/卡住，托盘只看员工有没有提到这件事，不再数「复验」「通过」这些词
-  expect(reportedIn('修导出已经做完并复验通过，验收页见附件', '修导出', [])).toBe(true)
-  expect(reportedIn('修导出还在复验，晚点给你验收页', '修导出', [])).toBe(true)
-  expect(reportedIn('修导出复验未通过，我再看看', '修导出', [])).toBe(true)
-  expect(reportedIn('修导出如果复验卡住了，我再来问你', '修导出', [])).toBe(true)
-  // 别的事名里也有的字、简称，照旧按最长的事名认
-  expect(reportedIn('修导出样式做完，已验证', '修导出', ['修导出样式'])).toBe(false)
-  expect(reportedIn('修导出样式做完，已验证', '修导出样式', ['修导出'])).toBe(true)
-  expect(reportedIn('查颜色那件看完了：是海蓝', '查数字.txt写的是几', ['查颜色.txt写的是什么颜色'])).toBe(false)
-  expect(reportedIn('没提到任何事名的一句', '修导出', [])).toBe(false)
 })
 
 it('结案里新旧验收页都有时，打开最新的那个', async () => {
@@ -377,14 +364,14 @@ describe('结案字段进台账', () => {
   beforeEach(() => vi.stubEnv('CREWDECK_TASKS', '1'))
   afterEach(() => vi.unstubAllEnvs())
 
-  it('帮手结案里的结果和验收页落进台账；员工提到事名就记交代，不再猜说法', async () => {
+  it('帮手结案里的结果和验收页落进台账；员工话里提到事名不算交代，投了「已交代」才算', async () => {
     const page = path.join(tempPlace().root, '验收页.html')
     html(page)
     const { target, scheduler, runs } = await schedulerSetup()
     const turn = scheduler.begin(target, 'user')!
     scheduler.sent(turn)
     post(target, '1.json', { 版本: 1, 操作: '派出', 标题: '修导出', 交代: '做', 方式: '只读' })
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     await until(() => runs.length === 1)
     const verdictFile = runs[0]!.request.instructions.match(/结案文件：(.+)$/m)![1]!
     fs.mkdirSync(path.dirname(verdictFile), { recursive: true })
@@ -397,8 +384,10 @@ describe('结案字段进台账', () => {
 
     const report = scheduler.begin(target, 'internal')!
     expect(scheduler.context(report)).toContain('还没向老板交代')
-    scheduler.finish(report, { normal: true, spoken: true, said: '修导出还在复验，晚点给你验收页', saidAt: at(30) })
-    expect(ledger(target).活[0].交代于).toBe(at(30))
+    post(target, '交代.json', { 版本: 1, 操作: '已交代', 编号: 1 })
+    scheduler.finish(report, { normal: true })
+    expect(ledger(target).活[0].交代于).toBeTruthy()
+    expect(ledger(target).活[0].未交代).toBeUndefined()
   })
 
   it('结案里的验收页写相对路径不算数，结果超长也不接', async () => {
@@ -406,7 +395,7 @@ describe('结案字段进台账', () => {
     const turn = scheduler.begin(target, 'user')!
     scheduler.sent(turn)
     post(target, '1.json', { 版本: 1, 操作: '派出', 标题: '修字体', 交代: '做', 方式: '只读' })
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     await until(() => runs.length === 1)
     const verdictFile = runs[0]!.request.instructions.match(/结案文件：(.+)$/m)![1]!
     fs.mkdirSync(path.dirname(verdictFile), { recursive: true })
@@ -440,18 +429,12 @@ it('验收页字段只认 .html 的绝对路径：.htm、相对、软链接按�
   expect(by(2)!.验收页).toBe(fs.realpathSync(fresh))
 })
 
-it('提到事名不把通用词当简称：别的活说「核对验收页」不算这件', () => {
-  expect(reportedIn('支付回调现在在核对验收页', '修导出验收页', ['支付回调'])).toBe(false)
-  expect(reportedIn('修导出验收页已经做完', '修导出验收页', ['支付回调'])).toBe(true)
-  expect(reportedIn('查颜色那件看完了', '查颜色.txt写的是什么颜色', ['查数字.txt写的是几'])).toBe(true)
-})
-
-it('先说「等会给你结果」、后来才给结果：不能把预告时间当成交代', async () => {
+it('先写「已交代」稿、老板中途插话、再说汇报：交代时间记收轮，不会在插话时提前收起', async () => {
   const { target, scheduler, runs } = await schedulerSetup()
   const turn = scheduler.begin(target, 'user')!
   scheduler.sent(turn)
   post(target, '1.json', { 版本: 1, 操作: '派出', 标题: '修导出', 交代: '做', 方式: '只读' })
-  scheduler.finish(turn, { normal: true, spoken: false })
+  scheduler.finish(turn, { normal: true })
   await until(() => runs.length === 1)
   const verdictFile = runs[0]!.request.instructions.match(/结案文件：(.+)$/m)![1]!
   fs.mkdirSync(path.dirname(verdictFile), { recursive: true })
@@ -461,17 +444,14 @@ it('先说「等会给你结果」、后来才给结果：不能把预告时间�
   const report = scheduler.begin(target, 'user')!
   scheduler.sent(report)
   expect(scheduler.context(report)).toContain('还没向老板交代')
-  scheduler.finish(report, {
-    normal: true, spoken: true, said: '修导出做完了\n修导出这件如需看细节我可以另发', saidAt: at(40),
-    saidParts: [{ 时间: at(30), 文字: '修导出做完了' }, { 时间: at(40), 文字: '修导出这件如需看细节我可以另发' }]
-  })
-  expect(ledger(target).活[0].交代于).toBe(at(40))
-})
-
-it('事名本身带逗号：整句提到完整事名也算交代', () => {
-  expect(reportedIn('导出，补上分页 做完了', '导出，补上分页', [])).toBe(true)
-  expect(reportedIn('导出，补上分页 做完了', '导出，补上分页', ['导出'])).toBe(true)
-  expect(reportedIn('导出，补上分页 做完了', '导出', ['导出，补上分页'])).toBe(false)
+  post(target, '交代.json', { 版本: 1, 操作: '已交代', 编号: 1 })
+  await new Promise((r) => setTimeout(r, 5))
+  scheduler.answered(target)
+  const interjected = ledger(target).老板上次发话
+  await new Promise((r) => setTimeout(r, 5))
+  scheduler.finish(report, { normal: true })
+  expect(ledger(target).活[0].交代于 > interjected).toBe(true)
+  expect((await trayOf(target.dir))?.任务[0]?.状态).toBe('做完')
 })
 
 it('验收页字段写了大写后缀或软链接到 .htm：能开的才出按钮', async () => {

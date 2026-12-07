@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BRAIN_NAMES, type BrainId } from '../../src/shared/types'
-import { reportedIn, type TaskScheduler, type TaskTarget } from '../../src/main/tasks/scheduler'
+import type { TaskScheduler, TaskTarget } from '../../src/main/tasks/scheduler'
 import { until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
@@ -165,7 +165,8 @@ it('最新进度优先取「进度：」那句，没有就退到最近做完的�
   const by = (n: number) => tray?.任务.find((t: { 编号: number }) => t.编号 === n)!
   expect(by(1)!.进度).toBe('在跑全套测试')
   expect(by(1)!.记录.at(-1)!.一句).toBe('在跑全套测试')
-  expect(by(2)!.进度).toBe('刚跑完：npm test')
+  // 帮手没报「进度：」：不露命令，写大白话
+  expect(by(2)!.进度).toBe('在干活（没报进度）')
   expect(by(3)!.进度).toContain('导出要不要带封面？')
   expect(by(4)!.进度).toBe('原因：命令报错了')
 })
@@ -326,18 +327,6 @@ it('台账里记下的进度句不靠日志末尾也能读到', async () => {
   expect(tray?.任务[0]?.记录.map((r: { 一句: string }) => r.一句)).toContain('定位导出问题')
 })
 
-it('提到事名就算交代；相近标题只认最长的那个，简称也认', () => {
-  // 不再从正文猜做完没：结案里已经写了做完/卡住，托盘只看这句话有没有提到这件事
-  expect(reportedIn('修导出样式做完，已验证', '修导出', ['修导出样式'])).toBe(false)
-  expect(reportedIn('修导出样式做完，已验证', '修导出样式', ['修导出'])).toBe(true)
-  expect(reportedIn('修字体在等反馈，修导出已完成', '修字体', ['修导出'])).toBe(true)
-  expect(reportedIn('修字体／已交付，测试通过', '修字体', [])).toBe(true)
-  expect(reportedIn('修字体\n已交付，测试通过', '修字体', [])).toBe(true)
-  expect(reportedIn('修导出还在复验，晚点给你验收页', '修导出', [])).toBe(true)
-  expect(reportedIn('修导出复验未通过', '修导出', [])).toBe(true)
-  expect(reportedIn('别的活做完了，这轮没提它', '修导出', [])).toBe(false)
-})
-
 it('升级前的旧账没有老板发话时间：从主对话里找他最后的回话，已经看过的旧活不翻出来', async () => {
   const { root } = tempPlace()
   const dir = writeEmployee(root, '甲', goodConfig())
@@ -438,7 +427,7 @@ function submit(scheduler: TaskScheduler, target: TaskTarget, drafts: unknown[],
   const turn = scheduler.begin(target, origin)!
   if (origin === 'user') scheduler.sent(turn)
   drafts.forEach((input, i) => post(target, i + '.json', input))
-  return scheduler.finish(turn, { normal: true, spoken: false })
+  return scheduler.finish(turn, { normal: true })
 }
 
 function ledger(target: TaskTarget) {
@@ -517,11 +506,11 @@ describe('台账上的等老板定和做活时间', () => {
     await until(() => ledger(target).活[0].状态 === '卡住')
     const report = scheduler.begin(target, 'internal')!
     scheduler.context(report)
-    scheduler.finish(report, { normal: true, spoken: true, said: '修导出卡住了，现有档案不齐', saidAt: at(30) })
+    scheduler.finish(report, { normal: true })
     expect(ledger(target).活[0].等老板定).toBe('要保留历史文件吗？')
   })
 
-  it('做完的汇报时间用公开汇报那条记录的时间', async () => {
+  it('做完的汇报时间记投「已交代」那一轮收轮的时刻', async () => {
     const { target, scheduler, runs } = await schedulerSetup()
     submit(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '要汇报的', 交代: '做', 方式: '只读' }])
     await until(() => runs.length === 1)
@@ -529,11 +518,10 @@ describe('台账上的等老板定和做活时间', () => {
     await until(() => ledger(target).活[0].状态 === '做完')
     const report = scheduler.begin(target, 'internal')!
     expect(scheduler.context(report)).toContain('还没向老板交代')
-    scheduler.finish(report, {
-      normal: true, spoken: true, said: '要汇报的做完了：结果已交\n归档好了', saidAt: at(40),
-      saidParts: [{ 时间: at(30), 文字: '要汇报的做完了：结果已交' }, { 时间: at(35), 文字: '归档好了' }]
-    })
-    expect(ledger(target).活[0].交代于).toBe(at(30))
+    post(target, '交代.json', { 版本: 1, 操作: '已交代', 编号: 1 })
+    const before = new Date().toISOString()
+    scheduler.finish(report, { normal: true })
+    expect(ledger(target).活[0].交代于 >= before).toBe(true)
   })
 
   it('内部轮六件满了仍能标等老板定，第七件新活才被退回', async () => {
@@ -557,7 +545,7 @@ describe('台账上的等老板定和做活时间', () => {
     post(target, '问.json', { 版本: 1, 操作: '等老板定', 编号: 1 })
     await new Promise((resolve) => setTimeout(resolve, 10))
     scheduler.answered(target)
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     expect(ledger(target).活[0].等老板定).toBeUndefined()
     expect(ledger(target).活[0].经过.at(-1).状态).toBe('老板回答')
   })
@@ -571,7 +559,7 @@ describe('台账上的等老板定和做活时间', () => {
     scheduler.answered(target)
     await new Promise((resolve) => setTimeout(resolve, 10))
     post(target, '新问.json', { 版本: 1, 操作: '等老板定', 编号: 1, 内容: '返工要保留旧文件吗？' })
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     expect(ledger(target).活[0].等老板定).toBe('返工要保留旧文件吗？')
   })
 
@@ -584,7 +572,7 @@ describe('台账上的等老板定和做活时间', () => {
     scheduler.answered(target, ['导出要不要保留历史文件？'])
     await new Promise((resolve) => setTimeout(resolve, 10))
     post(target, '补稿.json', { 版本: 1, 操作: '等老板定', 编号: 1, 内容: '导出要不要保留历史文件？' })
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     expect(ledger(target).活[0].等老板定).toBeUndefined()
   })
 
@@ -638,7 +626,7 @@ describe('台账上的等老板定和做活时间', () => {
     submit(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '一号', 交代: '做', 方式: '只读' }])
     const turn = scheduler.begin(target, 'internal')!
     post(target, '标记.json', { 版本: 1, 操作: '等老板定', 编号: 99 })
-    scheduler.finish(turn, { normal: true, spoken: false })
+    scheduler.finish(turn, { normal: true })
     expect(ledger(target).活[0].等老板定).toBeUndefined()
   })
 })
