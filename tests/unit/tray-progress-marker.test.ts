@@ -24,7 +24,12 @@ async function setup() {
   const mark = vi.fn()
   const module = await import('../../src/main/tasks/scheduler')
   const scheduler = new module.TaskScheduler(runner as never, { wake, mark })
-  return { target, scheduler, runs, wake, mark }
+  return { target, scheduler, runs, wake, mark, runner }
+}
+
+/** 不设名额后派出就开跑：要一件留在排队里，先让接头暂时不接活（模拟还没开工）。 */
+function hold(runner: { ready: () => boolean }) {
+  runner.ready = () => false
 }
 
 function post(target: TaskTarget, name: string, input: unknown) {
@@ -97,10 +102,11 @@ describe('#70 员工投进度、明确标已交代', () => {
   })
 
   it('T3 「进度」稿投给撤掉的活被退回', async () => {
-    const { target, scheduler, runs, wake } = await setup()
+    const { target, scheduler, runs, wake, runner } = await setup()
     turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '一号', 交代: '做', 方式: '会改', 目录: '/tmp/甲一号' }])
-    turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '二号', 交代: '做', 方式: '会改', 目录: '/tmp/甲一号' }])
     await until(() => runs.length === 1)
+    hold(runner)
+    turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '二号', 交代: '做', 方式: '会改', 目录: '/tmp/甲一号' }])
     turn(scheduler, target, [{ 版本: 1, 操作: '撤掉', 编号: 2 }])
     expect(ledger(target).活[1].状态).toBe('不做了')
     wake.mockClear()
@@ -161,10 +167,11 @@ describe('#70 员工投进度、明确标已交代', () => {
   })
 
   it('T8 「已交代」投给还在做的活退回；同一轮先撤掉再标已交代不报错', async () => {
-    const { target, scheduler, runs, wake, mark } = await setup()
+    const { target, scheduler, runs, wake, mark, runner } = await setup()
     turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '一号', 交代: '做', 方式: '会改', 目录: '/tmp/乙一号' }])
-    turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '二号', 交代: '做', 方式: '会改', 目录: '/tmp/乙一号' }])
     await until(() => runs.length === 1)
+    hold(runner)
+    turn(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '二号', 交代: '做', 方式: '会改', 目录: '/tmp/乙一号' }])
     wake.mockClear()
     turn(scheduler, target, [{ 版本: 1, 操作: '已交代', 编号: 1 }], 'internal')
     const next = scheduler.begin(target, 'internal')!
@@ -267,10 +274,13 @@ describe('#70 代码审核补的几种情况', () => {
   beforeEach(() => vi.stubEnv('CREWDECK_TASKS', '1'))
   afterEach(() => vi.unstubAllEnvs())
 
-  it('一轮撤五件、每件都标已交代：标记不占八份名额，五件都撤掉', async () => {
-    const { target, scheduler, runs } = await setup()
-    turn(scheduler, target, Array.from({ length: 5 }, (_, i) => ({ 版本: 1, 操作: '派出', 标题: `活${i + 1}`, 交代: '做', 方式: '会改', 目录: '/tmp/丙同一处' })))
+  it('一轮撤五件、每件都标已交代：五件都撤掉', async () => {
+    const { target, scheduler, runs, runner } = await setup()
+    const job = (i: number) => ({ 版本: 1, 操作: '派出', 标题: `活${i + 1}`, 交代: '做', 方式: '会改', 目录: '/tmp/丙同一处' })
+    turn(scheduler, target, [job(0)])
     await until(() => runs.length === 1)
+    hold(runner)
+    turn(scheduler, target, [1, 2, 3, 4].map(job))
     const t = scheduler.begin(target, 'user')!
     scheduler.sent(t)
     scheduler.context(t)
@@ -328,11 +338,14 @@ describe('#70 代码审核补的几种情况', () => {
 
 it('一轮撤八件、再给十七件报进度：记号再多也不挤掉撤单', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
-  const { target, scheduler, runs } = await setup()
-  for (let batch = 0; batch < 5; batch++) {
-    turn(scheduler, target, Array.from({ length: 5 }, (_, i) => ({ 版本: 1, 操作: '派出', 标题: `活${batch * 5 + i + 1}`, 交代: '做', 方式: '会改', 目录: '/tmp/丁同一处' })))
-  }
+  const { target, scheduler, runs, runner } = await setup()
+  const job = (n: number) => ({ 版本: 1, 操作: '派出', 标题: `活${n}`, 交代: '做', 方式: '会改', 目录: '/tmp/丁同一处' })
+  turn(scheduler, target, [job(1)])
   await until(() => runs.length === 1)
+  hold(runner)
+  for (let from = 2; from <= 25; from += 5) {
+    turn(scheduler, target, Array.from({ length: Math.min(5, 26 - from) }, (_, i) => job(from + i)))
+  }
   expect(ledger(target).活).toHaveLength(25)
   const t = scheduler.begin(target, 'user')!
   scheduler.sent(t)

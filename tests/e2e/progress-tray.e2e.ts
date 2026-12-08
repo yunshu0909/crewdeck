@@ -39,7 +39,11 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
         经过: [{ 时间: at(6), 状态: '排队' }, { 时间: at(7), 状态: '在做' }, { 时间: at(9), 状态: '做完', 文本: '验收页：' + pageFile }],
         进度记录: Array.from({ length: 18 }, (_, i) => ({ 时间: at(10 + i), 一句: `第 ${i + 1} 步` }))
       }),
-      task(4, { 标题: '撤掉的活', 状态: '不做了' })
+      task(4, {
+        标题: '重启打断的活', 状态: '被打断', 结束: at(8), 内容: '被重启打断：接着说，或核对后投「做完」稿自己收尾',
+        经过: [{ 时间: at(7), 状态: '被打断', 文本: '被重启打断：接着说，或核对后投「做完」稿自己收尾' }]
+      }),
+      task(5, { 标题: '撤掉的活', 状态: '不做了' })
     ]
   }, null, 2))
   const log = (n: number, lines: Array<Record<string, unknown>>) => {
@@ -58,15 +62,22 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   await page.locator('.row[data-emp="甲"]').click()
   const tray = page.getByLabel('手上的活')
   await expect(tray).toBeVisible()
-  await expect(tray.locator('.tray-title')).toHaveText('手上的活（3 件）')
+  await expect(tray.locator('.tray-title')).toHaveText('手上的活（4 件）')
   await expect(tray).toContainText('等你回答')
   await expect(tray).toContainText('修导出少一页')
   await expect(tray).toContainText('核对 Antigravity')
   await expect(tray).toContainText('大脑模型列表跟着各家更新')
   await expect(tray).not.toContainText('撤掉的活')
   // 等老板定的排最前
-  await expect(tray.locator('.t-row')).toHaveCount(3)
+  await expect(tray.locator('.t-row')).toHaveCount(4)
   await expect(tray.locator('.t-row').first()).toContainText('修导出少一页')
+  // 重启打断的活：灰色标签、那行固定写等员工接着安排，不算卡住
+  const cut = tray.locator('.t-row', { hasText: '重启打断的活' })
+  await expect(cut.locator('.st-tag')).toHaveText('重启打断')
+  await expect(cut.locator('.st-tag')).toHaveClass(/wait/)
+  await expect(cut.locator('.t-prog')).toHaveText('被重启打断，等员工接着安排')
+  await expect(cut).not.toHaveClass(/is-bad/)
+  await expect(tray).toContainText('重启打断 1')
 
   const evidence = process.env.CREWDECK_TRAY_EVIDENCE
   if (evidence) {

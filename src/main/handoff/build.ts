@@ -103,7 +103,9 @@ export function buildHandoff(o: HandoffOptions): string {
     const mark = turn.find((e) => e.类 === '标记' && (e.内容 === '被打断' || e.内容 === '你停下了'))
     if (mark) {
       let beforeIdx = -1
-      for (let i = lastStart - 1; i >= 0; i--) if (entries[i]!.类 === '你') { beforeIdx = i; break }
+      // 草稿检查是 Crewdeck 自己让员工改的，这一轮前面没有老板的话，不把更早那句算成起因
+      const auto = turn.some((e) => e.类 === '标记' && typeof e.内容 === 'string' && e.内容.startsWith('Crewdeck 检查草稿：'))
+      if (!auto) for (let i = lastStart - 1; i >= 0; i--) if (entries[i]!.类 === '你') { beforeIdx = i; break }
       const before = beforeIdx >= 0 && delivered(beforeIdx) ? entries[beforeIdx] : undefined
       const undone = turn
         .filter((e) => e.类 === '过程' && (e.内容 as { 结果?: string })?.结果 === '没跑完')

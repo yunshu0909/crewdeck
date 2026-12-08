@@ -18,6 +18,8 @@ test('P3 第三方模型连发两条：同一段会话，不每条新开', async
     await page.getByRole('button', { name: '大脑' }).click()
     await page.getByRole('button', { name: '换成 Claude Code' }).click()
     await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
+    // 等换完真正收起面板再打开：换大脑的最后一步也会收面板，太早点会把它又关回去（这个测试原来就有时序不稳）
+    await expect(page.getByRole('dialog', { name: '大脑详情' })).toHaveCount(0)
     await page.getByRole('button', { name: '大脑' }).click()
     await page.getByLabel('模型', { exact: true }).selectOption('deepseek/deepseek-flash')
     await page.getByRole('button', { name: '大脑' }).click()

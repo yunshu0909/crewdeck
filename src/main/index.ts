@@ -36,12 +36,13 @@ import type { Brain } from './brains/types'
 import { Relay } from './relay'
 import { readLog, readTail } from './conversation/log'
 import { readEmployee } from './employees/store'
-import { plainLine } from '../shared/outcome'
+import { plainLine, turnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { readNotify, writeNotify } from './settings'
 import { Notifier, type Shown } from './notify'
 import { hiredList } from './employees/hired'
 import { Routines, routineEnded } from './routines/scheduler'
+import { deskHasWriter, DraftWatch } from './employees/draft-watch'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
@@ -555,6 +556,72 @@ function start(): void {
     }
   })
   ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => routines.tick()
+
+  // 总管桌面上还有没有后台活在写（没写目录的后台活按在总管桌面算）：草稿先不出卡、不返修。
+  const chiefDeskBusy = (): boolean => {
+    const chief = service.chiefOf(place)
+    if (!chief) return false
+    try {
+      const drafts = service.scanDrafts(place, path.join(TEMPLATES, '空白员工')).草稿
+      const names = drafts.flatMap((d) => [d.id, d.名字]).filter(Boolean)
+      return deskHasWriter(tasks.openWork(chief), service.chiefDesk(place), place.root, names)
+    } catch {
+      return false
+    }
+  }
+  // 从这次返修发话之后那一轮的情况：开没开、跑完没有、老板停没停、最后报了什么错
+  const chiefTurnSince = (chiefId: string, since?: string): { started: boolean; ended: boolean; stopped: boolean; error?: string } => {
+    const chief = chiefId || service.chiefOf(place)
+    if (!chief) return { started: false, ended: false, stopped: false }
+    try {
+      const entries = readTail(employeeDirOf(place, chief))
+      // 认「这次返修发话之后开的那一轮」：不是最后一轮（老板之后聊别的事、那轮报错不能算到草稿上）
+      let at = -1
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i]!
+        if (e.类 !== '标记' || e.内容 !== '开始') continue
+        if (!since || new Date(e.时间).getTime() >= new Date(since).getTime()) {
+          at = i
+          break
+        }
+      }
+      if (at < 0) return { started: false, ended: false, stopped: false }
+      let end = -1
+      for (let i = at + 1; i < entries.length; i++) {
+        const e = entries[i]!
+        if (e.类 === '标记' && (e.内容 === '结束' || e.内容 === '被打断')) {
+          end = i
+          break
+        }
+      }
+      const rest = end >= 0 ? entries.slice(at, end + 1) : entries.slice(at)
+      const ended = end >= 0
+      const outcome = turnOutcome(rest)
+      const stopped = outcome?.结果 === '被你停下' || (outcome?.结果 === '出错停住' && !!outcome.一句 && outcome.一句.includes('停不下来，关掉了大脑'))
+      return {
+        started: true,
+        ended,
+        stopped,
+        ...(outcome?.结果 === '出错停住' && outcome.一句 ? { error: outcome.一句 } : {})
+      }
+    } catch {
+      return { started: false, ended: false, stopped: false }
+    }
+  }
+  // 总管起草的员工没过检查：不先给老板看「入职」卡，自动交回总管改；连改 3 次还不过才用大白话告诉老板。
+  const draftWatch = new DraftWatch({
+    place,
+    chiefId: () => service.chiefOf(place),
+    status: (id) => (quitting || relay.isRemoving(id) ? '删除中' : relay.status(id)),
+    waiting: (id) => relay.routineWaiting(id),
+    deskBusy: chiefDeskBusy,
+    scan: () => service.scanDrafts(place, path.join(TEMPLATES, '空白员工')),
+    remind: (id, text, note) => relay.remind(id, text, note),
+    note: (id, text) => relay.note(id, text),
+    turnSince: chiefTurnSince
+  })
+  ;(globalThis as unknown as { __crewdeckCheckDrafts: () => Promise<void> }).__crewdeckCheckDrafts = () => draftWatch.check()
+
   // 关窗口不退出（员工接着干、干完照样通知），⌘Q 才退出；有员工在干活时退出先问一句
   let quitting = false
   let closing = false
@@ -1014,10 +1081,15 @@ function start(): void {
     return { 员工: list, 新建 }
   })
   handle('crewdeck:rename', (id, name) => withTaskCounts(service.rename(place, String(id), name)))
-  handle('crewdeck:drafts', () => service.listDrafts(place, path.join(TEMPLATES, '空白员工')))
+  // 总管对话里的草稿：全都给（「看一眼」要看最新检查结果），带一句现在能不能出卡——检查通过、桌面没后台在写才行。
+  handle('crewdeck:drafts', () => {
+    const busy = chiefDeskBusy()
+    return service.scanDrafts(place, path.join(TEMPLATES, '空白员工')).草稿.map((d) => ({ ...d, 出卡: !busy && d.问题.length === 0 }))
+  })
   handle('crewdeck:hire', (id, 凭据) => {
-    // 总管这一轮还在干（主进程这边的状态，不靠窗口先收到）：草稿可能还在改，不能先入职
+    // 总管这一轮还在干、或桌面上还有后台活在写（主进程这边的状态，不靠窗口先收到）：草稿可能还在改，不能先入职
     if (relay.status('总管') !== '空闲') throw new Error('总管这一轮还在干（或在等你确认），等它停手再入职')
+    if (chiefDeskBusy()) throw new Error('总管桌面上还有后台活在写草稿，等它写完再入职')
     relay.forget(String(id)) // 同名的旧员工（移走了）在这一回还起着：先放掉
     const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
     routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
@@ -1217,6 +1289,10 @@ function start(): void {
       // 之后每 30 秒看一遍；睡眠醒来马上看一遍。测试模式不自己转（用 __crewdeckTickRoutines 手动看）
       if (!TEST || process.env.CREWDECK_ROUTINE_TICK_MS) setInterval(() => void routines.tick(), Number(process.env.CREWDECK_ROUTINE_TICK_MS) || 30000)
       powerMonitor.on('resume', () => void routines.tick(true))
+      // 草稿检查：打开时先看一遍，之后每 10 秒看一眼；睡眠醒来马上看。测试模式手动触发（__crewdeckCheckDrafts）
+      void draftWatch.check()
+      if (!TEST || process.env.CREWDECK_DRAFT_TICK_MS) setInterval(() => void draftWatch.check(), Number(process.env.CREWDECK_DRAFT_TICK_MS) || 10000)
+      powerMonitor.on('resume', () => void draftWatch.check())
     } catch (err) {
       bootError = `数据文件夹建不出来（${place.root}）：${(err as Error).message}`
     }

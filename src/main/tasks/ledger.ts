@@ -6,7 +6,7 @@ import { safePath } from '../employees/writer'
 import type { TaskSession } from './runner'
 import { LEDGER, type Draft, type TaskMode } from './protocol'
 
-export type TaskStatus = '排队' | '在做' | '等员工回答' | '做完' | '卡住' | '不做了'
+export type TaskStatus = '排队' | '在做' | '等员工回答' | '做完' | '被打断' | '卡住' | '不做了'
 export interface TaskRecord {
   编号: number
   UUID: string
@@ -71,7 +71,7 @@ function valid(x: TaskRecord): boolean {
   return Number.isSafeInteger(x?.编号) && x.编号 > 0 &&
     typeof x.UUID === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x.UUID) &&
     typeof x.标题 === 'string' && typeof x.交代 === 'string' && (x.方式 === '只读' || x.方式 === '会改') &&
-    ['排队', '在做', '等员工回答', '做完', '卡住', '不做了'].includes(x.状态) &&
+    ['排队', '在做', '等员工回答', '做完', '被打断', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
     (x.目录 === undefined || typeof x.目录 === 'string') &&
     (x.大脑 === undefined || KNOWN_BRAINS.includes(x.大脑)) &&
@@ -86,7 +86,7 @@ function valid(x: TaskRecord): boolean {
     (!x.经过 || (Array.isArray(x.经过) && x.经过.every((row) =>
       row && typeof row.时间 === 'string' && typeof row.状态 === 'string' &&
       (row.文本 === undefined || typeof row.文本 === 'string') &&
-      ['排队', '在做', '等员工回答', '做完', '卡住', '不做了', '等老板定', '老板回答'].includes(row.状态)))) &&
+      ['排队', '在做', '等员工回答', '做完', '被打断', '卡住', '不做了', '等老板定', '老板回答'].includes(row.状态)))) &&
     (!x.进度记录 || (Array.isArray(x.进度记录) && x.进度记录.every((row) =>
       row && typeof row.时间 === 'string' && typeof row.一句 === 'string' && !!row.一句.trim()))) &&
     (!x.重启前 || ((x.重启前.题面 === undefined || typeof x.重启前.题面 === 'string') &&
@@ -148,7 +148,7 @@ export function finishRecord(
   extra: { 结果?: string; 验收页?: string } = {}
 ): void {
   task.状态 = status
-  if (status === '做完' || status === '卡住' || status === '不做了') task.结束 = at
+  if (status === '做完' || status === '被打断' || status === '卡住' || status === '不做了') task.结束 = at
   task.内容 = redact(text).slice(0, 4000)
   if (extra.结果) task.结果 = redact(extra.结果).slice(0, 400)
   else delete task.结果
@@ -156,7 +156,8 @@ export function finishRecord(
   else delete task.验收页
   noteStage(task, status, at, task.内容)
   task.推断 = inferred || undefined
-  task.未交代 = isTerminal(task) || undefined
+  // 被打断不是卡住，也不是要向老板交代的结果：只提醒员工接着安排
+  task.未交代 = (isTerminal(task) && status !== '被打断') || undefined
   delete task.停止
   delete task.待续
   delete task.可能给过
@@ -170,6 +171,17 @@ export function retireZCode(book: TaskBook): boolean {
   let changed = false
   for (const task of book.活) {
     if (!isOpen(task) || !wasZCode(task)) continue
+    // 撤单先按撤单结案：ZCode 收尾不能把已经叫停的活又标回卡住、叫回来做
+    if (task.停止) {
+      finishRecord(task, '不做了', '已撤掉，已产生的改动保留')
+      if (task.交代于) {
+        delete task.未交代
+        task.已交给 = task.子轮
+      }
+      delete task.会话
+      changed = true
+      continue
+    }
     const 题面 = task.状态 === '等员工回答' ? task.内容 : undefined
     const 待续 = task.待续
     const 可能已送达 = task.状态 === '在做'
@@ -184,11 +196,21 @@ export function retireZCode(book: TaskBook): boolean {
 export function interruptForRestart(book: TaskBook): boolean {
   const interrupted = book.活.filter(isOpen)
   for (const task of interrupted) {
+    // 已经投过「撤掉」、还没等到替身确认退出的：重启后替身已经不在了，照撤掉收尾；
+    // 撤单已经向老板汇报过的（有交代时间）不再叫他汇报一遍
+    if (task.停止) {
+      finishRecord(task, '不做了', '已撤掉，已产生的改动保留')
+      if (task.交代于) {
+        delete task.未交代
+        task.已交给 = task.子轮
+      }
+      continue
+    }
     const 题面 = task.状态 === '等员工回答' ? task.内容 : undefined
     const 待续 = task.待续
     const 可能已送达 = task.状态 === '在做'
     task.子轮++
-    finishRecord(task, '卡住', '重启过')
+    finishRecord(task, '被打断', '被重启打断：接着说，或核对后投「做完」稿自己收尾')
     if (题面 || 待续) task.重启前 = { 题面, 待续, 可能已送达 }
   }
   return !!interrupted.length
@@ -196,8 +218,10 @@ export function interruptForRestart(book: TaskBook): boolean {
 
 /** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
 export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString()): TaskRecord {
-  // 「等老板定」「进度」「已交代」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度
-  const 占额度 = draft.操作 === '派出' || draft.操作 === '接着说'
+  // 「等老板定」「进度」「已交代」「做完」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度。
+  // 从「被打断」接着说也不是新接活，是这次重启前已经获准的活，照样不占。
+  const 被打断续做 = draft.操作 === '接着说' && book.活.some((row) => row.编号 === draft.编号 && row.状态 === '被打断')
+  const 占额度 = draft.操作 === '派出' || (draft.操作 === '接着说' && !被打断续做)
   if (capped && 占额度 && book.内部已接 >= 6) throw new Error('先向老板汇报，等老板发话再接新活')
   let task: TaskRecord
   if (draft.操作 === '进度') {
@@ -205,6 +229,18 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
     if (!found) throw new Error('找不到这件活')
     if (found.状态 === '不做了' || found.停止) throw new Error('这件活已经撤掉了')
     noteProgress(found, [{ 时间: at, 一句: redact(draft.内容) }])
+    return found
+  }
+  if (draft.操作 === '做完') {
+    const found = book.活.find((row) => row.编号 === draft.编号)
+    if (!found) throw new Error('找不到这件活')
+    if (!['被打断', '卡住', '等员工回答'].includes(found.状态) || found.停止) {
+      throw new Error('这件活现在不能自己收成做完')
+    }
+    // 员工自己核对过、收尾了：之前挂着的问题和汇报时间都不再算
+    delete found.等老板定
+    delete found.交代于
+    finishRecord(found, '做完', draft.结果, false, at, { 结果: draft.结果, 验收页: draft.验收页 })
     return found
   }
   if (draft.操作 === '已交代') {
@@ -258,7 +294,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
         finishRecord(task, '不做了', '已撤掉，已产生的改动保留')
       }
     } else {
-      if (!['等员工回答', '做完', '卡住'].includes(task.状态)) throw new Error('这件活现在不能接着说')
+      if (!['等员工回答', '做完', '被打断', '卡住'].includes(task.状态)) throw new Error('这件活现在不能接着说')
       const question = task.状态 === '等员工回答' ? task.内容 : task.重启前?.题面
       const prior = task.重启前?.待续
       // 原活是 ZCode 做的：清掉旧大脑和旧会话，这一句改用员工自己的大脑重新开工，不悄悄改派。

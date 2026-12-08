@@ -16,8 +16,8 @@ describe('派活说明：员工自己定何时派，Crewdeck 只定护栏', () =
     expect(text).toContain('改东西的先复述、等老板说「对」')
   })
 
-  it('同一目录一次一件照留；同项目并行每件自己的文件夹，避开帮手目录并成一句', () => {
-    expect(text).toContain('同一目录或上下级目录里会改的活一次做一件')
+  it('同一目录不再叫员工一次一件（不设上限）；同项目并行每件自己的文件夹，避开帮手目录并成一句', () => {
+    expect(text).not.toContain('一次做一件')
     expect(text).not.toContain('不同目录可以同时做')
     expect(text).toContain('排没排上、开没开工以台账为准')
     expect(text).not.toContain('同一项目已有活在改时会排在后面')

@@ -171,7 +171,8 @@ it('U8 旧台账：没结束的 zcode 活收尾成卡住并落盘，问题不丢
     expect(book[2]!.重启前?.题面).toBe('到底要 A 还是 B？')
     expect(book[2]!.会话).toBeUndefined()
     // ZCode 收尾不能把同一本台账里别的没结束的活漏掉：照样按重启规则标成卡住
-    expect(book[3]).toMatchObject({ 状态: '卡住', 内容: '重启过' })
+    expect(book[3]).toMatchObject({ 状态: '被打断' })
+    expect(book[3]!.内容).toContain('被重启打断')
     expect(scheduler.summary('甲')).toEqual({ 件数: 0, 在做: [] })
 
     const turn = scheduler.begin(target, 'user')!

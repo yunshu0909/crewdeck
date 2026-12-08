@@ -19,6 +19,7 @@ describe('0.8 对话里的东西：主进程补的', () => {
     fs.cpSync(path.join(TEMPLATES, '空白员工'), dir, { recursive: true })
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
     fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify({ ...cfg, 名字: '笔记员', 头衔: '整理笔记', 主脑: 'codex', 工作目录: '{根}/笔记员的桌面' }))
+    fs.writeFileSync(path.join(dir, '我是谁.md'), '我是笔记员，整理笔记。')
     const d = service.listDrafts(place, path.join(TEMPLATES, '空白员工'))[0]!
     expect(() => service.hire(place, '笔记员', 'wrong', path.join(TEMPLATES, '空白员工'))).toThrow()
     expect(hiredList(place)).toHaveLength(0)
@@ -53,6 +54,7 @@ describe('0.8 对话里的东西：首审后补的', () => {
     fs.cpSync(path.join(TEMPLATES, '空白员工'), dir, { recursive: true })
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
     fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify({ ...cfg, 名字: '笔记员', 头衔: '钥匙 ghp_abcdefghijklmnopqrstuvwxyz0123456789 别外传', 主脑: 'codex', 工作目录: '{根}/笔记员的桌面' }))
+    fs.writeFileSync(path.join(dir, '我是谁.md'), '我是笔记员，整理笔记。')
     const d = service.listDrafts(place, path.join(TEMPLATES, '空白员工'))[0]!
     service.hire(place, '笔记员', d.凭据, path.join(TEMPLATES, '空白员工'))
     expect(JSON.stringify(hiredList(place))).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789')

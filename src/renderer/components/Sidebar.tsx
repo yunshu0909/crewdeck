@@ -30,7 +30,7 @@ export function rowStatus(e: EmployeeSummary, doing: DoingParts | undefined, dra
   if (e.状态 === '在干活') return { st: doing?.st ?? '正在干活', text: doing?.what ?? '', ...(doing?.tail ? { tail: doing.tail } : {}), ...bg, ...(doing?.tail && bg.tail ? { tail: `${doing.tail} · ${bg.tail}` } : {}), av: 'working' }
   if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { st: '等你回答', text: last, av: 'asking', ...bg }
   if (e.结果?.结果 === '出错停住') return { st: '出错了', text: e.结果.一句 ?? '', bad: true, av: 'error' }
-  const ready = e.总管 ? drafts.filter((d) => !d.问题.length) : []
+  const ready = e.总管 ? drafts.filter((d) => d.出卡 ?? !d.问题.length) : []
   if (ready.length) return { st: '等你入职', text: ready.map((d) => d.名字).join('、'), av: 'asking' }
   if (e.后台活) {
     const names = e.后台在做 ?? []

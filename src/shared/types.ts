@@ -138,7 +138,7 @@ export interface Runtime {
 }
 
 /** 对话页输入框上方「手上的活」托盘：一件后台活一行。 */
-export type TrayStatus = '排着' | '在做' | '等你回答' | '等员工定' | '做完' | '卡住'
+export type TrayStatus = '排着' | '在做' | '等你回答' | '等员工定' | '做完' | '被打断' | '卡住'
 
 export interface TrayRecord {
   /** ISO 时间。 */
@@ -448,6 +448,8 @@ export interface DraftSummary {
   设置原文: string
   /** 入职前查出的问题；空的才能入职。 */
   问题: string[]
+  /** 这会儿能不能出「入职」卡（检查通过、总管桌面上没有后台活在写）。对话里的卡、侧栏只认它。 */
+  出卡?: boolean
   /** 你看到的这一版：点「入职」时原样带回去。 */
   凭据: string
 }

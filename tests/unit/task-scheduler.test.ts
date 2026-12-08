@@ -104,35 +104,30 @@ it('仅接可信轮，旧稿清掉，同轮别名判重，后轮同内容新编�
   expect(ledger(a).map((x: { 编号: number; 标题: string }) => [x.编号, x.标题])).toEqual([[1, '计划'], [2, '计划']])
 })
 
-it('限制两个名额和每员工一条会改；撤单的晚结案无效，确认释放才补位', async () => {
+it('不设名额：几个员工的活、同一员工的几件会改活一起开工；撤单的晚结案无效', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { a, b, scheduler, runner, runs } = await setup()
   expect(scheduler).toBeDefined()
   if (!scheduler) return
   submit(scheduler, a, [draft('甲写一', '会改'), draft('甲写二', '会改'), draft('甲读')])
   submit(scheduler, b, [draft('乙读'), draft('乙二')])
-  await until(() => runs.length === 2)
-  expect(runs.map((x) => x.request.employee)).toEqual(['甲', '甲'])
-  expect(ledger(a).map((x: { 状态: string }) => x.状态)).toEqual(['在做', '排队', '在做'])
-  expect(scheduler.occupied('乙')).toBe(true)
+  await until(() => runs.length === 5)
+  expect(runs.map((x) => x.request.employee)).toEqual(['甲', '甲', '甲', '乙', '乙'])
+  expect(ledger(a).map((x: { 状态: string }) => x.状态)).toEqual(['在做', '在做', '在做'])
+  expect(ledger(b).map((x: { 状态: string }) => x.状态)).toEqual(['在做', '在做'])
   submit(scheduler, a, [cancel(1)])
   expect(runner.stop).toHaveBeenCalledWith(runs[0]!.request.uuid)
   let release!: () => void
   end(runs[0]!, '做完', '迟来的成功', new Promise((resolve) => { release = resolve }))
   await until(() => ledger(a)[0]?.状态 === '不做了')
-  expect(runs).toHaveLength(2)
   release()
-  await until(() => runs.length === 3)
-  expect(ledger(a)[1].状态).toBe('在做')
-  end(runs[1]!, '做完', '甲读完了')
-  await until(() => runs.length === 4)
-  expect(runs[3]!.request.employee).toBe('乙')
-  end(runs[2]!, '做完', '甲写完了')
-  await until(() => runs.length === 5)
-  expect(runs[4]!.request.employee).toBe('乙')
+  end(runs[1]!, '做完', '甲写完了')
+  end(runs[2]!, '做完', '甲读完了')
   end(runs[3]!, '做完', '乙读完了')
   end(runs[4]!, '做完', '乙二完了')
   await until(() => !scheduler.occupied('甲') && !scheduler.occupied('乙'))
+  expect(runs).toHaveLength(5)
+  expect(ledger(a)[0].状态).toBe('不做了')
 })
 
 it('题面只交员工，原会话续做；失败、只开口没投标记都保留待交代，投了「已交代」才清除', async () => {
@@ -184,26 +179,29 @@ it('内部轮最多新增六件，拒单只主动纠正一次，确实发话后�
   expect(ledger(a)).toHaveLength(7)
 })
 
-it('重启把未结束的活标卡住且不续跑，旧员工的异步回调不会写到新员工', async () => {
+it('重启把未结束的活标成被打断且不续跑，旧员工的异步回调不会写到新员工', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { root, a, b, scheduler, module, runner, runs, wake, mark } = await setup()
   expect(scheduler).toBeDefined()
   if (!module || !scheduler) return
   submit(scheduler, a, [draft('甲一', '会改'), draft('甲二', '会改')])
   submit(scheduler, b, [draft('乙一')])
-  await until(() => runs.length === 2)
-  end(runs[1]!, '等员工回答', '请决定下一项')
+  await until(() => runs.length === 3)
+  end(runs.find((x) => x.request.employee === '乙')!, '等员工回答', '请决定下一项')
   await until(() => ledger(b)[0]?.状态 === '等员工回答' && scheduler.count('乙') === 0 && !scheduler.occupied('乙'))
   const recovered = new module.TaskScheduler(runner, { wake, mark })
   recovered.recover([a, b])
-  expect(ledger(a).map((x: { 状态: string; 内容: string }) => [x.状态, x.内容])).toEqual([
-    ['卡住', '重启过'], ['卡住', '重启过']
-  ])
+  expect(ledger(a).map((x: { 状态: string }) => x.状态)).toEqual(['被打断', '被打断'])
+  expect(ledger(a).every((x: { 内容: string }) => x.内容.includes('被重启打断'))).toBe(true)
   expect(ledger(b)[0]).toMatchObject({
-    状态: '卡住', 内容: '重启过', 未交代: true, 重启前: { 题面: '请决定下一项' }
+    状态: '被打断', 重启前: { 题面: '请决定下一项' }
   })
-  expect(recovered.context(recovered.begin(b, 'user')!)).toContain('重启前的题面：请决定下一项')
-  expect(runs).toHaveLength(2)
+  expect(ledger(b)[0]!.未交代).toBeUndefined()
+  const material = recovered.context(recovered.begin(b, 'user')!)
+  expect(material).toContain('被打断')
+  expect(material).toContain('被重启打断')
+  expect(material).toContain('重启前的题面：请决定下一项')
+  expect(runs).toHaveLength(3)
   fs.renameSync(a.dir, a.dir + '-旧')
   writeEmployee(root, '甲', goodConfig({ 主脑: 'claude' }))
   end(runs[0]!, undefined, '旧结果')
@@ -211,7 +209,7 @@ it('重启把未结束的活标卡住且不续跑，旧员工的异步回调不�
   expect(ledger(a)).toEqual([])
 })
 
-it('拒绝链接、超大稿、格式错误和达到上限以后的稿，仍接有效稿', async () => {
+it('拒绝链接、超大稿、格式错误的稿，仍接有效稿；一轮不设份数上限', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { root, a, scheduler, wake } = await setup()
   const turn = scheduler!.begin(a, 'user')!
@@ -225,14 +223,14 @@ it('拒绝链接、超大稿、格式错误和达到上限以后的稿，仍接�
   post(a, '06-坏方式.json', draft('坏方式', '读写'))
   post(a, '07-有效.json', draft('有效'))
   post(a, '08-重复.json', draft('有效'))
-  post(a, '09-超额.json', draft('超额'))
+  post(a, '09-第九份.json', draft('第九份'))
   scheduler!.finish(turn, normal)
-  expect(ledger(a).map((x: { 标题: string }) => x.标题)).toEqual(['有效'])
+  expect(ledger(a).map((x: { 标题: string }) => x.标题)).toEqual(['有效', '第九份'])
   expect(wake).toHaveBeenCalledTimes(1)
   const fix = scheduler!.begin(a, 'internal')!
   const material = scheduler!.context(fix)
   expect(material).toContain('稿件超过 32 KiB')
-  expect(material).toContain('一轮最多收八份')
+  expect(material).not.toContain('一轮最多')
   expect(material).toContain('「坏方式」没派出去')
   expect(material).not.toContain('链接里的活')
   expect(fs.readFileSync(outside, 'utf8')).toContain('链接里的活')
@@ -280,13 +278,16 @@ it('重启保留已经投稿而没有开跑的回答，只在再次明确接续�
   end(runs[0]!, '等员工回答', '较长的选项说明。'.repeat(50) + '用甲还是乙？')
   await until(() => !scheduler!.occupied('甲'))
   submit(scheduler!, b, [draft('乙一'), draft('乙二')])
+  // 不设名额后续话会马上开跑：让接头暂时不接活，续话才停在排队里，模拟重启前还没送达
+  runner.ready = () => false
   submit(scheduler!, a, [next(1, '老板选了乙')])
   expect(ledger(a)[0]).toMatchObject({ 状态: '排队' })
   const recovered = new module!.TaskScheduler(runner, { wake, mark })
   recovered.recover([a])
-  expect(ledger(a)[0]).toMatchObject({ 状态: '卡住', 重启前: { 待续: expect.stringContaining('老板选了乙') } })
+  expect(ledger(a)[0]).toMatchObject({ 状态: '被打断', 重启前: { 待续: expect.stringContaining('老板选了乙') } })
   expect(recovered.context(recovered.begin(a, 'user')!)).toContain('重启前排队的续话（还没送达）：员工接着说：老板选了乙')
   expect(runs).toHaveLength(3)
+  runner.ready = () => true
   submit(recovered, a, [next(1, '核对后接上')])
   expect(runs[3]!.request.prompt).toContain('老板选了乙')
   expect(runs[3]!.request.prompt).toContain('核对后接上')
@@ -297,7 +298,7 @@ it('重启落盘失败也禁止旧活自动开工，恢复写入后先留卡点'
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { a, scheduler, runner, module, runs, wake, mark } = await setup()
   submit(scheduler!, a, [draft('写一', '会改'), draft('写二', '会改')])
-  expect(runs).toHaveLength(1)
+  expect(runs).toHaveLength(2)
   scheduler!.stopTaking()
   const recovered = new module!.TaskScheduler(runner, { wake, mark })
   const dir = path.join(a.dir, '活')
@@ -305,10 +306,13 @@ it('重启落盘失败也禁止旧活自动开工，恢复写入后先留卡点'
   try {
     recovered.recover([a])
     expect(mark).toHaveBeenCalledWith(a, '后台活的重启记录暂时存不下')
+    expect(wake).not.toHaveBeenCalled()
   } finally {
     fs.chmodSync(dir, 0o700)
   }
-  submit(recovered, a, [])
-  expect(runs).toHaveLength(1)
-  expect(ledger(a).map((t: { 状态: string }) => t.状态)).toEqual(['卡住', '卡住'])
+  const turn = recovered.begin(a, 'user')!
+  expect(recovered.context(turn)).toContain('被重启打断')
+  recovered.finish(turn, normal)
+  expect(runs).toHaveLength(2)
+  expect(ledger(a).map((t: { 状态: string }) => t.状态)).toEqual(['被打断', '被打断'])
 })

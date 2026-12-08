@@ -69,6 +69,9 @@ export type LiveEvent =
 
 export type RelayStatus = WorkStatus
 export type RelayEmit = (employee: string, e: LiveEvent) => void
+
+/** 主进程自己发的话带什么：例行任务（到点替老板发），或者草稿检查（不是老板说的）。 */
+type TurnMeta = { 事: string; 补跑?: boolean; 时刻?: string } | { 草稿检查: { 说明?: string } }
 export type MakeBrain = (employee: string, brain: BrainId) => Brain
 
 /** 点了「停下」多久大脑还不停，就关掉它。 */
@@ -885,6 +888,28 @@ export class Relay {
     })
   }
 
+  /**
+   * 主进程自己的提醒（草稿没过检查）：把话交给员工去做，但不记成老板说的话，
+   * 不算老板发话时间、不清「等老板定」、不进交接里老板说过的话。第三方模型不自动发。
+   */
+  async remind(id: string, text: string, 说明?: string): Promise<void> {
+    const rec = assertUsable(this.place, id)
+    const r = this.runtime(id, rec.dir)
+    if (r.removing) throw new Error('这位员工正在被删除')
+    if (this.status(id) !== '空闲') throw new Error('它还在干活，先停下或等它做完')
+    const kind = this.effective(rec).脑
+    if (kind === 'dsh') throw new Error('总管现在用的是 DeepSeek Harness（可能接了第三方供应商），草稿内容不自动发过去')
+    if (kind === 'claude' && parsePick(readBrainSettings(rec.dir).claude?.模型)) throw new Error('总管现在用的是第三方模型，草稿内容不自动发过去')
+    r.sending = true
+    try {
+      await this.sendTurn(id, r, rec, text, undefined, { 草稿检查: { ...(说明 ? { 说明 } : {}) } })
+    } finally {
+      r.sending = false
+      if (this.rt.get(id) === r && r.身份 === employeeIdentity(r.dir)) this.pushStatus(id)
+      this.releaseQueue(id, r)
+    }
+  }
+
   async submit(id: string, raw: unknown, files?: unknown): Promise<{ 已入队: true } | { 已送: LogEntry }> {
     const rec = assertUsable(this.place, id)
     const r = this.runtime(id, rec.dir)
@@ -935,7 +960,7 @@ export class Relay {
   }
 
   /** meta 只有主进程自己的例行任务调度会传（页面发来的不带）：那一条记录标上「例行任务」；mark 是点选项时记「答的哪条提问」。keep 只有重试会传：原记录里的附件怎么记。 */
-  async send(id: string, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry> {
+  async send(id: string, text: unknown, files?: unknown, meta?: TurnMeta, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry> {
     const rec = assertUsable(this.place, id)
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能再发话')
@@ -956,8 +981,11 @@ export class Relay {
     }
   }
 
-  private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: { 事: string; 补跑?: boolean; 时刻?: string }, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry | undefined> {
+  private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: TurnMeta, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry | undefined> {
     const internal = r.internal
+    /** 主进程自己发的草稿检查提醒：不记成老板说的话。 */
+    const auto = !!meta && '草稿检查' in meta
+    const autoNote = auto ? (meta as { 草稿检查: { 说明?: string } }).草稿检查.说明 : undefined
     r.ownerDir = rec.clone?.ownerDir
     r.ownerId = rec.clone?.ownerId
     r.stepCount = undefined
@@ -1001,7 +1029,7 @@ export class Relay {
     let stored: ReturnType<typeof storeAttachments>
     const logUser = () => this.log(id, '你', clean, undefined, {
       附件: stored.记,
-      ...(meta ? { 例行任务: meta } : {}),
+      ...(meta && !('草稿检查' in meta) ? { 例行任务: meta } : {}),
       ...(mark?.答题 !== undefined ? { 答题: mark.答题 } : {}),
       ...(queued ? { 消息ID: queued.id } : {})
     })
@@ -1046,7 +1074,7 @@ export class Relay {
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
       stored = storeAttachments(rec.dir, checkAttachments(files, keep))
-      if (!queued && !internal) {
+      if (!queued && !internal && !auto) {
         try {
           entry = logUser()
         } catch (err) {
@@ -1067,6 +1095,7 @@ export class Relay {
     let acknowledged = false
     try {
       if (!queued && !internal) start()
+      if (autoNote) this.log(id, '标记', autoNote)
       const dispatch = async (fresh = false) => {
         const brain = r.brain!
         if (!r.sessionId) await this.startSession(id, r, rec, work, pick, mark?.要求会话, fresh, cleanSession)

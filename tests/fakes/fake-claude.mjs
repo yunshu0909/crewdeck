@@ -182,7 +182,8 @@ function pilot(text) {
   if (posts && user.startsWith('试派 ')) {
     for (const [i, title] of user.slice(3).split('、').entries()) {
       fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify({
-        版本: 1, 操作: '派出', 标题: title, 交代: title, 方式: title.includes('写') ? '会改' : '只读'
+        版本: 1, 操作: '派出', 标题: title, 交代: title, 方式: title.includes('写') ? '会改' : '只读',
+        ...(process.env.FAKE_TASK_PILOT_DIR ? { 目录: process.env.FAKE_TASK_PILOT_DIR } : {})
       }))
     }
     setTimeout(() => speak('开始做了', () => finish()), 400)
@@ -229,6 +230,36 @@ function runTurn(text) {
     ? fs.readFileSync(process.env.FAKE_CLAUDE_RATE_FILE, 'utf8').trim()
     : process.env.FAKE_CLAUDE_RATE
   if (rate) out({ type: 'rate_limit_event', rate_limit_info: JSON.parse(rate), uuid: crypto.randomUUID(), session_id: session })
+  // 草稿检查的自动提醒：按测试设置真的动一下草稿（模拟总管改好 / 改了但还没过）
+  if (text.includes('【Crewdeck 自动检查】')) {
+    const fix = process.env.FAKE_BRAIN_FIX_DRAFT
+    const change = process.env.FAKE_BRAIN_CHANGE_DRAFT
+    if (fix) {
+      try {
+        fs.mkdirSync(fix, { recursive: true })
+      } catch {
+        // 建不出来照下面的普通回话走
+      }
+    }
+    if (change) {
+      try {
+        fs.appendFileSync(change, '\n假总管改了一句\n')
+      } catch {
+        // 改不出来照下面的普通回话走
+      }
+    }
+    log({ 类: '收到草稿检查', 建了: !!fix, 改了: !!change })
+    if (process.env.FAKE_BRAIN_HANG_ON_DRAFT_CHECK === '1') {
+      current.timer = setInterval(() => {}, 1000)
+      return
+    }
+    if (process.env.FAKE_BRAIN_ERROR_ON_DRAFT_CHECK === '1') {
+      out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: API connection error' }] } })
+      out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: 'API connection error' })
+      current = null
+      return
+    }
+  }
   if (process.env.FAKE_TASK_PILOT === '1' && pilot(text)) return
   if (text.includes('退出')) {
     speak('我先说半句……')
@@ -402,6 +433,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.type === 'control_request' && m.request?.subtype === 'interrupt') {
     log({ 类: '停下' })
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { still_queued: [] } } })
+    if (process.env.FAKE_BRAIN_IGNORE_INTERRUPT === '1') return
     if (current) finish('error_during_execution')
   }
 })

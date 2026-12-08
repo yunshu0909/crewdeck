@@ -168,6 +168,14 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
   // 记忆不经你过目、对话交接是过往：新员工这几样必须是空的（模板本来就有的除外）
   // 模板自带的那几个文件（MEMORY.md、记录.md）内容也要和模板一样：防止把旧员工的记忆、记录夹带进来
   if (template) {
+    // 后台还在拷模板时：员工.json 原样还是空白模板，别让老板把「新员工」直接入职
+    try {
+      const mine = fs.readFileSync(path.join(dir, '员工.json'), 'utf8')
+      const blank = fs.readFileSync(path.join(template, '员工.json'), 'utf8')
+      if (mine === blank) problems.push('员工.json 还是空白模板：名字、头衔、主脑、工作目录都没写')
+    } catch {
+      // 读不出上面已经会说
+    }
     for (const f of ['记忆/MEMORY.md', '工作记录/记录.md']) {
       let a: string | undefined
       let b: string | undefined
@@ -184,6 +192,7 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
       if (a !== undefined && b !== undefined && a !== b) problems.push(`${f} 和空白模板里的不一样（可能带着旧员工的东西）：换回模板里那份`)
     }
   }
+  if (/（名字）|（一句话说我是干什么的）/.test(rec.whoami)) problems.push('我是谁.md 还是空白模板：先写清它是谁、管什么')
   const mem = extras(dir, '记忆', ['MEMORY.md'])
   if (mem.length) problems.push(`记忆里有东西（${mem.slice(0, 3).join('、')}）：新员工的记忆要是空的（记忆不经你过目）`)
   const talk = extras(dir, '对话', [])
@@ -222,14 +231,15 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
   }
 }
 
-/** 总管桌面上的草稿（隐藏的、不是文件夹的不列；链接的列出来但标问题）。 */
-export function listDrafts(place: Place, template?: string): DraftSummary[] {
+/** 总管桌面上的草稿（隐藏的、不是文件夹的不列；链接的列出来但标问题）。读不出草稿文件夹时另说，不当成「草稿全没了」。 */
+export function scanDrafts(place: Place, template?: string): { 草稿: DraftSummary[]; 读不出?: string } {
   const base = draftsDir(place.root)
   let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(base, { withFileTypes: true })
-  } catch {
-    return []
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { 草稿: [] }
+    return { 草稿: [], 读不出: (err as Error).message }
   }
   const out: DraftSummary[] = []
   for (const e of entries.sort((a, b) => a.name.localeCompare(b.name, 'zh'))) {
@@ -246,7 +256,47 @@ export function listDrafts(place: Place, template?: string): DraftSummary[] {
       out.push({ id: e.name, 名字: e.name, 头衔: '', 我是谁: '', 方法: [], 设置原文: '', 问题: [`读不出来：${(err as Error).message}`], 凭据: '' })
     }
   }
-  return out
+  return { 草稿: out }
+}
+
+/** 总管桌面上的草稿（隐藏的、不是文件夹的不列；链接的列出来但标问题）。 */
+export function listDrafts(place: Place, template?: string): DraftSummary[] {
+  return scanDrafts(place, template).草稿
+}
+
+/** 只给老板看的一句大白话：检查没过的地方翻译成不写代码的人也看得懂的一句（同类只留一次）。 */
+export function plainProblems(problems: string[]): string {
+  const out: string[] = []
+  const add = (text: string) => {
+    if (!out.includes(text)) out.push(text)
+  }
+  for (const p of problems) {
+    if (/总管还在改/.test(p)) add('总管还没改完')
+    else if (/工作目录.*不存在/.test(p)) add('干活用的文件夹还没建')
+    else if (/工作目录.*是一个文件/.test(p)) add('干活用的文件夹指向了一个文件')
+    else if (/工作目录.*(在员工文件夹|草稿或 Crewdeck 状态|把 Crewdeck 的数据也包)/.test(p)) add('干活用的文件夹放错了地方')
+    else if (/工作目录「[^」]*」写法不对/.test(p)) add('干活用的文件夹写法不对')
+    else if (/缺「工作目录」/.test(p)) add('没写干活用的文件夹')
+    else if (/「要装的软件」/.test(p)) add('要装的软件清单没写对（每项要有名字和安装路径）')
+    else if (/已经有一个文件夹叫|名字「[^」]*」和已有的员工重了/.test(p)) add('名字和已有的员工重了')
+    else if (/员工\.json 还是空白模板|我是谁\.md 还是空白模板/.test(p)) add('草稿还是空白模板，没写完')
+    else if (/记忆\/MEMORY\.md|记忆里有东西/.test(p)) add('新员工的旧记忆没清空')
+    else if (/对话里有东西/.test(p)) add('新员工的旧对话没清空')
+    else if (/交接里有东西/.test(p)) add('新员工的旧交接没清空')
+    else if (/工作记录里有东西/.test(p)) add('新员工的旧工作记录没清空')
+    else if (/草稿里有链接|草稿文件夹是一个链接|硬链接/.test(p)) add('草稿里有链接')
+    else if (/ZCode/.test(p)) add('写了一个已经不用的大脑')
+    else if (/员工\.json 读不出来/.test(p)) add('员工设置文件写坏了')
+    else if (/缺「格式」|「格式」/.test(p)) add('设置格式不对')
+    else if (/缺「名字」/.test(p)) add('没写名字')
+    else if (/缺「主脑」|「主脑」/.test(p)) add('没写用哪个大脑')
+    else if (/「能换成」/.test(p)) add('可选大脑写得不对')
+    else if (/文件夹名不对/.test(p)) add('员工文件夹名不对')
+    else if (/应该是一个文件夹/.test(p)) add('新员工的几个文件夹没建全')
+    else if (/读不出来/.test(p)) add('草稿有文件读不出来')
+    else add(p.length > 46 ? `${p.slice(0, 44)}…` : p)
+  }
+  return out.join('；')
 }
 
 /** 入职：你看的那一版没变、没查出问题，就挪进员工名册（同一块盘上改名，一步到位），照你看过的这版算过目。 */

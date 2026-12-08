@@ -18,7 +18,7 @@ import { softwareStatus } from './employees/extras'
 import { allowedBrains, currentBrain, employeeIdentity } from './brains/current'
 import { noticeEmployee } from './employees/moved'
 import { createFromTemplate } from './employees/template'
-import { hire as hireDraft, listDrafts as draftList } from './employees/drafts'
+import { hire as hireDraft, listDrafts as draftList, scanDrafts as draftScan } from './employees/drafts'
 import { listMemory } from './memory/store'
 import { listRoutines, readRoutines, Routines } from './routines/scheduler'
 import { employeeDirOf, isSafeId, resolveWorkDir, rootDirs, rootKey, type Place } from './paths'
@@ -98,7 +98,7 @@ function chiefMark(place: Place): string | undefined {
 }
 
 /** 名册里真正能用的总管：记录指到的那个位置得是员工文件夹（链接、普通文件都不算，门是给真文件夹开的）。 */
-function chiefOf(place: Place): string | undefined {
+export function chiefOf(place: Place): string | undefined {
   const id = chiefMark(place)
   if (id === undefined) return undefined
   try {
@@ -108,6 +108,18 @@ function chiefOf(place: Place): string | undefined {
     return undefined
   }
   return id
+}
+
+/** 总管在哪个文件夹干活（草稿就在它桌面上）；读不到就没有。 */
+export function chiefDesk(place: Place): string | undefined {
+  const id = chiefOf(place)
+  if (!id) return undefined
+  try {
+    const rec = readEmployee(id, employeeDirOf(place, id))
+    return rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** 没建过总管就照模板建一个（在这台机器上新建的，不用过目）；本来就有叫「总管」的文件夹就认它。只建一次。
@@ -512,6 +524,11 @@ export function sharedOf(cfg: EmployeeConfig): OutsideItem[] {
 /** 总管桌面上的草稿（入职前查出的问题一起给）。 */
 export function listDrafts(place: Place, template?: string) {
   return draftList(place, template)
+}
+
+/** 总管桌面上的草稿：读不出草稿文件夹时另说，不当成「草稿全没了」。 */
+export function scanDrafts(place: Place, template?: string) {
+  return draftScan(place, template)
 }
 
 /** 入职：你看的那一版没变、没问题，就挪进员工名册，照这版算过目。 */

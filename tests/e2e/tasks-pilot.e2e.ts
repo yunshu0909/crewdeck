@@ -53,7 +53,7 @@ function rows(dir: string): Array<{ 编号: number; 标题: string; 状态: stri
 
 const states = (dir: string) => rows(dir).map(({ 状态 }) => 状态)
 const readNotices = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
-// 等后台活做完：排着的那件要等前一件收尾、再起一个假大脑进程做完，主员工还要跑一轮汇报。
+// 等后台活做完：几件一起起假大脑进程做完，主员工还要跑一轮汇报。
 // 一串进程，电脑忙时默认 5 秒不够；只给这几处加长，断言不变。
 const BACKGROUND_DONE = { timeout: 30_000 }
 
@@ -72,7 +72,7 @@ async function watchRow(page: Page, employee: string): Promise<() => Promise<str
   return () => page.evaluate(() => (window as unknown as { __rowSeen: string[] }).__rowSeen.join('\n'))
 }
 
-test('边聊边派：侧栏写在做的事名和排着的件数，主聊天继续，结果由员工汇报', async () => {
+test('边聊边派：派几件就同时做几件（不设上限），侧栏写在做的事名，主聊天继续，结果由员工汇报', async () => {
   const { page, app, a, b, fake, notices } = await start()
   await app.evaluate(() => {
     const testApi = globalThis as unknown as { __crewdeckSetFront: (value: boolean) => void }
@@ -82,12 +82,12 @@ test('边聊边派：侧栏写在做的事名和排着的件数，主聊天继�
   await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
   await say(page, '试派 甲读')
   await expect(page.getByLabel('待发消息')).toContainText('排队中')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲写一、甲读，1 件排着')
-  await expect.poll(() => states(a)).toEqual(['在做', '排队', '在做'])
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做3 件：甲写一、甲写二、甲读')
+  await expect.poll(() => states(a)).toEqual(['在做', '在做', '在做'])
   await page.locator('.row[data-emp="乙"]').click()
   await expect(page.locator('.pill-name')).toHaveText('临时乙')
   await say(page, '试派 乙读')
-  await expect.poll(() => states(b)).toEqual(['排队'])
+  await expect.poll(() => states(b)).toEqual(['在做'])
   const summaries = await page.evaluate(() => window.crewdeck.rename('乙', '另一个临时员工'))
   expect(summaries.find((item) => item.id === '甲')?.后台活).toBe(3)
   expect(readNotices(notices)).not.toContain('已投稿')
@@ -134,7 +134,7 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   await stopped
   opened = undefined
   live = await start(f)
-  await expect.poll(() => rows(a)[1]).toMatchObject({ 状态: '卡住', 内容: '重启过' })
+  await expect.poll(() => rows(a)[1]).toMatchObject({ 状态: '被打断' })
   expect(live.fake.read().filter((event) => event.内容 === '别自动重开')).toHaveLength(priorLaunches)
 })
 
@@ -197,7 +197,7 @@ test('确认退出先禁止新发话、收子接头，再退出并保留重启�
   expect(() => process.kill(pid, 0)).toThrow()
   expect(states(f.a)).toEqual(['在做'])
   await start(f)
-  await expect.poll(() => rows(f.a)[0]).toMatchObject({ 状态: '卡住', 内容: '重启过' })
+  await expect.poll(() => rows(f.a)[0]).toMatchObject({ 状态: '被打断' })
   expect(readNotices(live.notices).match(/退出前问/g)).toHaveLength(1)
 })
 

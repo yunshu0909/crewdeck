@@ -3,6 +3,7 @@ import path from 'node:path'
 import { redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { BrainId } from '../../shared/types'
+import { viewablePage } from './pages'
 
 const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh', 'agy']
 
@@ -18,6 +19,8 @@ export type Draft =
   | { 操作: '撤掉'; 编号: number }
   /** 员工替某件活报一句进度（和帮手自己报的一起按时间取最新）。 */
   | { 操作: '进度'; 编号: number; 内容: string }
+  /** 员工自己核对、收尾了某件被打断或卡住的活：一句结果，可带本机验收页。 */
+  | { 操作: '做完'; 编号: number; 结果: string; 验收页?: string }
   /** 员工已经向老板汇报了这件（做完、卡住、撤掉）：老板下一次发话时托盘收起。 */
   | { 操作: '已交代'; 编号: number }
 export type Verdict = {
@@ -28,15 +31,12 @@ export type Verdict = {
   /** 帮手明写的验收页（本机 HTML 的绝对路径，托盘按钮直接打开）；没写或写坏就没有。 */
   验收页?: string
 }
-export type Submission = { file: string; draft: Draft } | { file: string; title?: string; error: string }
+export type Submission = { file: string; draft: Draft } | { file: string; title?: string; error: string; 操作?: '做完'; 编号?: number }
 
 const LIMIT = 32 * 1024
-const MAX_POSTS = 8
-/** 「进度」「已交代」只是记号，不占八份名额，也不设份数上限（每份都限 32 KiB，下轮清掉）。 */
-const isMark = (draft: Draft) => draft.操作 === '进度' || draft.操作 === '已交代'
 
 /** 先校验文件，再限量读一份。链接、目录、管道和过大的稿件都不能接单。 */
-function readDraft(dir: string, rel: string): Record<string, unknown> {
+function readDraft(dir: string, rel: string, checkVersion = true): Record<string, unknown> {
   const p = safePath(dir, rel)
   const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
   try {
@@ -52,7 +52,9 @@ function readDraft(dir: string, rel: string): Record<string, unknown> {
     } catch {
       throw new Error('稿件不是有效 JSON')
     }
-    if (!value || typeof value !== 'object' || (value as { 版本?: unknown }).版本 !== 1) {
+    if (!value || typeof value !== 'object') throw new Error('稿件不是有效 JSON 对象')
+    // 收稿时先不卡版本：版本写错的「做完」稿也要认出它想收哪件，免得配套的已交代绕过失败检查
+    if (checkVersion && (value as { 版本?: unknown }).版本 !== 1) {
       throw new Error('稿件版本须为 1')
     }
     return value as Record<string, unknown>
@@ -98,13 +100,22 @@ function draftOf(x: Record<string, unknown>): Draft {
     }
     return draft
   }
-  if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定' && x.操作 !== '进度' && x.操作 !== '已交代') {
-    throw new Error('操作须为「派出」「接着说」「等老板定」「撤掉」「进度」或「已交代」')
+  if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定' && x.操作 !== '进度' && x.操作 !== '已交代' && x.操作 !== '做完') {
+    throw new Error('操作须为「派出」「接着说」「等老板定」「撤掉」「进度」「已交代」或「做完」')
   }
   const n = x.编号
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('编号须为正整数')
   if (x.操作 === '撤掉' || x.操作 === '已交代') return { 操作: x.操作, 编号: n }
   if (x.操作 === '进度') return { 操作: x.操作, 编号: n, 内容: text(x.内容, '内容', 200) }
+  if (x.操作 === '做完') {
+    const 结果 = text(x.结果, '结果', 400)
+    // 验收页只在写明时校验；和托盘同一个判断，免得收了稿却打不开
+    if (x.验收页 === undefined) return { 操作: '做完', 编号: n, 结果 }
+    const page = text(x.验收页, '验收页', 1000)
+    if (!path.isAbsolute(page)) throw new Error('验收页须为本机绝对路径')
+    if (!viewablePage(page)) throw new Error('验收页须为本机现在能打开的普通 .html 文件')
+    return { 操作: '做完', 编号: n, 结果, 验收页: page }
+  }
   if (x.操作 === '等老板定') {
     return { 操作: x.操作, 编号: n, ...(x.内容 !== undefined ? { 内容: text(x.内容, '内容') } : {}) }
   }
@@ -123,37 +134,32 @@ export function clearPosts(dir: string): void {
   }
 }
 
+/** 一轮的稿件不设份数上限（老板 2026-12-07 定）：每份都限 32 KiB、单份校验、同轮重复只收一份，下轮清掉；老板不在时自己派几次由台账那道管。 */
 export function readPosts(dir: string): Submission[] {
   const files = postNames(dir)
   const out: Submission[] = []
   const seen = new Set<string>()
-  let counted = 0
-  let over = false
   for (const file of files) {
     let title: string | undefined
+    let intent: { 操作: '做完'; 编号: number } | undefined
     try {
-      const value = readDraft(dir, path.join(POSTS, file))
+      const value = readDraft(dir, path.join(POSTS, file), false)
       if (typeof value.标题 === 'string' && value.标题.trim()) title = redact(value.标题.trim().slice(0, 80))
-      const draft = draftOf(value)
-      // 名额照旧按份数算（重复的也占）；只有记号不占
-      if (!isMark(draft) && ++counted > MAX_POSTS) {
-        over = true
-        continue
+      // 做完稿本身没校验过时，也记下它想收哪件：同轮跟着的「已交代」要靠它配套
+      if (value.操作 === '做完' && Number.isSafeInteger(value.编号) && (value.编号 as number) > 0) {
+        intent = { 操作: '做完', 编号: value.编号 as number }
       }
+      if (value.版本 !== 1) throw new Error('稿件版本须为 1')
+      const draft = draftOf(value)
       const fingerprint = JSON.stringify(draft)
       if (seen.has(fingerprint)) continue
       seen.add(fingerprint)
       out.push({ file, draft })
     } catch (error) {
-      if (++counted > MAX_POSTS) {
-        over = true
-        continue
-      }
       const message = (error as NodeJS.ErrnoException).code ? '稿件读不了' : (error as Error).message
-      out.push({ file: redact(file), title, error: redact(message) })
+      out.push({ file: redact(file), title, error: redact(message), ...(intent ?? {}) })
     }
   }
-  if (over) out.push({ file: '其余投稿', error: '一轮最多收八份稿件' })
   return out
 }
 

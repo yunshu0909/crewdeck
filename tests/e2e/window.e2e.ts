@@ -312,20 +312,22 @@ test('H8 你正看着草稿时总管又改了：页面不悄悄换、提示看�
   await expect(page.locator('.emp[data-emp="笔记员"]')).toBeVisible()
 })
 
-test('H11 你在外面修好了草稿的问题（建好了工作目录）：草稿页的检查结果跟着变，不用切走再打开', async () => {
+test('H11 草稿没过检查不出卡；在外面修好了工作目录（0.9.18 #57），下一次轮询卡才出来、能入职', async () => {
   const root = tmp('root')
   const work = path.join(tmp('work'), '笔记')
   const dir = path.join(root, '总管的桌面', '草稿', '笔记员')
   fs.cpSync(path.join(REPO, 'templates', '空白员工'), dir, { recursive: true })
   const cfg = JSON.parse(fs.readFileSync(path.join(dir, '员工.json'), 'utf8'))
   fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify({ ...cfg, 名字: '笔记员', 主脑: 'codex', 工作目录: work }))
+  fs.writeFileSync(path.join(dir, '我是谁.md'), '我是笔记员，每周帮老板整理笔记。')
   L = await launch({ root, env: { CREWDECK_CHIEF: '1' } })
   const { page } = L
   await page.locator('.chief').click()
-  await page.locator('.draft-card').getByRole('button', { name: '看一眼' }).click()
-  const view = page.getByRole('dialog', { name: '看一眼' })
-  await expect(view).toContainText('不存在')
+  await page.waitForTimeout(1200)
+  await expect(page.locator('.draft-card')).toHaveCount(0) // 检查没过：不先出点不了的灰卡
   fs.mkdirSync(work, { recursive: true })
-  await expect(view).toContainText('没查出问题', { timeout: 10000 })
-  await expect(view.getByRole('button', { name: '入职' })).toBeEnabled()
+  const card = page.locator('.draft-card')
+  await expect(card).toContainText('笔记员', { timeout: 10000 })
+  await card.getByRole('button', { name: '入职' }).click()
+  await expect(page.locator('.emp[data-emp="笔记员"]')).toBeVisible()
 })

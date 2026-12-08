@@ -699,6 +699,10 @@ export function Timeline(props: {
       put('side', key, <StepsLine key={key} steps={start.steps} {...(start.用时 !== undefined ? { 用时: start.用时 } : {})} onRaw={(s) => props.onRaw?.(s)} />, start.steps[0]!.时间)
     }
     const failed = turn?.outcome?.结果 === '出错停住'
+    // 自动草稿检查那一轮里有一句 Crewdeck 自己落的检查小字：不给「重试 / 接着做」，由检查逻辑自己接着走
+    const autoTurn =
+      !!turn && turn.s >= 0 && turn.e >= 0 && detail.对话.slice(turn.s, turn.e + 1).some((x) => x.类 === '标记' && typeof x.内容 === 'string' && x.内容.startsWith('Crewdeck 检查草稿：'))
+    const canRetry = !autoTurn
     if (e.类 === '过程') return
     if (e.类 === '标记' && typeof e.内容 === 'string') {
       if (e.内容 === '开始') return
@@ -708,7 +712,7 @@ export function Timeline(props: {
         // 只是被打断（Crewdeck 关掉了、没说别的原因）：照设计是一行居中小字，最后一轮照样给「接着做」
         if (failed && turn.outcome!.一句 === '这一轮被打断了，没有自动接着做') {
           put('center', `x${e.序号}`, <div key={e.序号} className="marker cut" data-seq={e.序号}>{turn.outcome!.一句}</div>, e.时间)
-          if (turn === lastTurn && !props.working && props.onResume) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} onResume={props.onResume} />)
+          if (turn === lastTurn && !props.working && props.onResume && canRetry) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} onResume={props.onResume} />)
           return
         }
         if (failed)
@@ -719,8 +723,8 @@ export function Timeline(props: {
               key={`x${e.序号}`}
               reason={turn.outcome!.一句 ?? ''}
               steps={turn.steps}
-              {...(turn === lastTurn && !props.working && props.onResume ? { onResume: props.onResume } : {})}
-              {...(turn === lastTurn && !props.working && props.onRetry ? { onRetry: props.onRetry } : {})}
+              {...(turn === lastTurn && !props.working && props.onResume && canRetry ? { onResume: props.onResume } : {})}
+              {...(turn === lastTurn && !props.working && props.onRetry && canRetry ? { onRetry: props.onRetry } : {})}
               {...(turn === lastTurn && !props.working && props.onSwitchBrain ? { onSwitchBrain: props.onSwitchBrain } : {})}
             />,
             e.时间

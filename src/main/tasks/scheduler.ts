@@ -23,16 +23,6 @@ export interface TaskTarget {
   work?: string
 }
 
-/** 会改的活按真实目录排队：尾斜杠、符号链接、写没写目录都认成同一处。 */
-function realPlace(dir: string): string {
-  try {
-    // native 版在 macOS 上还会把大小写对成磁盘上的真名
-    return fs.realpathSync.native(dir)
-  } catch {
-    return path.resolve(dir)
-  }
-}
-
 type Origin = 'user' | 'internal' | 'routine' | 'other'
 
 interface Note {
@@ -81,11 +71,11 @@ interface Hooks {
 
 export class TaskScheduler {
   private readonly employees = new Map<string, EmployeeTasks>()
-  private readonly active = new Map<string, { ref: EmployeeTasks; mode: TaskRecord['方式']; place: string }>()
+  private readonly active = new Map<string, { ref: EmployeeTasks }>()
   private order = 0
   private closing = false
 
-  constructor(private runner: Pick<TaskRunner, 'run' | 'stop' | 'ready'> & Partial<Pick<TaskRunner, 'releaseOf'>>, private hooks: Hooks) {}
+  constructor(private runner: Pick<TaskRunner, 'run' | 'stop' | 'ready'> & Partial<Pick<TaskRunner, 'releaseOf' | 'recover' | 'cleaning'>>, private hooks: Hooks) {}
 
   private live(ref: EmployeeTasks): boolean {
     return this.employees.get(ref.target.employee) === ref && employeeIdentity(ref.target.dir) === ref.identity
@@ -113,13 +103,15 @@ export class TaskScheduler {
     return entry
   }
 
-  private saveRecovery(ref: EmployeeTasks): void {
-    if (!ref.recoveryPending) return
+  private saveRecovery(ref: EmployeeTasks): boolean {
+    if (!ref.recoveryPending) return true
     try {
       writeBook(ref.target.dir, ref.book)
       ref.recoveryPending = false
+      return true
     } catch {
       this.hooks.mark(ref.target, '后台活的重启记录暂时存不下')
+      return false
     }
   }
 
@@ -146,6 +138,8 @@ export class TaskScheduler {
       const ref = this.ensure(target)
       const turn: TaskTurn = { ref, origin, writable: false }
       ref.turn = turn
+      // 重启记录还没落盘：不接投稿，也不把内存里的新状态交给员工
+      if (ref.recoveryPending) return turn
       try {
         clearPosts(target.dir)
         turn.writable = true
@@ -217,7 +211,9 @@ export class TaskScheduler {
   context(turn: TaskTurn): string {
     const { ref } = turn
     if (ref.turn !== turn || !this.usable(ref) || (turn.origin !== 'user' && turn.origin !== 'internal')) return ''
-    const tasks = ref.book.活.filter((task) => isOpen(task) || task.未交代 || this.undelivered(task))
+    // 重启记录还存不下：这次只告诉员工存储出了问题，别按磁盘上还不成立的状态安排续做
+    if (ref.recoveryPending) return '后台活的重启记录暂时存不下：这次先不接后台活的稿件，等存储恢复再说'
+    const tasks = ref.book.活.filter((task) => isOpen(task) || task.未交代 || task.状态 === '被打断' || this.undelivered(task))
     const notes = [...ref.notes]
     turn.delivered = {
       notes,
@@ -250,10 +246,12 @@ export class TaskScheduler {
    * 没投的兜底：内部轮正常收轮就当汇报过（老板下一次发话收起，不永远挂着）；老板发话那一轮
    * 还挂着「还没交代」的，交回要再叫员工一次的那几件，等稿件处理完再看要不要叫。
    */
-  private deliver(turn: TaskTurn, { normal }: TurnResult): string[] {
+  private deliver(turn: TaskTurn, { normal }: TurnResult): { followUp: string[]; arrange: string[] } {
     const { ref, delivered } = turn
-    if (!delivered) return []
+    if (!delivered) return { followUp: [], arrange: [] }
     const followUp: string[] = []
+    // 老板发话那一轮看到了被打断的活、却没顺手安排：收轮再叫一次内部轮
+    const arrange: string[] = []
     if (delivered.tasks.length) {
       const at = new Date().toISOString()
       this.edit(ref, (book) => {
@@ -263,7 +261,12 @@ export class TaskScheduler {
           if (normal) {
             task.已交给 = step
             delete task.可能给过
-            if (!task.未交代) continue
+            if (!task.未交代) {
+              // 被重启打断的活不算交代，但要一直等到员工接着说或自己收尾；
+              // 老板这一轮只交代了别的事，收轮后专门叫一次内部轮来安排它
+              if (turn.origin === 'user' && task.状态 === '被打断') arrange.push(uuid)
+              continue
+            }
             if (turn.origin === 'user') followUp.push(uuid)
             else {
               delete task.未交代
@@ -275,7 +278,7 @@ export class TaskScheduler {
     }
     if (normal) ref.notes = ref.notes.filter((n) => !delivered.notes.includes(n))
     else for (const note of delivered.notes) note.attempted = true
-    return followUp
+    return { followUp, arrange }
   }
 
   /** 回报本轮是否接收了新派出，供主对话抑制普通的完成通知。 */
@@ -286,22 +289,42 @@ export class TaskScheduler {
     let accepted = false
     const errors: string[] = []
     let followUp: string[] = []
+    let arrangeFor: string[] = []
     const wakeFor: string[] = []
+    /** 这一轮员工自己收成做完、还没标已交代的：收完稿再叫他去汇报。 */
+    const doneFor: string[] = []
     try {
-      followUp = this.deliver(turn, outcome)
+      // 投稿在兜底汇报之前读：这轮有同件的「做完」稿时，好知道哪些已交代要跟着它一起判
+      const posts = outcome.normal && turn.writable ? readPosts(ref.target.dir) : []
+      const pendingBefore = new Set(ref.book.活.filter((task) => task.未交代).map((task) => task.编号))
+      const deliveredNow = this.deliver(turn, outcome)
+      followUp = deliveredNow.followUp
+      arrangeFor = deliveredNow.arrange
       if (!outcome.normal || !turn.writable) return false
       if (turn.origin === 'routine' && ref.book.已纠正) this.edit(ref, (book) => { book.已纠正 = false })
       // 「已交代」说的是这一轮之前的结果，先处理：同轮再「接着说」不会把它退回；
-      // 同轮也撤了那件的，等撤掉处理完再标（标的是这次撤单）
-      const posts = readPosts(ref.target.dir)
+      // 同轮也撤了那件的，等撤掉处理完再标（标的是这次撤单）。
+      // 同一件同轮还投了「做完」的，等做完落成之后再收已交代：做完没落成，这条已交代也不认。
       const cancelled = new Set(posts.flatMap((x) => 'draft' in x && x.draft.操作 === '撤掉' ? [x.draft.编号] : []))
       const marked = (x: (typeof posts)[number]) => 'draft' in x && x.draft.操作 === '已交代'
       const late = (x: (typeof posts)[number]) => marked(x) && 'draft' in x && cancelled.has((x.draft as { 编号: number }).编号)
       // 进度最后收：同轮撤掉的，不管文件名先后都不再记进度
       const progress = (x: (typeof posts)[number]) => 'draft' in x && x.draft.操作 === '进度'
+      const doneNo = (x: (typeof posts)[number]): number | undefined => {
+        if ('draft' in x) return x.draft.操作 === '做完' ? x.draft.编号 : undefined
+        return x.操作 === '做完' ? x.编号 : undefined
+      }
+      const done = new Set(posts.flatMap((x) => { const n = doneNo(x); return n === undefined ? [] : [n] }))
+      const doneOk = new Set<number>()
+      const sameDone = (x: (typeof posts)[number]) => {
+        if (!('draft' in x)) return false
+        return x.draft.操作 === '已交代' && !late(x) && done.has(x.draft.编号)
+      }
       const ordered = [
-        ...posts.filter((x) => marked(x) && !late(x)),
-        ...posts.filter((x) => !marked(x) && !progress(x)),
+        ...posts.filter((x) => marked(x) && !late(x) && !sameDone(x)),
+        ...posts.filter((x) => !marked(x) && !progress(x) && doneNo(x) === undefined),
+        ...posts.filter((x) => doneNo(x) !== undefined),
+        ...posts.filter(sameDone),
         ...posts.filter(late),
         ...posts.filter(progress)
       ]
@@ -311,7 +334,28 @@ export class TaskScheduler {
           continue
         }
         let { draft } = submitted
+        // 同一件的「做完」没落成，跟着的「已交代」也不认，免得拿旧状态冒充汇报过
+        if (draft.操作 === '已交代' && done.has(draft.编号) && !doneOk.has(draft.编号)) {
+          const n = draft.编号
+          const name = ref.book.活.find((t) => t.编号 === n)?.标题 ?? `编号 ${n} 的活`
+          errors.push(redact(`「${name}」没标成已交代：同一轮的「做完」没成功，先补做完再交代`))
+          continue
+        }
         if ((draft.操作 === '等老板定' || draft.操作 === '进度') && draft.内容) draft.内容 = this.hooks.scrub?.(ref.target.employee, draft.内容) ?? draft.内容
+        if (draft.操作 === '做完') {
+          const n = draft.编号
+          // 结果是要进托盘的话，照旧先过这位员工认得的保密值
+          draft = { ...draft, 结果: this.hooks.scrub?.(ref.target.employee, draft.结果) ?? draft.结果 }
+          // 验收页路径里带保密值的，不落盘、不存改坏的路径：退回让他换个文件名
+          if (draft.验收页) {
+            const scrubbed = this.hooks.scrub?.(ref.target.employee, draft.验收页) ?? draft.验收页
+            if (scrubbed !== draft.验收页) {
+              const name = ref.book.活.find((t) => t.编号 === n)?.标题 ?? `编号 ${n} 的活`
+              errors.push(redact(`「${name}」没标成做完：验收页路径里像有保密值，换个文件名再投`))
+              continue
+            }
+          }
+        }
         // 点名了模型、没写大脑：记下员工现在的大脑（模型名是那家的），员工之后换了大脑，这件续做、重开也还交给原来那家
         if (draft.操作 === '派出' && draft.模型 && !draft.大脑) draft = { ...draft, 大脑: ref.target.brain }
         // 交给别的大脑：那个大脑用哪个模型由派活稿点名，没点名就由面板定死；都没有就不接，免得落回默认模型走别的计费账户
@@ -338,14 +382,28 @@ export class TaskScheduler {
             if (task.停止) this.runner.stop(task.UUID)
             else wakeFor.push(task.UUID)
           }
+          if (draft.操作 === '做完') {
+            doneOk.add(task.编号)
+            doneFor.push(task.UUID)
+          }
           if (draft.操作 === '派出') accepted = true
         } catch (error) {
           const name = draft.操作 === '派出' ? draft.标题 : ref.book.活.find((t) => t.编号 === draft.编号)?.标题 ?? `编号 ${draft.编号} 的活`
           const reason = (error as NodeJS.ErrnoException).code ? '台账暂时存不下' : (error as Error).message
-          const what = { 等老板定: '没标成等老板定', 进度: '进度没记上', 已交代: '没标成已交代' }[draft.操作 as string] ?? '没派出去'
+          const what = { 等老板定: '没标成等老板定', 进度: '进度没记上', 已交代: '没标成已交代', 做完: '没标成做完' }[draft.操作 as string] ?? '没派出去'
           errors.push(redact(`「${name}」${what}：${reason}`))
         }
       }
+      // 同轮的真做完稿被退回：内部轮的兜底汇报刚把「还没交代」清掉了，补回来，
+      // 别让这件从待汇报里消失；等员工补好稿件再来一轮。
+      const failedDone = [...done].filter((n) => !doneOk.has(n) && pendingBefore.has(n))
+      if (failedDone.length) this.edit(ref, (book) => {
+        for (const task of book.活) {
+          if (!failedDone.includes(task.编号)) continue
+          if (task.未交代 || task.状态 === '做完' || task.状态 === '不做了') continue
+          task.未交代 = true
+        }
+      })
       if (turn.answeredAt) this.edit(ref, (book) => {
         for (const task of book.活) {
           if (!task.等老板定) continue
@@ -369,24 +427,29 @@ export class TaskScheduler {
     } catch {
       for (const error of errors.length ? errors : ['后台活的台账暂时存不下']) this.hooks.mark(ref.target, error)
     } finally {
-      // 老板发话那一轮看到做完的、却没投「已交代」，或撤下来的还没交代：再叫员工一次。稿件都处理完再看
+      // 老板发话那一轮看到做完的、却没投「已交代」，或撤下来的还没交代，或这轮自己收成做完还没交代：
+      // 再叫员工一次。稿件都处理完再看，同轮标了已交代的就不叫。
       const pending = (uuid: string) => ref.book.活.find((t) => t.UUID === uuid)
       if (followUp.some((uuid) => pending(uuid)?.未交代) ||
-          wakeFor.some((uuid) => { const t = pending(uuid); return !!t && this.undelivered(t) })) this.hooks.wake(ref.target)
+          arrangeFor.some((uuid) => pending(uuid)?.状态 === '被打断') ||
+          wakeFor.some((uuid) => { const t = pending(uuid); return !!t && this.undelivered(t) }) ||
+          doneFor.some((uuid) => !!pending(uuid)?.未交代)) this.hooks.wake(ref.target)
       this.hooks.changed?.(ref.target)
       this.pump()
     }
     return accepted
   }
 
-  /** 重开把未结活改为卡住，留给原员工决定后续。 */
+  /** 重开把未结活改为被打断，留给原员工决定接着做还是自己收尾。 */
   recover(targets: Iterable<TaskTarget>): void {
     for (const target of targets) {
       if (!tasksEnabled(target.brain)) continue
       try {
         const ref = this.ensure(target)
+        // 落盘失败时不叫：磁盘上还是重启前的样子，先别让员工按没存下的状态做事
+        if (ref.recoveryPending) continue
         // 还挂着「还没向老板交代」的也叫：重开前安排的补报轮可能没跑成
-        if (ref.book.活.some((task) => this.undelivered(task) || task.未交代)) this.hooks.wake(target)
+        if (ref.book.活.some((task) => this.undelivered(task) || task.未交代 || task.状态 === '被打断')) this.hooks.wake(target)
       } catch {
         this.hooks.mark(target, '后台活的重启记录暂时读不了')
       }
@@ -396,6 +459,21 @@ export class TaskScheduler {
   /** 侧栏只算还在跑的（排队、在做），等员工回答的归员工自己处理。 */
   count(employee: string): number {
     return this.summary(employee).件数
+  }
+
+  /** 还没结束的后台活（排队、在做、等你回答）的目录、方式和当前要它做的事：主进程判断草稿是不是还在被写。 */
+  openWork(employee: string): Array<{ 标题: string; 交代: string; 待续?: string; 方式?: '只读' | '会改'; 目录?: string }> {
+    const ref = this.employees.get(employee)
+    if (!ref || !this.usable(ref)) return []
+    return ref.book.活
+      .filter((t) => t.状态 === '排队' || t.状态 === '在做' || t.状态 === '等员工回答')
+      .map((t) => ({
+        标题: t.标题,
+        交代: t.交代,
+        方式: t.方式,
+        ...(t.待续 ? { 待续: t.待续 } : {}),
+        ...(t.目录 ? { 目录: t.目录 } : {})
+      }))
   }
 
   summary(employee: string): { 件数: number; 在做: string[] } {
@@ -440,22 +518,13 @@ export class TaskScheduler {
 
   private pump(): void {
     if (this.closing || !this.runner.ready()) return
-    while (this.active.size < 2) {
-      const ready = [...this.employees.values()].filter((ref) => !ref.storageBlocked && this.usable(ref)).flatMap((ref) =>
-        ref.book.活.filter((t) => t.状态 === '排队' && !this.active.has(t.UUID)).map((task) => ({ ref, task })))
-        .sort((a, b) => a.task.顺序 - b.task.顺序)
-      // 会改的活按项目目录排队：同一目录一次一件，不同目录可以同时做
-      const placeOf = (ref: EmployeeTasks, task: TaskRecord) => {
-        const dir = task.目录 ?? ref.target.work
-        return dir ? realPlace(dir) : `员工:${ref.target.employee}`
-      }
-      // 一个目录在另一个里面（项目根目录和它的子目录）也算同一处
-      const overlap = (a: string, b: string) => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep)
-      const candidate = ready.find(({ ref, task }) => task.方式 === '只读' ||
-        ![...this.active.values()].some((r) => r.mode === '会改' && overlap(r.place, placeOf(ref, task))))
-      if (!candidate) return
-      const { ref, task } = candidate
-      this.active.set(task.UUID, { ref, mode: task.方式, place: placeOf(ref, task) })
+    // 不设同时件数上限，也不按目录排队（老板 2026-12-07 定）：同一项目几件会改的活怎么不互相改乱，
+    // 归派活的员工和 Shipwright 管（一件活一份代码副本），Crewdeck 只管派出去
+    const ready = [...this.employees.values()].filter((ref) => !ref.storageBlocked && this.usable(ref)).flatMap((ref) =>
+      ref.book.活.filter((t) => t.状态 === '排队' && !this.active.has(t.UUID)).map((task) => ({ ref, task })))
+      .sort((a, b) => a.task.顺序 - b.task.顺序)
+    for (const { ref, task } of ready) {
+      this.active.set(task.UUID, { ref })
       void this.run(ref, task).finally(() => {
         this.active.delete(task.UUID)
         if (this.usable(ref)) this.hooks.changed?.(ref.target)
@@ -474,6 +543,12 @@ export class TaskScheduler {
     let released: Promise<void> | undefined
     let stopTold = false
     try {
+      // 上次异常退出留着的旧帮手还在收尾：等它和它的后代都退出再起新的，免得两件同时改一个工作副本
+      if (this.runner.cleaning?.()) await this.runner.recover?.()
+      if (!this.usable(ref) || this.closing) return
+      // 等旧帮手收尾的这段时间里，这件可能被撤了或换了子轮：核对还在排队才起新的
+      const waiting = ref.book.活.find((t) => t.UUID === uuid && t.子轮 === queued.子轮)
+      if (!waiting || waiting.状态 !== '排队' || waiting.停止) return
       update((t) => {
         t.状态 = '在做'
         t.实际大脑 = queued.大脑 ?? target.brain

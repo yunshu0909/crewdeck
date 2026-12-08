@@ -65,26 +65,26 @@ it('静默词带标点、空白也认得，进度行不进主对话', async () =
   expect(publicText?.('进度：查颜色做完了，是海蓝。')).toBe('查颜色做完了，是海蓝。')
 })
 
-it('会改的活按目录排队：不同项目同时做，同一项目一次一件，子活在那个目录里做', async () => {
+it('子活在派活单写的目录里做；不同项目、同一项目的会改活都一起开工（不设上限）', async () => {
   const { target, runs, scheduler } = await setup()
   const a = dirOf('甲项目')
   const b = dirOf('乙项目')
   const change = (title: string, dir: string) => ({ 版本: 1, 操作: '派出', 标题: title, 交代: '改', 方式: '会改', 目录: dir })
   submit(scheduler, target, [change('改甲一', a), change('改甲二', a), change('改乙', b)])
-  await until(() => runs.length === 2)
-  expect(runs.map((r) => r.request.prompt.length > 0)).toEqual([true, true])
-  expect(runs.map((r) => r.request.cwd)).toEqual([a, b])
+  await until(() => runs.length === 3)
+  expect(runs.map((r) => r.request.prompt.length > 0)).toEqual([true, true, true])
+  expect(runs.map((r) => r.request.cwd)).toEqual([a, a, b])
   expect(book(target).map((t: { 标题: string; 状态: string }) => `${t.标题}:${t.状态}`))
-    .toEqual(['改甲一:在做', '改甲二:排队', '改乙:在做'])
+    .toEqual(['改甲一:在做', '改甲二:在做', '改乙:在做'])
 })
 
 it('侧栏计数只算排队和在做，并给出在做的事名', async () => {
   const { target, runs, scheduler } = await setup()
   const read = (title: string) => ({ 版本: 1, 操作: '派出', 标题: title, 交代: '查', 方式: '只读' })
   submit(scheduler, target, [read('查导出'), read('查搜索'), read('查退款')])
-  await until(() => runs.length === 2)
+  await until(() => runs.length === 3)
   const summary = (scheduler as unknown as { summary?: (id: string) => { 件数: number; 在做: string[] } }).summary
-  expect(summary?.call(scheduler, '甲')).toEqual({ 件数: 3, 在做: ['查导出', '查搜索'] })
+  expect(summary?.call(scheduler, '甲')).toEqual({ 件数: 3, 在做: ['查导出', '查搜索', '查退款'] })
 })
 
 it('原会话接不上时自动新开一次，还算同一件事；没有会话也能接着说', async () => {
@@ -120,41 +120,4 @@ it('员工投了「已交代」就不再催（话里提没提事名不算）', a
   await until(() => book(target)[0].状态 === '做完')
   submit(scheduler, target, [{ 版本: 1, 操作: '已交代', 编号: 1 }])
   expect(book(target)[0].未交代).toBeUndefined()
-})
-
-it('同一个项目写没写目录、带不带尾斜杠、走不走链接，都算同一处，会改的活一次一件', async () => {
-  const { target, runs, scheduler } = await setup()
-  const real = dirOf('同一项目')
-  const link = real + '-链接'
-  fs.symlinkSync(real, link)
-  const withWork = { ...target, work: real }
-  const change = (title: string, dir?: string) => ({ 版本: 1, 操作: '派出', 标题: title, 交代: '改', 方式: '会改', ...(dir ? { 目录: dir } : {}) })
-  submit(scheduler, withWork, [change('写了目录', real), change('没写目录'), change('尾斜杠', real + '/'), change('走链接', link)])
-  await until(() => runs.length === 1)
-  await new Promise((r) => setTimeout(r, 100))
-  expect(runs).toHaveLength(1)
-})
-
-it('路径大小写不同但是同一个目录，也算同一处', async () => {
-  const { target, runs, scheduler } = await setup()
-  const real = path.join(dirOf('大小写'), 'Project')
-  fs.mkdirSync(real)
-  const lower = path.join(path.dirname(real), 'project')
-  if (!fs.existsSync(lower)) return // 区分大小写的磁盘上没有这个问题
-  const change = (title: string, dir?: string) => ({ 版本: 1, 操作: '派出', 标题: title, 交代: '改', 方式: '会改', ...(dir ? { 目录: dir } : {}) })
-  submit(scheduler, { ...target, work: real }, [change('默认目录'), change('小写路径', lower)])
-  await until(() => runs.length === 1)
-  await new Promise((r) => setTimeout(r, 100))
-  expect(runs).toHaveLength(1)
-})
-
-it('项目根目录和它的子目录也算同一处', async () => {
-  const { target, runs, scheduler } = await setup()
-  const root = dirOf('根和子')
-  fs.mkdirSync(path.join(root, 'src', 'ui'), { recursive: true })
-  const change = (title: string, dir: string) => ({ 版本: 1, 操作: '派出', 标题: title, 交代: '改', 方式: '会改', 目录: dir })
-  submit(scheduler, target, [change('改根目录', root), change('改子目录', path.join(root, 'src', 'ui'))])
-  await until(() => runs.length === 1)
-  await new Promise((r) => setTimeout(r, 100))
-  expect(runs).toHaveLength(1)
 })

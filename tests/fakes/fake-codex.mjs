@@ -107,6 +107,31 @@ function runTurn(turnId, text) {
   current = { turnId, cancelled: false }
   note('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
   if (cancelled.has(turnId)) return endTurn(turnId, 'interrupted')
+  // 草稿检查的自动提醒：按测试设置真的动一下草稿（模拟总管改好 / 改了但还没过）
+  if (text.includes('【Crewdeck 自动检查】')) {
+    const fix = process.env.FAKE_BRAIN_FIX_DRAFT
+    const change = process.env.FAKE_BRAIN_CHANGE_DRAFT
+    if (fix) {
+      try {
+        fs.mkdirSync(fix, { recursive: true })
+      } catch {
+        // 建不出来照下面的普通回话走
+      }
+    }
+    if (change) {
+      try {
+        fs.appendFileSync(change, '\n假总管改了一句\n')
+      } catch {
+        // 改不出来照下面的普通回话走
+      }
+    }
+    log({ 类: '收到草稿检查', 建了: !!fix, 改了: !!change })
+    if (process.env.FAKE_BRAIN_ERROR_ON_DRAFT_CHECK === '1') {
+      if (current?.turnId === turnId) current = null
+      note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'API connection error' } } })
+      return
+    }
+  }
   const cmdItem = `exec-${turnId}`
   const cloneJob = /^分身核对 (甲|乙)/.exec(text)?.[1]
   if (cloneJob) {

@@ -4,6 +4,7 @@ import type { TrayStatus, TrayTask } from '../../shared/types'
 const LOOK: Record<TrayStatus, { 标签: string; 类: string }> = {
   等你回答: { 标签: '等你回答', 类: 'ask' },
   卡住: { 标签: '卡住', 类: 'bad' },
+  被打断: { 标签: '重启打断', 类: 'wait' },
   在做: { 标签: '在做', 类: 'run' },
   排着: { 标签: '排着', 类: 'wait' },
   等员工定: { 标签: '等员工定', 类: 'wait' },
@@ -39,12 +40,13 @@ export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (hr
     return () => clearInterval(t)
   }, [])
   if (!tasks.length) return null
-  // 主进程已经按「等你回答、卡住、在做、等员工定、排着、做完」排好，界面不再另排一套
+  // 主进程已经按「等你回答、卡住、被打断、在做、等员工定、排着、做完」排好，界面不再另排一套
   const sorted = tasks
   const 数 = (s: TrayStatus) => sorted.filter((t) => t.状态 === s).length
   const 汇总 = [
     数('等你回答') ? <b key="ask" className="ask">{`等你回答 ${数('等你回答')}`}</b> : null,
     数('卡住') ? <b key="bad" className="bad">{`卡住 ${数('卡住')}`}</b> : null,
+    数('被打断') ? <span key="cut" className="wait">{`重启打断 ${数('被打断')}`}</span> : null,
     数('在做') ? <span key="run">{`在做 ${数('在做')}`}</span> : null,
     数('排着') ? <span key="wait">{`排着 ${数('排着')}`}</span> : null,
     数('等员工定') ? <span key="employee">{`等员工定 ${数('等员工定')}`}</span> : null

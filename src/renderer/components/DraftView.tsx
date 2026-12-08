@@ -3,7 +3,7 @@ import { BRAIN_IDS, BRAIN_NAMES, type DraftSummary } from '../../shared/types'
 
 // 总管起草的员工：看它叫什么、管什么、用哪个大脑、在哪干活、说明全文和入职前查出的问题；点「入职」才进名册。
 
-export function DraftView({ d, changed, waiting, onReload, onHire }: { d: DraftSummary; changed: boolean; waiting: boolean; onReload: () => void; onHire: () => Promise<void> }) {
+export function DraftView({ d, changed, waiting, deskBusy, onReload, onHire }: { d: DraftSummary; changed: boolean; waiting: boolean; deskBusy?: boolean; onReload: () => void; onHire: () => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
   return (
@@ -23,6 +23,11 @@ export function DraftView({ d, changed, waiting, onReload, onHire }: { d: DraftS
             <button type="button" className="btn" onClick={onReload}>
               看新的
             </button>
+          </div>
+        )}
+        {deskBusy && (
+          <div className="banner wait">
+            <span>总管桌面上还有后台活在补草稿，等它写完、这一版重读好再入职。</span>
           </div>
         )}
         <div className="kv">
@@ -61,7 +66,7 @@ export function DraftView({ d, changed, waiting, onReload, onHire }: { d: DraftS
           <button
             type="button"
             className="btn primary"
-            disabled={busy || changed || waiting || d.问题.length > 0}
+            disabled={busy || changed || waiting || deskBusy || d.问题.length > 0}
             onClick={() => {
               setBusy(true)
               setErr(undefined)

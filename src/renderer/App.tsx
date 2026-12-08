@@ -67,8 +67,29 @@ export function App() {
   const [hiredList, setHiredList] = useState<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>([])
   // 总管刚停手的那一瞬间，缓存里可能还是上一版草稿：等这次重读回来再让入职
   const [draftFresh, setDraftFresh] = useState(true)
-  const loadDrafts = useCallback(() => {
-    return Promise.all([api.listDrafts().then(setDraftList, () => undefined), api.hired().then(setHiredList, () => undefined)]).then(() => setDraftFresh(true))
+  // 这次草稿列表读成了没有：没读成的，不拿上一次那张卡当新的（可能已经改坏了）
+  const [draftsOk, setDraftsOk] = useState(true)
+  // 晚到的旧请求不能盖掉新结果
+  const draftSeq = useRef(0)
+  const loadDrafts = useCallback(async () => {
+    const seq = ++draftSeq.current
+    try {
+      const list = await api.listDrafts()
+      if (seq !== draftSeq.current) return
+      setDraftList(list)
+      setDraftsOk(true)
+    } catch {
+      if (seq !== draftSeq.current) return
+      setDraftList([])
+      setDraftsOk(false)
+    }
+    try {
+      const hired = await api.hired()
+      if (seq === draftSeq.current) setHiredList(hired)
+    } catch {
+      // 已入职那几张读不出来不影响这次的草稿卡
+    }
+    if (seq === draftSeq.current) setDraftFresh(true)
   }, [])
   useEffect(() => {
     loadDrafts()
@@ -84,6 +105,11 @@ export function App() {
   const latest = viewing ? draftList.find((d) => d.id === viewing.id) : undefined
   // 内容没变（凭据一样）就用最新的：你在外面修好了问题（比如建好了工作目录），检查结果跟着变
   const draft = viewing ? (latest && latest.凭据 === viewing.凭据 ? latest : viewing) : undefined
+  // 「看新的」：换成现在这一版；连这一版都不在了就把预览收起来
+  const setLatestDraft = () => {
+    if (latest) setViewing(latest)
+    else setOverlay(undefined)
+  }
   const [detail, setDetail] = useState<EmployeeDetail>()
   // 资料（右边第二张卡）、盖上来的东西：同一时间只开一样；Esc 先关盖上来的，再关资料
   const [panel, setPanel] = useState(false)
@@ -682,7 +708,7 @@ export function App() {
   const loginBlock = !thirdPartyPick && rt?.大脑?.登录 === '没登录' ? `${BRAIN_NAMES[rt.大脑.脑]} 没登录：${HOW_LOGIN[rt.大脑.脑] ?? '先在它那边登录好'}，好了回到这里就能发` : undefined
   const work = rt?.状态 ?? summary?.状态 ?? '空闲'
   // 总管这一轮还在干（在干活、等你确认都算）：先不出草稿的「看一眼 / 入职」卡，等它停手再出
-  const showDrafts = !!summary?.总管 && work === '空闲' && draftFresh
+  const showDrafts = !!summary?.总管 && work === '空闲' && draftFresh && draftsOk
   // 每个员工是不是正在发：切走再回来也认，免得同一句发两遍
   const [sending, setSending] = useState<Record<string, boolean>>({})
 
@@ -807,7 +833,7 @@ export function App() {
                       ? {
                           extras: [
                             ...hiredList.map((h) => ({ key: `h-${h.id}-${h.时间}`, 时间: h.时间, node: <DraftCard 名字={h.名字} 头衔={h.头衔} done /> })),
-                            ...(showDrafts ? draftList.map((d) => ({
+                            ...(showDrafts ? draftList.filter((d) => d.出卡 ?? !d.问题.length).map((d) => ({
                               key: `d-${d.id}`,
                               node: (
                                 <DraftCard
@@ -1119,8 +1145,9 @@ export function App() {
             d={draft}
             changed={!latest || latest.凭据 !== draft.凭据}
             waiting={work !== '空闲' || !draftFresh}
-            onReload={() => setViewing(latest)}
-            onHire={() => (work === '空闲' && draftFresh ? hireDraft(draft) : Promise.reject(new Error('总管这一轮还在干，等它停手再入职')))}
+            deskBusy={draft.出卡 === false && draft.问题.length === 0}
+            onReload={() => setLatestDraft()}
+            onHire={() => (work === '空闲' && draftFresh && draft.出卡 !== false ? hireDraft(draft) : Promise.reject(new Error('总管这一轮还在干，等它停手再入职')))}
           />
         </Sheet>
       )}

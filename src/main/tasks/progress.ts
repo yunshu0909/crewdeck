@@ -4,11 +4,12 @@ import path from 'node:path'
 import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId, type TrayRecord, type TrayStatus, type TrayTask, type TrayView } from '../../shared/types'
 import { readLog, readTail } from '../conversation/log'
 import { readBook, type TaskBook, type TaskRecord } from './ledger'
+import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 const FILE_LINE = /(?:^|[\s（(【「：:=])((?:~\/|\/)[^\s，。；、）)】」'"]+)/g
 const URL_LINE = /https?:\/\/[^\s，。；、）)】」'"]+/g
-const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 在做: 2, 等员工定: 3, 排着: 4, 做完: 5 }
+const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 被打断: 2, 在做: 3, 等员工定: 4, 排着: 5, 做完: 6 }
 /** 只读末尾这一段：托盘要的是最新进度，长活不用整份档案都读。 */
 const TAIL_BYTES = 512 * 1024
 const firstSeen = new Map<string, string | undefined>()
@@ -64,27 +65,6 @@ function existingPage(candidate: string, base: string | undefined): string | und
   const file = path.isAbsolute(p) ? p : base ? path.resolve(base, p) : undefined
   if (!file || !/\.html?$/i.test(file) || !fs.existsSync(file)) return undefined
   return file
-}
-
-/** 能打开的那个：普通 .html 文件；符号链接按它指向的真文件算（查看窗口只认普通文件）。 */
-function viewablePage(p: string): string | undefined {
-  if (!path.isAbsolute(p) || !/\.html$/i.test(p)) return undefined
-  const usable = (x: string) => {
-    try {
-      const st = fs.lstatSync(x)
-      return st.isFile() && !st.isSymbolicLink()
-    } catch {
-      return false
-    }
-  }
-  if (usable(p)) return p
-  try {
-    const real = fs.realpathSync(p)
-    // 软链接指向的真文件也要是普通 .html：`.html` 链接到 .htm 上照样不给按钮
-    return usable(real) && /\.html$/i.test(real) ? real : undefined
-  } catch {
-    return undefined
-  }
 }
 
 /** 同一份结案里常同时放新版验收页和「上一版」，带这些字样的链接不算最新。 */
@@ -271,6 +251,7 @@ function statusOf(task: TaskRecord): TrayStatus {
   if (task.状态 === '排队') return '排着'
   if (task.状态 === '在做') return '在做'
   if (task.状态 === '等员工回答') return '等员工定'
+  if (task.状态 === '被打断') return '被打断'
   if (task.状态 === '卡住') return '卡住'
   return '做完'
 }
@@ -291,7 +272,9 @@ function historyOf(task: TaskRecord): TrayRecord[] {
             ? `等你回答${question ? `：${question}` : ''}`
             : row.状态 === '老板回答'
               ? '老板回答'
-              : row.状态 === '卡住'
+              : row.状态 === '被打断'
+                ? '被重启打断'
+                : row.状态 === '卡住'
                 ? `卡住${question ? `：${question}` : ''}`
                 : row.状态 === '做完'
                   ? `做完${question ? `：${question}` : ''}`
@@ -338,7 +321,9 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
   const question = line1(task.内容)
   const 一句 = 状态 === '等你回答' && ask
     ? `问你：${ask}`
-    : task.状态 === '卡住' && question
+    : task.状态 === '被打断'
+      ? '被重启打断，等员工接着安排'
+      : task.状态 === '卡住' && question
       ? `原因：${question}`
       : task.状态 === '等员工回答' && question
         ? `问员工：${question}`
@@ -347,23 +332,25 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
           ? line1(task.结果)
           : task.状态 === '做完' && task.内容
             ? resultLine(task.内容)
-            : latest ?? (task.状态 === '排队' ? '等前一件做完' : task.状态 === '在做' ? '在干活（没报进度）' : '')
+            : latest ?? (task.状态 === '排队' ? '等开工' : task.状态 === '在做' ? '在干活（没报进度）' : '')
   const 开始 = firstTime(dir, task)
-  const 结束 = task.状态 === '做完' || task.状态 === '卡住' ? doneAt : undefined
+  const 结束 = task.状态 === '做完' || task.状态 === '被打断' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)
   const records = history.length
     ? [...history, ...进度].sort((a, b) => new Date(a.时间).getTime() - new Date(b.时间).getTime())
     : [
         ...(开始 ? [{ 时间: 开始, 一句: '开工' }] : []),
         ...进度,
-        ...(doneAt && (task.状态 === '做完' || task.状态 === '卡住' || task.状态 === '等员工回答')
+        ...(doneAt && (task.状态 === '做完' || task.状态 === '被打断' || task.状态 === '卡住' || task.状态 === '等员工回答')
           ? [{
               时间: doneAt,
               一句: task.等老板定
                 ? `等你回答${question ? `：${question}` : ''}`
                 : task.状态 === '等员工回答'
                   ? `等员工定${question ? `：${question}` : ''}`
-                  : task.状态 === '卡住'
+                  : task.状态 === '被打断'
+                    ? '被重启打断'
+                    : task.状态 === '卡住'
                     ? `卡住${question ? `：${question}` : ''}`
                     : `做完${question ? `：${question}` : ''}`
             }]
