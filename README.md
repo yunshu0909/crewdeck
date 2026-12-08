@@ -1,68 +1,112 @@
 <p align="center"><img src="docs/images/hero-zh.jpg" alt="Crewdeck · 给 AI 员工的办公室" width="100%"></p>
 
-<p align="center"><b>给 AI 员工的办公室：大脑用各家的，员工是你自己的。</b></p>
+<h3 align="center">人和 AI，换一种方式协作。</h3>
+
+<p align="center"><b>别再盯着会话了，把事交给 AI 员工。</b></p>
 
 <p align="center"><a href="README.en.md">English</a> · MIT · macOS</p>
 
 ---
 
-## AI 员工是下一步
+## AI 已经够强了，卡住的是人和 AI 怎么协作
 
-今天用 AI，多半是「打开一个工具，交代一件事，关掉」。明天再打开，它不记得你是谁，也不记得昨天定的规矩。下一步是员工：长期在岗，职责和规矩写定，记得做过什么，到点自己开工，做完向你汇报。人从操作 AI，变成带一支 AI 团队。
+这两年模型一代比一代强，可人并没有轻松多少。用 Claude Code、Codex 干活，累的常常是人：开一个会话，把背景交代一遍，盯着它跑，判断做完没有，关掉，再开下一个。同时开五个，你就成了五个窗口的调度员。换一家工具，一切从头再来。
 
-Crewdeck 是这条路的第一步：先给每位员工一个固定的家，今天交代的事，明天还在。
+问题出在协作的单位上。会话用完就散：它记不住你，接不住长活，也离不开你盯着。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat.png" alt="GitHub 管理员工按例行任务发来早上的日报">
-</picture>
+Crewdeck 把这个单位换成**员工**。员工有固定的职责和规矩，记得做过什么；活交给它你就能走开，做完它来找你。大脑还是你电脑上那几家官方命令行，Crewdeck 只在外面加一间办公室。
 
-## 不重造 Harness，把你用惯的接进来
-
-让模型读文件、跑命令、调工具、管上下文的那一层（Harness），各家已经在做，也在飞快地变好。自己再造一套，要长期维护，还得重新磨手感；你在 Claude Code、Codex 里攒下的技能、插件和设置也带不过去。另外，订阅额度通常只在官方客户端里能用，自己接模型多半要另付 API 费。
-
-所以 Crewdeck 不做 Harness，只在你电脑上原样启动各家的官方命令行：
-
-- **登录和计费照旧**：Claude Code、Codex 用你现有的订阅；DeepSeek Harness 用你自己的 API 钥匙。Crewdeck 不中转流量、不改地址，也不读取你的密钥内容。
-- **随时换大脑**：额度用完了，或者出了更强的模型，在菜单里换一下；Crewdeck 从记录里整理出交接要点，新大脑接着干。
-- **窗口只传话、记账**：哪些事要先问你，写在员工自己的规矩里，Crewdeck 不替员工做决定。
+<p align="center"><img src="docs/images/shift-zh.jpg" alt="以前你盯着一个个会话，现在你带一支 AI 团队" width="100%"></p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/switch-brain-dark.png">
-  <img src="docs/images/switch-brain.png" alt="在输入框里选大脑、模型和思考等级">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.png">
+  <img src="docs/images/main.png" alt="Crewdeck 主窗口：左边是一排员工，中间是和其中一位的对话">
 </picture>
 
-## 把功夫花在员工的工位上
+## 一、把事交给员工，不用盯着会话
 
-Harness 交给各家，Crewdeck 只管员工这一层。比如一位每天早上发 GitHub 日报的员工：
+<p align="center"><img src="docs/images/delegate-zh.jpg" alt="以前守着一个窗口等它跑完，现在活在后台跑，你接着说下一件" width="100%"></p>
 
-- 它是 `~/Documents/Crewdeck/员工/` 下的一个文件夹。`我是谁.md` 写它管什么、哪些事要先问你，`记忆/` 是它记下的东西，`对话/` 是原样的聊天记录，都是能看、能改、能带走的普通文件。
-- 「每天 9 点发我日报」记在它的 `例行任务.md` 里。到点 Crewdeck 替你开口，它干完弹通知。
-- 它交来的日报在窗口右边直接打开；你也能把截图、文件直接拖给它。
-- 今天 Claude Code 额度用完了，换成 Codex。职责、往期日报、交接要点都还在这个文件夹里，明天它照常发。
-- 想再招一位？跟总管说一句想要什么样的员工，它起草，你过目后入职。
+- **对话不被占住**：几件事同时在后台做，每件到了哪一步，输入框上方的「手上的活」一眼看完。
+- **做完它来找你**：你去忙别的，它做完了、要你拿主意、出错停住，都会弹通知。它交回来的是三样：结果、它自己查过什么、你去哪里验收。
+- **到点自己开工**：说一句「每天 9 点把日报发我」，它记下来，到点就做。
+- **忙不过来就开分身**：临时多一个它，同样的记忆和规矩，用完关掉。
+
+你拍板，它跑腿。哪些事必须先问你，写在它自己的规矩里。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tray-dark.png">
+  <img src="docs/images/tray.png" alt="「手上的活」：一位员工同时跟着几件后台的活，每件写着进度">
+</picture>
+
+## 二、换工具，不换人
+
+<p align="center"><img src="docs/images/brains-zh.jpg" alt="以前换一家工具从头再讲一遍，现在四个大脑随时换，还是同一个它" width="100%"></p>
+
+Claude Code、Codex、DeepSeek Harness、Antigravity 都接在同一个窗口里，它们只是员工的「大脑」。
+
+- **随时换大脑**：额度用完了，或者出了更强的模型，在输入框下面点一下就换。Crewdeck 从记录里整理出交接要点，新大脑接着干。
+- **几家一起用**：员工自己用 Claude Code，把简单的活交给 DeepSeek，把要多想的交给 Codex，还能点名用哪个模型。
+- **什么活，配什么大脑**：每位员工各选各的大脑、模型和思考等级。记运动、发日报这类日常的活用普通模型，思考和开发才用旗舰模型，贵的额度只花在值得的事上。
+- **用了多少看得见**：用量页按员工、按天看每个人用了多少 token；额度页看各家订阅还剩多少、几点恢复。
+- **登录和计费照旧**：Crewdeck 只在你电脑上启动各家的官方命令行，不中转流量。原来用订阅的，还是用订阅。
+
+<p align="center"><img src="docs/images/models-zh.jpg" alt="记运动、发日报用普通模型，思考、做开发用旗舰模型" width="100%"></p>
 
 <table>
   <tr>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/file-card-dark.png"><img src="docs/images/file-card.png" alt="交付的 md 在右边打开"></picture></td>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/routines-dark.png"><img src="docs/images/routines.png" alt="资料里的例行任务"></picture></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brain-dark.png"><img src="docs/images/brain.png" alt="在输入框下面选大脑、模型和思考等级"></picture></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/usage-dark.png"><img src="docs/images/usage.png" alt="用量页：按天、按员工看用了多少"></picture></td>
   </tr>
   <tr>
-    <td>交付的文件在窗口里直接看。</td>
-    <td>例行任务记在员工自己的文件夹里。</td>
+    <td>每位员工各选各的大脑和模型。</td>
+    <td>用量页：谁用了多少，一眼看清。</td>
   </tr>
 </table>
 
+## 三、记忆跟着员工走
+
+<p align="center"><img src="docs/images/memory-zh.jpg" alt="以前记忆锁在会话里，换一个就忘；现在员工是一个文件夹，知道的都在里面" width="100%"></p>
+
+每位员工是你电脑上的一个文件夹，它知道的都在里面：
+
+```
+~/Documents/Crewdeck/员工/研发员工/
+  我是谁.md       它管什么、不管什么、哪些事先问你
+  方法/           你教它的做事方法
+  记忆/           它记下的事
+  对话/           你们的完整对话
+  例行任务.md     到点要做的事
+```
+
+- **重开会话、换大脑、开分身，都是同一个它**：职责、方法、记忆不用再交代。
+- **越用越懂你**：跟它说一句「记住」，它就记下来；你纠正过的做法，下次照着来。
+- **都是普通文件**：能看、能改、能带走。哪天不用 Crewdeck 了，员工还是你的。
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hire-dark.png">
-  <img src="docs/images/hire.png" alt="总管起草新员工">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/profile-dark.png">
+  <img src="docs/images/profile.png" alt="员工资料：它是谁、它记住的、例行任务、分身">
 </picture>
+
+## 三件事，其实是一件事
+
+活能交出去，工具能随便换，记忆不会丢。三件事合起来，人和 AI 的关系就变了：你不再操作一个个工具，你在带一支团队。
+
+## 为什么不自己做一个 AI
+
+让模型读文件、跑命令、管上下文的那一层（Harness），各家已经在做，也在飞快变好。Crewdeck 不重造它，只管员工这一层。所以你在 Claude Code、Codex 里攒下的技能和插件照样能用，各家命令行里出了新模型，员工跟着就能选。
 
 ## 用之前要知道
 
-- 员工默认拥有和你在终端里一样的全部权限；要它先问你的事，写进它的规矩。
-- Crewdeck 启动命令行时，会去掉环境变量里的钥匙和自定义地址，所以靠环境变量钥匙或 Bedrock、Vertex 接 Claude 的用法暂不支持。
-- 第一版要从源码打包运行；界面和文件名目前是中文。
+- 员工默认拥有和你在终端里一样的全部权限。要它先问你的事，写进它的规矩。
+- Crewdeck 得开着：关窗口没事，员工接着干；退出会打断后台的活，重开后由员工接着安排。例行任务错过了，下次打开补跑一次。
+- 后台的活也花你的额度，派几件就同时开几件。
+- 换大脑要等员工手上这一轮做完、后台的活也停下。交接给新大脑的是一页要点，更早的细节它会回头翻完整对话。
+- 每次开工自动带上最近 20 条记忆；更早的还在文件夹里，要用时让它去翻。
+- 每位员工的记忆是各自的，Crewdeck 不会把一位的记忆交给另一位。员工和员工之间互相派活还没做。
+- 可以给 Claude Code 另接第三方模型（DeepSeek、智谱、Kimi）。这时 Key 存在你本机，由命令行直接连那一家、由那一家计费；这类对话不带员工的记忆和交接，也不能派后台活、跑例行任务。
+- Crewdeck 启动官方命令行时，会去掉环境变量里的钥匙和自定义地址，所以靠环境变量钥匙或 Bedrock、Vertex 接 Claude 的用法暂不支持。
+- 目前要从源码打包运行，只支持 macOS，界面和文件名是中文。
 
 ## 快速开始
 
@@ -72,7 +116,8 @@ Harness 交给各家，Crewdeck 只管员工这一层。比如一位每天早上
 |---|---|---|
 | Claude Code | 见 [Claude Code 文档](https://docs.claude.com/en/docs/claude-code) | 运行一次 `claude`，用订阅登录 |
 | Codex | 见 [Codex CLI](https://github.com/openai/codex) | `codex login` |
-| DeepSeek Harness | `npm i -g @deepseek-ai/dsh` | 在 DeepSeek Harness 里设好 API 钥匙 |
+| DeepSeek Harness | `npm i -g @deepseek-ai/dsh` | 在 DeepSeek Harness 里配好模型和钥匙 |
+| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | 运行一次 `agy`，用 Google 账号登录 |
 
 然后：
 
@@ -85,7 +130,7 @@ npm run pack:install   # 打包 Crewdeck.app、本机签名，装进「应用程
 
 不想动「应用程序」的话，`npm run pack` 会把应用放在 `dist/`。`npm test` 跑类型检查、单元测试和窗口测试（用假大脑和临时文件夹，不碰你真实的员工）。
 
-打开 Crewdeck，侧栏最上面是总管。跟它说你想要一个什么样的员工。
+打开 Crewdeck，侧栏最上面是总管，它默认用 Claude Code。你装的是另一家，就先在输入框下面把大脑切过去，再跟它说你想要一个什么样的员工。
 
 ## 许可证
 
