@@ -20,7 +20,39 @@ import type { UsageHooks } from '../usage/types'
 
 const QUIET_MS = 15 * 60 * 1000
 const EXIT_GRACE_MS = 2000
+const TRAY_REFRESH_MS = 15_000
+const DSH_WAITING = '在等帮手继续'
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
+
+/** 只用工具类型和可辨认的命令挑固定文案，托盘不接收命令、路径或输出。 */
+function dshStepLabel(event: Extract<BrainEvent, { t: 'step-start' }>): string {
+  switch (event.种类) {
+    case '读文件': return '在核对资料'
+    case '改文件': return '在改文件'
+    case '其他': return '在处理任务步骤'
+    case '命令': {
+      const command = event.标题.trim().replace(/^cd\s+(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|]+)\s*&&\s*/, '')
+      if (/^(?:npm|pnpm|yarn)\s+(?:run\s+)?test(?=$|[ \t]*(?:[|;&]|[12]?>))/.test(command)) return '在跑全套测试'
+      if (/^(?:(?:npx|pnpm exec)\s+)?(?:vitest\s+run|playwright\s+test)(?:\s|$)/.test(command)) return '在跑测试'
+      const script = /^(?:python3?\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|(\S+))\s+(\S+)/.exec(command)
+      if (script) {
+        const program = path.basename(script[1] ?? script[2] ?? script[3]!)
+        const action = script[4]!
+        if (program === 'runtests.py' && (action === 'all' || action === 'full')) return '在跑全套测试'
+        if (program === 'runtests.py' && (action === 'red' || action === 'related')) return '在跑测试'
+        if (program === 'review.py' && /^(?:doc|first|recheck|checkup)$/.test(action)) return '在等检查结果'
+      }
+      return '在运行任务命令'
+    }
+  }
+}
+
+function waitingForDshJob(label?: string): string {
+  if (label === '在跑全套测试') return '在等全套测试结果'
+  if (label === '在跑测试') return '在等测试结果'
+  if (label === '在等检查结果') return label
+  return '在等后台步骤结果'
+}
 
 export interface TaskSession {
   brain: BrainId
@@ -62,6 +94,7 @@ interface Lane {
   warned: boolean
   draining: boolean
   releaseAt?: number
+  dshStep?: string
   stop: () => void
   done: Promise<TaskRunResult | undefined>
   released: Promise<void>
@@ -82,6 +115,7 @@ export class TaskRunner {
   private readonly catalog?: Pick<ModelCatalog, 'noteInfo' | 'file'>
   private readonly askClaude?: () => Promise<void>
   private timer?: NodeJS.Timeout
+  private nextTrayRefresh = 0
   private closing = false
   private recovery?: Promise<void>
   private recovering = false
@@ -180,7 +214,11 @@ export class TaskRunner {
       })
     }
     const now = this.now()
+    const refreshTray = now >= this.nextTrayRefresh
+    if (refreshTray) this.nextTrayRefresh = now + TRAY_REFRESH_MS
     for (const lane of this.lanes.values()) {
+      // 没有新工具事件时也要让过期的人工进度腾出托盘那一行。
+      if (refreshTray && lane.dshStep) this.activity?.(lane.employee)
       if (lane.draining) {
         if (lane.releaseAt !== undefined && now >= lane.releaseAt) lane.release()
       } else if (!lane.warned && now - lane.activity >= QUIET_MS) {
@@ -192,6 +230,11 @@ export class TaskRunner {
         }
       }
     }
+  }
+
+  dshStep(employee: string, uuid: string): string | undefined {
+    const lane = this.lanes.get(uuid)
+    if (lane?.employee === employee) return lane.dshStep
   }
 
   /** 派活点名的模型或等级这家没有：说清是哪个、它现在能选哪些、完整的去哪查（不悄悄换）。 */
@@ -291,6 +334,7 @@ export class TaskRunner {
       if (result) return
       result = next
       lane.warned = true
+      lane.dshStep = undefined
       finish(next)
     }
     const lane: Lane = {
@@ -319,6 +363,17 @@ export class TaskRunner {
     this.lanes.set(input.uuid, lane)
     this.timer ??= setInterval(() => this.pulse(), 100)
     this.timer.unref()
+    const dshSteps = kind === 'dsh'
+      ? { tools: new Map<string, string>(), jobs: new Map<string, string>(), justDetached: undefined as string | undefined }
+      : undefined
+    const showDshStep = (label: string) => {
+      if (lane.dshStep === label) return
+      lane.dshStep = label
+      this.activity?.(input.employee)
+    }
+    const showActiveDshStep = (steps: NonNullable<typeof dshSteps>) => {
+      showDshStep([...steps.tools.values()].at(-1) ?? steps.justDetached ?? DSH_WAITING)
+    }
     // 设置这一句时大脑报的「没用上」（选的下架了）
     let gone: { 模型?: string; 思考?: string } = {}
     // 这家这次报的可选模型（开接头时和之后的 info）：记进模型表，点名错了列给员工
@@ -354,11 +409,34 @@ export class TaskRunner {
             partial.delete(event.itemId)
             if (event.text.trim()) log('员工', event.text)
             break
+          case 'step-start':
+            if (dshSteps && lane.dshStep) {
+              // 别的步骤已经开始。作业编号留给之后取结果，用它继续填空档会误报仍在等待。
+              dshSteps.justDetached = undefined
+              const label = event.dshJobId
+                ? dshSteps.jobs.get(event.dshJobId) ?? waitingForDshJob()
+                : dshStepLabel(event)
+              dshSteps.tools.set(event.itemId, label)
+              showActiveDshStep(dshSteps)
+            }
+            break
           case 'step-end':
+            if (dshSteps && lane.dshStep) {
+              const label = dshSteps.tools.get(event.itemId)
+              dshSteps.tools.delete(event.itemId)
+              if (event.dshJob?.state === 'background' && label) {
+                const waiting = waitingForDshJob(label)
+                dshSteps.jobs.set(event.dshJob.id, waiting)
+                if (!dshSteps.tools.size) dshSteps.justDetached = waiting
+              }
+              if (event.dshJob?.state === 'finished') dshSteps.jobs.delete(event.dshJob.id)
+              showActiveDshStep(dshSteps)
+            }
             log('过程', { 种类: event.种类, 标题: event.标题, 结果: event.结果, 输出: event.输出 })
             break
           case 'turn-start':
             turn = event.turnId
+            if (dshSteps) showDshStep('在干活（没报进度）')
             // 逐句接头到这里才报会话号：续话时对不上就是原会话丢了
             if (event.sessionId) {
               if (input.resume && event.sessionId !== input.resume.id) return end({ 状态: '失败', 错误: '原来的会话接不上了' })

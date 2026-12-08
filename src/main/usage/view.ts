@@ -1,12 +1,14 @@
 import fs from 'node:fs'
 import type { Place } from '../paths'
 import { BRAIN_NAMES, type BrainId } from '../../shared/types'
-import type { 名册结果, 大脑模型项, 大脑总量, 展开信息, 员工总量, 日点, 日详情, 来路名, 来路项, 用量查询, 用量页, 自检概要 } from '../../shared/usage'
+import { cloneAttribution, type CloneAttribution, type CloneSessionEvidence } from '../clones/store'
+import type { 名册结果, 大脑总量, 展开信息, 日点, 日详情, 用量查询, 用量页, 自检概要 } from '../../shared/usage'
 import { beijingDay, readDayFile, settingsFile } from './day'
 import { loadSelfCheck } from './selfcheck'
+import { familyIdentities, familyOf, memberRows, mergeEmployees, usageOfFamily, dayTotalOf } from './family'
 import { fourTotal, normalizeFour, type DayBrain, type DayEmployee, type DayFile } from './types'
 
-// 用量页只读聚合：只读 用量/日/*.json、用量/设置.json、用量/自检.json。
+// 用量页只读聚合：只读 用量/日/*.json、用量/设置.json、用量/自检.json，以及分身归属和当前分身名单。
 // 这里一个文件都不写：不建目录、不改写、不补扫。
 //
 // 一次请求里每个日文件只读一次（DayCache）：后台扫库会定期整份替换日文件，
@@ -14,7 +16,6 @@ import { fourTotal, normalizeFour, type DayBrain, type DayEmployee, type DayFile
 // 柱子、选中天、员工展开都从这份缓存派生，保证是一份快照。
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const ROUTE_ORDER: 来路名[] = ['主对话', '后台帮手', '子代理', '另起命令行']
 type DayCache = Map<string, DayFile | undefined>
 
 function dayMs(day: string): number {
@@ -80,7 +81,7 @@ function brainName(id: string): string {
   return BRAIN_NAMES[id as BrainId] ?? id
 }
 
-function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefined): 日详情 {
+function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefined, attr: CloneAttribution, roster?: 名册结果): 日详情 {
   const base: 日详情 = {
     日期: day,
     种类: p.种类,
@@ -95,11 +96,8 @@ function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefi
   const 定稿时刻 = typeof file.定稿时刻 === 'string' ? file.定稿时刻 : undefined
   const 从时刻 = typeof file.从时刻 === 'string' ? file.从时刻 : undefined
   const byBrain = new Map<string, number>()
-  const 员工: 员工总量[] = []
-  for (const [身份, e] of Object.entries(file.员工 ?? {})) {
+  for (const e of Object.values(file.员工 ?? {})) {
     const emp = e as DayEmployee
-    const total = fourTotal(normalizeFour(emp?.合计))
-    if (total > 0) 员工.push({ 身份, 名字: typeof emp?.名字 === 'string' ? emp.名字 : 身份, 总量: total })
     for (const [brain, b] of Object.entries(emp?.大脑 ?? {})) {
       const n = fourTotal(normalizeFour((b as DayBrain)?.合计))
       if (n > 0) byBrain.set(brain, (byBrain.get(brain) ?? 0) + n)
@@ -108,7 +106,7 @@ function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefi
   const 大脑: 大脑总量[] = [...byBrain.entries()]
     .map(([brain, total]) => ({ 大脑: brain as BrainId, 名字: brainName(brain), 总量: total }))
     .sort((a, b) => b.总量 - a.总量 || a.名字.localeCompare(b.名字, 'zh'))
-  员工.sort((a, b) => b.总量 - a.总量 || a.名字.localeCompare(b.名字, 'zh'))
+  const 员工 = mergeEmployees(file, attr, roster)
   return { ...base, 大脑, 员工, ...(定稿时刻 ? { 定稿时刻 } : {}), ...(从时刻 ? { 从时刻 } : {}) }
 }
 
@@ -118,45 +116,10 @@ function rangeFrom(place: Place, end: string, today: string, start: { 起算日:
   return out
 }
 
-function dayFrom(place: Place, day: string, today: string, start: { 起算日: string } | undefined, cache: DayCache): 日详情 {
+function dayFrom(place: Place, day: string, today: string, start: { 起算日: string } | undefined, cache: DayCache, attr: CloneAttribution, roster?: 名册结果): 日详情 {
   const p = pointOf(place, day, today, start, cache)
   const file = start && day < start.起算日 ? undefined : fileOf(place, day, cache)
-  return detailFrom(place, day, p, file)
-}
-
-/** 某天某员工用在哪：来路按会话小计分组，大脑·模型按员工明细跨来路合并。 */
-function usageOf(place: Place, identity: string, day: string, cache: DayCache): { 来路: 来路项[]; 大脑模型: 大脑模型项[] } {
-  const file = fileOf(place, day, cache)
-  if (!file) return { 来路: [], 大脑模型: [] }
-  const sessions = Array.isArray(file.会话小计) ? file.会话小计 : []
-  const byRoute = new Map<来路名, { 会话数: number; 总量: number }>()
-  for (const s of sessions) {
-    if (s?.员工身份 !== identity) continue
-    const n = typeof s.总量 === 'number' && Number.isFinite(s.总量) ? s.总量 : fourTotal(normalizeFour(s))
-    if (n <= 0) continue
-    const route: 来路名 = typeof s.层级 === 'number' && s.层级 >= 2 ? '子代理' : (s.来路 as 来路名)
-    if (!ROUTE_ORDER.includes(route)) continue
-    const cur = byRoute.get(route) ?? { 会话数: 0, 总量: 0 }
-    cur.会话数 += 1
-    cur.总量 += n
-    byRoute.set(route, cur)
-  }
-  const 来路: 来路项[] = ROUTE_ORDER.filter((r) => (byRoute.get(r)?.会话数 ?? 0) > 0).map((名) => ({ 名, ...byRoute.get(名)! }))
-  const emp = file.员工?.[identity]
-  const byModel = new Map<string, 大脑模型项>()
-  for (const [brain, b] of Object.entries(emp?.大脑 ?? {})) {
-    for (const [模型, routes] of Object.entries((b as DayBrain)?.模型 ?? {})) {
-      let n = 0
-      for (const leaf of Object.values(routes ?? {})) n += fourTotal(normalizeFour(leaf))
-      if (n <= 0) continue
-      const key = `${brain}\0${模型}`
-      const cur = byModel.get(key)
-      if (cur) cur.总量 += n
-      else byModel.set(key, { 大脑: brain as BrainId, 名字: brainName(brain), 模型, 总量: n })
-    }
-  }
-  const 大脑模型 = [...byModel.values()].sort((a, b) => b.总量 - a.总量 || a.名字.localeCompare(b.名字, 'zh') || a.模型.localeCompare(b.模型, 'zh'))
-  return { 来路, 大脑模型 }
+  return detailFrom(place, day, p, file, attr, roster)
 }
 
 function employeeFrom(
@@ -166,8 +129,13 @@ function employeeFrom(
   today: string,
   start: { 起算日: string } | undefined,
   day: string,
-  cache: DayCache
+  cache: DayCache,
+  attr: CloneAttribution,
+  roster?: 名册结果
 ): 展开信息 {
+  const owner = attr.按身份.get(identity)?.主人身份 ?? identity
+  const identities = familyIdentities(owner, attr)
+  const family = familyOf(owner, fileOf(place, day, cache), attr, roster)
   const 三十天: number[] = []
   for (let i = 29; i >= 0; i--) {
     const d = addDays(end, -i)
@@ -175,12 +143,12 @@ function employeeFrom(
       三十天.push(0)
       continue
     }
-    const emp = fileOf(place, d, cache)?.员工?.[identity]
-    三十天.push(emp ? fourTotal(normalizeFour(emp.合计)) : 0)
+    三十天.push(dayTotalOf(fileOf(place, d, cache), identities))
   }
   const usable = start ? day >= start.起算日 : day >= today
-  const { 来路, 大脑模型 } = usable ? usageOf(place, identity, day, cache) : { 来路: [], 大脑模型: [] }
-  return { 身份: identity, 来路, 大脑模型, 三十天 }
+  const { 来路, 大脑模型 } = usable ? usageOfFamily(fileOf(place, day, cache), identities) : { 来路: [], 大脑模型: [] }
+  const 分身 = memberRows(family)
+  return { 身份: owner, 来路, 大脑模型, 三十天, ...(分身 ? { 分身 } : {}) }
 }
 
 function selfCheckSummary(place: Place, now: Date): 自检概要 {
@@ -217,31 +185,32 @@ export function readRange(place: Place, end: string, now: Date): 日点[] {
 
 export function readDay(place: Place, day: string, now: Date): 日详情 {
   const today = beijingDay(now)
-  return dayFrom(place, day, today, readStart(place), new Map())
+  return dayFrom(place, day, today, readStart(place), new Map(), cloneAttribution(place))
 }
 
 export function readEmployee(place: Place, identity: string, end: string, now: Date, day = end): 展开信息 {
   const today = beijingDay(now)
   const 最后 = clampEnd(end, today)
-  return employeeFrom(place, identity, 最后, today, readStart(place), day, new Map())
+  return employeeFrom(place, identity, 最后, today, readStart(place), day, new Map(), cloneAttribution(place))
 }
 
-export function readUsagePage(place: Place, 查询: 用量查询, opts: { now: Date; 名册?: 名册结果 }): 用量页 {
+export function readUsagePage(place: Place, 查询: 用量查询, opts: { now: Date; 名册?: 名册结果; 证据?: Map<string, CloneSessionEvidence[]> }): 用量页 {
   const today = beijingDay(opts.now)
   const start = readStart(place)
   const end = clampEnd(查询?.范围末, today)
-  // 一次请求共用一份日文件缓存：柱子、选中天、员工展开出自同一份快照
+  // 一次请求共用一份日文件缓存和一份分身归属：柱子、选中天、员工展开出自同一份快照
   const cache: DayCache = new Map()
+  const attr = cloneAttribution(place, opts.证据)
   const 范围 = rangeFrom(place, end, today, start, cache)
   const 选中日 = 范围.find((p) => p.日期 === 查询?.选中日)?.日期 ?? 范围.at(-1)?.日期 ?? end
-  const 选中天 = dayFrom(place, 选中日, today, start, cache)
+  const 选中天 = dayFrom(place, 选中日, today, start, cache, attr, opts.名册)
   const open = typeof 查询?.展开员工 === 'string' && 选中天.员工.some((e) => e.身份 === 查询.展开员工) ? 查询.展开员工 : undefined
   return {
     今天: today,
     ...(start ? { 起算时刻: start.起算时刻, 起算日: start.起算日 } : {}),
     范围,
     选中天,
-    ...(open ? { 展开: employeeFrom(place, open, end, today, start, 选中日, cache) } : {}),
+    ...(open ? { 展开: employeeFrom(place, open, end, today, start, 选中日, cache, attr, opts.名册) } : {}),
     名册: opts.名册 ?? { 读不出: true, 名单: [] },
     自检: selfCheckSummary(place, opts.now)
   }

@@ -1,4 +1,4 @@
-import type { 有数卡, 额度卡, 额度窗口 } from '../../shared/quota'
+import { 数都还新, type 有数卡, type 额度卡, type 额度窗口 } from '../../shared/quota'
 import { afterQuotaDirReset, readQuotaFile, writeQuotaFile } from './store'
 
 // 问题池 #66：Codex、Antigravity 最近一次成功查到的额度（旧数），和「最近一次查询尝试」的内存记录。
@@ -7,9 +7,11 @@ import { afterQuotaDirReset, readQuotaFile, writeQuotaFile } from './store'
 
 export type 缓存脑 = 'codex' | 'agy'
 
-/** 60 秒内不重查。窗口测试用 CREWDECK_QUOTA_AGAIN_MS 缩短，只有测试模式认这个变量。 */
+/** 查到了、还能看的数 10 分钟内不重查（2026-12-07 老板定，原来 60 秒）。窗口测试用 CREWDECK_QUOTA_AGAIN_MS 缩短，只有测试模式认这个变量。 */
 export const AGAIN_MS =
-  process.env.CREWDECK_TEST === '1' && Number(process.env.CREWDECK_QUOTA_AGAIN_MS) > 0 ? Number(process.env.CREWDECK_QUOTA_AGAIN_MS) : 60_000
+  process.env.CREWDECK_TEST === '1' && Number(process.env.CREWDECK_QUOTA_AGAIN_MS) > 0 ? Number(process.env.CREWDECK_QUOTA_AGAIN_MS) : 600_000
+/** 失败、没登录、没订阅、查到的数有窗口已过刷新时间：照原来 60 秒后就能重查（卡上写的「下次打开再查」「去终端登录」才不是假的）。 */
+export const 重试_MS = Math.min(60_000, AGAIN_MS)
 
 const FILE: Record<缓存脑, string> = { codex: 'codex.json', agy: 'agy.json' }
 /** 1970–2100；超出这个范围的时间当坏文件，免得日期格式化被离谱时间戳弄坏。 */
@@ -94,18 +96,19 @@ const attempts = new Map<缓存脑, 尝试>()
 // 换状态目录（单元测试每件换一个）就清掉内存里的尝试，免得上一件的数漏到下一件
 afterQuotaDirReset(() => attempts.clear())
 
-/** 记下这一次查询的结果（成功、失败都算；失败也算一次尝试，60 秒内不再重起程序）。 */
+/** 记下这一次查询的结果（成功、失败都算；失败也算一次尝试，10 分钟内不再重起程序）。 */
 export function 记尝试(脑: 缓存脑, at: number, card: 额度卡): void {
   attempts.set(脑, { at, card })
 }
 
-/** 60 秒内查过就交出当时的结果；超过 60 秒算没查过。 */
+/** 不久前查过就交出当时的结果：查到的数每个窗口都没到刷新时间的 10 分钟内，别的（失败、没登录、有窗口已过刷新时间）60 秒内；超过算没查过。 */
 export function 取尝试(脑: 缓存脑, now: number): 额度卡 | undefined {
   const a = attempts.get(脑)
-  return a && now - a.at < AGAIN_MS ? a.card : undefined
+  if (!a) return undefined
+  return now - a.at < (数都还新(a.card, now) ? AGAIN_MS : 重试_MS) ? a.card : undefined
 }
 
-/** 这次运行里查过没有（哪怕已经过了 60 秒）。App 重启后没有记录，才看旧数自己的时刻。 */
+/** 这次运行里查过没有（哪怕已经过了 10 分钟）。App 重启后没有记录，才看旧数自己的时刻。 */
 export function 有尝试记录(脑: 缓存脑): boolean {
   return attempts.has(脑)
 }

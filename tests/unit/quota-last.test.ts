@@ -9,7 +9,7 @@ import { setQuotaDir } from '../../src/main/quota/store'
 import { 写旧数 } from '../../src/main/quota/last'
 import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
 
-// 问题池 #66：Codex、Antigravity 记住上次查到的额度；60 秒内不重查、10 秒超时收程序、旧数不能带凭证。
+// 问题池 #66：Codex、Antigravity 记住上次查到的额度；10 分钟内不重查、后台最多等 60 秒收程序、旧数不能带凭证。
 // 假程序形状照 2026-12-06 真机；这个文件只测主进程和旧数，窗口怎么画在 tests/e2e/quota-settings.e2e.ts。
 
 const FAKE_AGY = fileURLToPath(new URL('../fakes/fake-agy.mjs', import.meta.url))
@@ -135,7 +135,7 @@ describe('旧数落盘：只存数字、刷新时间、查询时间、档位名'
     )
     setQuotaDir(dir)
     const p = quotaPreview('codex', { env: f.env, now: () => NOW })
-    // 旧数已经超过 60 秒：卡照给（还有窗口没过期），但要后台更新
+    // 旧数已经超过 10 分钟：卡照给（还有窗口没过期），但要后台更新
     expect(p.更新).toBe(true)
     expect(p.卡 && 旧数还能看(p.卡, NOW)).toBe(true)
     const ws = p.卡?.状态 === '有数' ? p.卡.窗口 : []
@@ -149,19 +149,19 @@ describe('旧数落盘：只存数字、刷新时间、查询时间、档位名'
   })
 })
 
-describe('60 秒：按最近一次尝试算，成功失败都算', () => {
-  it('成功查过后 60 秒内不再起程序，超过 60 秒才重查', async () => {
+describe('10 分钟：按最近一次尝试算，成功失败都算', () => {
+  it('成功查过后 10 分钟内不再起程序，超过 10 分钟才重查', async () => {
     const f = fake()
     await quotaOf('codex', { env: f.env, now: () => NOW })
     const 启动数 = () => f.read().filter((r) => r.类 === '环境').length
     const n = 启动数()
-    expect(await quotaOf('codex', { env: f.env, now: () => NOW + 30_000 })).toMatchObject({ 状态: '有数' })
+    expect(await quotaOf('codex', { env: f.env, now: () => NOW + 540_000 })).toMatchObject({ 状态: '有数' })
     expect(启动数()).toBe(n)
-    expect(await quotaOf('codex', { env: f.env, now: () => NOW + 61_000 })).toMatchObject({ 状态: '有数' })
+    expect(await quotaOf('codex', { env: f.env, now: () => NOW + 601_000 })).toMatchObject({ 状态: '有数' })
     expect(启动数()).toBe(n + 1)
   })
 
-  it('刚失败过也记一次尝试：60 秒内重开不起程序，超过才重试', async () => {
+  it('刚失败过也记一次尝试：60 秒内重开不起程序，超过才重试（失败不按 10 分钟锁）', async () => {
     const f = fake({ FAKE_CODEX_RATE: 'error' })
     expect((await quotaOf('codex', { env: f.env, now: () => NOW })).状态).toBe('查不到')
     const 启动数 = () => f.read().filter((r) => r.类 === '环境').length
@@ -172,14 +172,14 @@ describe('60 秒：按最近一次尝试算，成功失败都算', () => {
     expect(启动数()).toBe(n + 1)
   })
 
-  it('后台更新普通失败：60 秒内重开仍显示还能看的旧数，不变成暂时查不到', async () => {
+  it('后台更新普通失败：10 分钟内重开仍显示还能看的旧数，不变成暂时查不到', async () => {
     const dir = tmp('fail-old')
     setQuotaDir(dir)
     const f = fake({ FAKE_AGY_LEFT: '62' })
     expect((await quotaOf('agy', { env: f.env, now: () => NOW })).状态).toBe('有数')
-    expect((await quotaOf('agy', { env: { ...f.env, FAKE_AGY_USAGE_EMPTY: '1' }, now: () => NOW + 61_000 })).状态).toBe('查不到')
+    expect((await quotaOf('agy', { env: { ...f.env, FAKE_AGY_USAGE_EMPTY: '1' }, now: () => NOW + 601_000 })).状态).toBe('查不到')
     // 失败后 1 秒重开：旧数还在、还能看，就直接给旧数、不再查
-    const p = quotaPreview('agy', { env: f.env, now: () => NOW + 62_000 })
+    const p = quotaPreview('agy', { env: f.env, now: () => NOW + 602_000 })
     expect(p.更新).toBe(false)
     expect(p.卡).toMatchObject({ 状态: '有数', 窗口: [{ 名: '每周', 剩: 62 }] })
   })
@@ -207,19 +207,19 @@ describe('60 秒：按最近一次尝试算，成功失败都算', () => {
     await quotaOf('codex', { env: f.env, now: () => NOW })
     // 像查询花了 30 秒才回来：旧数的「结果时刻」比尝试起点新
     写旧数('codex', { 状态: '有数', 档位: 'Pro Lite', 窗口: [{ 名: '每周', 剩: 77, 刷新于: NOW + 86400_000 }], 来源: '查的', 时刻: NOW + 30_000 })
-    const p = quotaPreview('codex', { env: f.env, now: () => NOW + 61_000 })
+    const p = quotaPreview('codex', { env: f.env, now: () => NOW + 601_000 })
     expect(p.更新).toBe(true)
     const 启动数 = () => f.read().filter((r) => r.类 === '环境').length
     const n = 启动数()
-    expect((await quotaOf('codex', { env: f.env, now: () => NOW + 61_000 })).状态).toBe('有数')
+    expect((await quotaOf('codex', { env: f.env, now: () => NOW + 601_000 })).状态).toBe('有数')
     expect(启动数()).toBe(n + 1)
   })
 
-  it('quotaPreview：新数不更新；过了 60 秒给旧数并要求后台更新', async () => {
+  it('quotaPreview：新数不更新；过了 10 分钟给旧数并要求后台更新', async () => {
     const f = fake()
     await quotaOf('codex', { env: f.env, now: () => NOW })
     expect(quotaPreview('codex', { env: f.env, now: () => NOW + 1000 }).更新).toBe(false)
-    const stale = quotaPreview('codex', { env: f.env, now: () => NOW + 61_000 })
+    const stale = quotaPreview('codex', { env: f.env, now: () => NOW + 601_000 })
     expect(stale.更新).toBe(true)
     expect(stale.卡).toMatchObject({ 状态: '有数', 时刻: NOW })
   })
@@ -232,7 +232,7 @@ describe('旧数什么时候不能用', () => {
     const f = fake()
     expect((await quotaOf('agy', { env: f.env, now: () => NOW })).状态).toBe('有数')
     expect(写了一笔(dir, 'agy')).toBe(true)
-    const c = await quotaOf('agy', { env: { ...f.env, FAKE_AGY_NO_LOGIN: '1' }, now: () => NOW + 61_000 })
+    const c = await quotaOf('agy', { env: { ...f.env, FAKE_AGY_NO_LOGIN: '1' }, now: () => NOW + 601_000 })
     expect(c).toMatchObject({ 状态: '没登录' })
     expect(写了一笔(dir, 'agy')).toBe(false)
   })
@@ -242,7 +242,7 @@ describe('旧数什么时候不能用', () => {
     setQuotaDir(dir)
     const f = fake()
     expect((await quotaOf('codex', { env: f.env, now: () => NOW })).状态).toBe('有数')
-    const c = await quotaOf('codex', { env: { ...f.env, FAKE_CODEX_APIKEY: '1' }, now: () => NOW + 61_000 })
+    const c = await quotaOf('codex', { env: { ...f.env, FAKE_CODEX_APIKEY: '1' }, now: () => NOW + 601_000 })
     expect(c).toMatchObject({ 状态: '查不到', 作废旧数: true })
     expect(写了一笔(dir, 'codex')).toBe(false)
   })
@@ -252,7 +252,7 @@ describe('旧数什么时候不能用', () => {
     setQuotaDir(dir)
     const f = fake()
     await quotaOf('agy', { env: f.env, now: () => NOW })
-    expect((await quotaOf('agy', { env: { ...f.env, FAKE_AGY_USAGE_EMPTY: '1' }, now: () => NOW + 61_000 })).状态).toBe('查不到')
+    expect((await quotaOf('agy', { env: { ...f.env, FAKE_AGY_USAGE_EMPTY: '1' }, now: () => NOW + 601_000 })).状态).toBe('查不到')
     expect(写了一笔(dir, 'agy')).toBe(true)
   })
 
@@ -282,13 +282,13 @@ describe('旧数什么时候不能用', () => {
     // 换了账号，而且新账号的额度一直不回
     fs.writeFileSync(email, 'b@example.com')
     fs.writeFileSync(rate, 'hang')
-    const c = await quotaOf('codex', { env: f.env, timeoutMs: 800, now: () => NOW + 61_000 })
+    const c = await quotaOf('codex', { env: f.env, timeoutMs: 800, now: () => NOW + 601_000 })
     expect(c).toMatchObject({ 状态: '查不到' })
     expect(写了一笔(dir, 'codex')).toBe(false)
   })
 })
 
-describe('10 秒到点：有数没数、程序退不退都收掉', () => {
+describe('后台最长到点（测试里缩短）：有数没数、程序退不退都收掉', () => {
   it('Codex 不回话、还不理 SIGTERM：到点返回查不到，进程被强制收掉', async () => {
     const f = fake({ FAKE_CODEX_RATE: 'hang', FAKE_CODEX_IGNORE_TERM: '1' })
     const t0 = Date.now()

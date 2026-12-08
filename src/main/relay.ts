@@ -16,11 +16,12 @@ import crypto from 'node:crypto'
 import os from 'node:os'
 import { userOnlyFiles } from './employees/guard'
 import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
+import { preserveCloneSessions } from './usage/ledger'
 import { ingestReceipts } from './usage/receipts'
 import { addMemory, addWorkNote, listMemory, memorySince } from './memory/store'
 import {
   closeClone as commitCloneClose, clonesForRemoval, findClone, interruptedRemovals, isClone,
-  listClones, markOwnerRemoval, memoryBaseline, settleOwnerRemoval, type CloneTarget
+  listClones, markOwnerRemoval, memoryBaseline, rememberCloneArchive, rememberCloneOwner, rememberCloneSessionByIdentity, settleOwnerRemoval, syncCloneArchives, syncCloneAttributions, type CloneTarget
 } from './clones/store'
 import { cloneRecord, conversationDirOf } from './conversation/target'
 import { resolveWorkDir, rootDirs, type Place } from './paths'
@@ -800,6 +801,29 @@ export class Relay {
       await this.retireClone(clone, r)
       this.assertRemovingClone(clone, r)
       rollback = this.queueFor(r).archiveUnsent(clone.dir)
+      let name = clone.id
+      try {
+        const owner = readEmployee(clone.ownerId, clone.ownerDir).config?.名字 ?? clone.ownerId
+        name = `${owner} · ${clone.number}`
+        rememberCloneOwner(this.place, clone, { 名字: owner })
+      } catch {
+        // 名字读不出就用分身编号记
+      }
+      try {
+        preserveCloneSessions(this.place, clone, name)
+      } catch {
+        // 还有归属/回执可补，不挡关闭
+      }
+      try {
+        ingestReceipts(this.place, { 员工: clone.id, 名字: name, 员工身份: clone.identity }, new Date())
+      } catch {
+        // 同上
+      }
+      try {
+        await rememberCloneArchive(this.place, clone)
+      } catch {
+        // 归档补读没成：关停前留着的归档还在，下一轮扫库能重试
+      }
       commitCloneClose(this.place, clone)
     } catch (err) {
       rollback?.()
@@ -1343,7 +1367,14 @@ export class Relay {
       saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}), ...(r.memoryCursor !== undefined ? { 记忆游标: r.memoryCursor } : {}) })
       // 用量账只记会话号；写不进也绝不挡住开会话。
       try {
-        this.usage?.noteSession({ 员工: rec.clone?.ownerId ?? id, 文件夹: ownerDir, 大脑: eff.脑, 会话号: sessionId, 来路: '主对话' })
+        this.usage?.noteSession({
+          员工: id,
+          名字: rec.clone ? `${cfg.名字} · ${rec.clone.number}` : cfg.名字,
+          文件夹: rec.dir,
+          大脑: eff.脑,
+          会话号: sessionId,
+          来路: '主对话'
+        })
       } catch {
         // 记账失败只影响统计，不影响这一轮
       }
@@ -1508,6 +1539,13 @@ export class Relay {
         r.partial.set(e.itemId, text)
         this.rewritePartial(r)
         const said = this.log(id, '员工', text, undefined, e.选择?.length ? { 选择: e.选择, ...(r.sessionId ? { 会话: r.sessionId } : {}), ...(r.turnId ? { 轮: r.turnId } : {}) } : {})
+        if (e.选择?.length && r.sessionId && r.ownerId && r.身份) {
+          try {
+            rememberCloneSessionByIdentity(this.place, r.身份, undefined, r.sessionId, '主对话')
+          } catch {
+            // 证据写不下不影响对话
+          }
+        }
         if (e.选择?.length) this.queueUpdate(id, r, (q) => q.asked(said.序号))
         r.partial.delete(e.itemId)
         this.rewritePartial(r)
@@ -2290,9 +2328,9 @@ export class Relay {
     if (!brain.pid) return
     try {
       const r = this.rt.get(id)
-      const dir = r?.ownerDir ?? r?.dir
+      const dir = r?.dir
       this.usage?.brainProcess({
-        员工: r?.ownerId ?? id,
+        员工: id,
         ...(dir ? { 文件夹: dir } : {}),
         大脑: brain.id,
         进程号: brain.pid,
@@ -2490,11 +2528,41 @@ export class Relay {
       }
       if (this.shuttingDown || r.身份 !== employeeIdentity(dir)) throw new Error('员工的文件夹已换，请重新确认删除')
       removalIdentity = markOwnerRemoval(this.place, id, dir)
+      const ownerName = (() => {
+        try { return readEmployee(id, dir).config?.名字 ?? id } catch { return id }
+      })()
+      // 旧版已经关掉、不在当前名单里的分身，文件夹还在员工目录下：挪进废纸篓前先把可验证的归属和会话证据补下来。
+      try {
+        syncCloneAttributions(this.place, id)
+      } catch {
+        // 补不下也不挡删除；这一轮之后归档目录还在废纸篓，能读到的归属照旧
+      }
+      try {
+        await syncCloneArchives(this.place, id)
+      } catch {
+        // 归档补读没成：下一轮扫库或废纸篓里的归档仍可重试
+      }
       // 挪走以后按名册就找不到它的用量回执了（#54）：先把已送审的那几笔记进账，记不下也不挡删除
       try {
-        ingestReceipts(this.place, { 员工: id, 名字: readEmployee(id, dir).config?.名字 ?? id, 员工身份: employeeIdentity(dir) }, new Date())
+        ingestReceipts(this.place, { 员工: id, 名字: ownerName, 员工身份: employeeIdentity(dir) }, new Date())
       } catch {
         // 不挡删除
+      }
+      // 分身退出名单前，同样保全它们的会话、归属和回执。
+      for (const { clone } of children) {
+        let name = clone.id
+        try {
+          name = `${ownerName} · ${clone.number}`
+          rememberCloneOwner(this.place, clone, { 名字: ownerName })
+          preserveCloneSessions(this.place, clone, name)
+        } catch {
+          // 还有归属/回执可补，不挡删除
+        }
+        try {
+          ingestReceipts(this.place, { 员工: clone.id, 名字: name, 员工身份: clone.identity }, new Date())
+        } catch {
+          // 同上
+        }
       }
       await this.trash(dir)
       moved = true

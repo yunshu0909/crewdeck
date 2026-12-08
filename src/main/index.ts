@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
-import { findClone, isClone, listClones } from './clones/store'
+import { evidenceCount, evidenceFileList, evidenceVersion, findClone, isClone, listClones, readNewCloneSessionEvidence, type CloneSessionEvidence } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
 import { envFor } from './employees/extras'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
@@ -68,6 +68,53 @@ const PRELOAD = path.join(here, '..', 'preload', 'index.cjs')
 const TEMPLATES = path.join(here, '..', '..', 'templates')
 const ORIGIN = 'crewdeck://app'
 
+/** 用量页证据交给独立子进程：一次读完完整证据再回 IPC；主进程事件循环不被逐份解析占住。 */
+function spawnUsageEvidence(): Promise<{ 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof utilityProcess.fork>
+    let output = ''
+    let done = false
+    const finish = (value: { 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* 已经退了 */ }
+      finish(undefined)
+    }, 60_000)
+    timer.unref?.()
+    try {
+      child = utilityProcess.fork(path.join(here, 'usageEvidence.js'), [], { env: process.env, stdio: 'pipe', serviceName: 'Crewdeck Usage Evidence' })
+    } catch (error) {
+      console.error(`[crewdeck] 用量证据子进程没起来：${(error as Error).message}`)
+      finish(undefined)
+      return
+    }
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      output += String(chunk)
+      if (output.length > 4 * 1024 * 1024) output = output.slice(-4 * 1024 * 1024)
+    })
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = String(chunk).trim()
+      if (text) console.error(`[crewdeck] 用量证据子进程：${text}`)
+    })
+    child.on('message', (message: unknown) => {
+      const m = message as { 类型?: unknown; 名单?: unknown; 文件?: unknown; 错误?: unknown }
+      if (m?.类型 === 'usage-evidence' && Array.isArray(m.名单)) {
+        finish({ 名单: m.名单 as Array<{ 身份: string; 证据: CloneSessionEvidence[] }>, 文件: Array.isArray(m.文件) ? m.文件 as string[] : [] })
+      } else if (m?.类型 === 'usage-evidence-error') {
+        console.error(`[crewdeck] 用量证据子进程：${String(m.错误 ?? '未知错误')}`)
+        finish(undefined)
+      }
+    })
+    child.on('exit', () => {
+      if (!done) finish(undefined)
+    })
+  })
+}
+
 /**
  * 扫库交给独立子进程：跑完即退，同时只跑一个；父进程只收摘要和峰值内存。
  * 120 秒硬超时，卡住就杀掉，下一轮再来。
@@ -109,7 +156,12 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
     })
     child.on('message', (message: unknown) => {
       const m = message as { 类型?: unknown; 结果?: unknown; 错误?: unknown }
-      if (m?.类型 === 'usage-scan-result' && m.结果 && typeof m.结果 === 'object') finish(m.结果 as ScanResult)
+      if (m?.类型 === 'usage-scan-result' && m.结果 && typeof m.结果 === 'object') {
+        for (const win of BrowserWindow.getAllWindows()) {
+          try { win.webContents.send('crewdeck:usage-invalidated') } catch { /* 窗口已关 */ }
+        }
+        finish(m.结果 as ScanResult)
+      }
       else if (m?.类型 === 'usage-scan-error') {
         console.error(`[crewdeck] 用量扫库子进程：${String(m.错误 ?? '未知错误')}`)
         finish(undefined)
@@ -178,7 +230,8 @@ function start(): void {
     try {
       const rec = service.assertUsable(place, employee)
       if (rec.config) env = envFor(rec.config, b, process.env)
-      receipts = receiptsDir(place, employeeIdentity(rec.clone?.ownerDir ?? rec.dir))
+      // 分身的审核员回执记在分身自己的身份下；读的时候再并回本人。
+      receipts = receiptsDir(place, employeeIdentity(rec.dir))
       ownDirs = [...new Set([rec.dir, ...(rec.clone?.ownerDir ? [rec.clone.ownerDir] : [])])]
     } catch (err) {
       if (isClone(employee)) throw err
@@ -490,6 +543,10 @@ function start(): void {
 
   // 对话页输入框上方的「手上的活」：按员工文件夹现读（总管、普通员工、分身都一样）。
   // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
+  const liveTrayProgress = (employee: string) => ({
+    dshStep: (uuid: string) => taskRunner.dshStep(employee, uuid),
+    now: clock().getTime()
+  })
   const trayTimers = new Map<string, NodeJS.Timeout>()
   const sendTrayNow = (employee: string): void => {
     if (!tasksOn()) return
@@ -498,7 +555,7 @@ function start(): void {
       const brain = relay.effective(rec).脑
       if (!tasksEnabled(brain)) return
       const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work) })
+      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work, liveTrayProgress(employee)) })
     } catch {
       // 员工可能正在被删除或换文件夹：这一下不推，下一次变化再说
     }
@@ -839,7 +896,7 @@ function start(): void {
     const brain = relay.effective(rec).脑
     if (!tasksEnabled(brain)) return { 任务: [] }
     const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-    return readTray(rec.dir, brain, work)
+    return readTray(rec.dir, brain, work, liveTrayProgress(String(id)))
   })
   const runtimeOf = async (id: unknown) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
@@ -1030,9 +1087,55 @@ function start(): void {
     }
     return usageRoster
   })
-  handle('crewdeck:usage-page', (查询) => {
+  let usageEvidence: { stamp: string; 证据: Map<string, CloneSessionEvidence[]>; 文件: Set<string> } | undefined
+  let usageInflight: { stamp: string; promise: Promise<{ 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined> } | undefined
+  const mergeNewEvidence = (base: Map<string, CloneSessionEvidence[]>, fresh: Map<string, CloneSessionEvidence[]>, files: Set<string>, readFiles: string[]): void => {
+    for (const [身份, list] of fresh) {
+      const target = base.get(身份) ?? []
+      target.push(...list)
+      base.set(身份, target)
+    }
+    for (const file of readFiles) files.add(file)
+  }
+  handle('crewdeck:usage-page', async (查询) => {
     const q = (查询 && typeof 查询 === 'object' ? 查询 : {}) as 用量查询
-    return readUsagePage(place, q, { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) })
+    for (let tries = 0; tries < 3; tries++) {
+      const stamp = evidenceVersion(place)
+      if (usageEvidence && usageEvidence.stamp === stamp) {
+        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据: usageEvidence.证据 }
+        return readUsagePage(place, q, opts)
+      }
+      if (usageEvidence) {
+        // 先按旧快照 + 新增文件增量合并；不再为新增一条启动子进程重读全库。
+        const fresh = readNewCloneSessionEvidence(place, usageEvidence.文件)
+        // 读期间有新写入：结果照返回，但版本号仍记起点；下次一定再增量补读。
+        mergeNewEvidence(usageEvidence.证据, fresh.证据, usageEvidence.文件, fresh.文件)
+        usageEvidence.stamp = stamp
+        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据: usageEvidence.证据 }
+        return readUsagePage(place, q, opts)
+      }
+      if (evidenceCount(place) <= 200) {
+        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) }
+        return readUsagePage(place, q, opts)
+      }
+      if (!usageInflight || usageInflight.stamp !== stamp) {
+        const promise = spawnUsageEvidence()
+        usageInflight = { stamp, promise }
+      }
+      const got = await usageInflight.promise
+      if (!got) continue
+      const 证据 = new Map(got.名单.map((item) => [item.身份, item.证据]))
+      const 文件 = new Set(got.文件)
+      // 子进程读的全量可能比文件清单旧：把这时才出现的证据补进来，版本号用补完后的。
+      const fresh = readNewCloneSessionEvidence(place, 文件)
+      mergeNewEvidence(证据, fresh.证据, 文件, fresh.文件)
+      usageEvidence = { stamp, 证据, 文件 }
+      const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据 }
+      return readUsagePage(place, q, opts)
+    }
+    // 重试耗尽时返回上一份完整结果，不当成功返回空表；下次查询再重读。
+    const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), ...(usageEvidence ? { 证据: usageEvidence.证据 } : evidenceCount(place) > 200 ? { 证据: new Map<string, CloneSessionEvidence[]>() } : {}) }
+    return readUsagePage(place, q, opts)
   })
   handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))

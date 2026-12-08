@@ -7,7 +7,7 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: { index: 'src/main/index.ts', usageScan: 'src/main/usage/scan-process.ts' }
+        input: { index: 'src/main/index.ts', usageScan: 'src/main/usage/scan-process.ts', usageEvidence: 'src/main/usage/evidence-process.ts' }
       }
     }
   },

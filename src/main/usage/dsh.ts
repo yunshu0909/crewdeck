@@ -274,6 +274,10 @@ export function ingestDshLines(
     文件: [info.文件]
   })
   if (!session.文件.includes(info.文件)) session.文件.push(info.文件)
+  if (info.上一层) {
+    state.父子 ??= {}
+    state.父子[key] = info.上一层
+  }
   let inherited = Math.max(0, info.继承事件数)
   let eventOrdinal = 0
   let baseSeq: number | undefined

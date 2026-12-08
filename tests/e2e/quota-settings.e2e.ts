@@ -147,7 +147,7 @@ test('Q3 用完了：变红，写「已用完 · 今天/哪天 HH:MM 恢复」�
 })
 
 test('Q4 查询中：慢的一家先写「查询中…」，别家查完先出来；回窗口过窗口期只后台更新，不撤数字', async () => {
-  // 60 秒窗口缩到 1.5 秒，测试不用真等一分钟
+  // 10 分钟窗口缩到 1.5 秒，测试不用真等
   L = await launch({ env: { FAKE_CODEX_RATE_DELAY: '2500', FAKE_AGY_LEFT: '62', FAKE_AGY_RESET: agyReset(), CREWDECK_QUOTA_AGAIN_MS: '1500' } })
   const s = await openQuota()
   await expect(card(s, 'Antigravity').locator('.quota-pct')).toHaveText('62%剩余')
@@ -198,7 +198,7 @@ test('Q6 有旧数再打开：先画旧数并写「更新中」，后台换成�
   await expect(card(s, 'Codex').locator('.quota-src')).toHaveText(/^\d\d:\d\d 查的$/)
 })
 
-test('Q7 60 秒内切页签再回来：不重起程序，数字不撤', async () => {
+test('Q7 10 分钟内切页签再回来：不重起程序，数字不撤', async () => {
   L = await launch({ env: { FAKE_AGY_LEFT: '62', FAKE_AGY_RESET: agyReset() } })
   const s = await openQuota()
   await expect(card(s, 'Codex').locator('.quota-pct')).toHaveText('77%剩余', { timeout: 15000 })
@@ -237,9 +237,9 @@ test('Q8 中途变成没登录：旧数不显示、写怎么登、缓存文件�
   await expect.poll(() => fs.existsSync(cache)).toBe(false)
 })
 
-test('Q9 10 秒没结果：没有旧数就写暂时查不到；不理退出的进程也收掉', async () => {
+test('Q9 后台最长到点（测试里缩到 3 秒）：没有旧数就写暂时查不到；不理退出的进程也收掉', async () => {
   const pids = tmp('quota-pids')
-  L = await launch({ env: { FAKE_CODEX_RATE: 'hang', FAKE_CODEX_IGNORE_TERM: '1', FAKE_CODEX_SPAWN_STUBBORN: '1', FAKE_BRAIN_PIDS: pids } })
+  L = await launch({ env: { FAKE_CODEX_RATE: 'hang', FAKE_CODEX_IGNORE_TERM: '1', FAKE_CODEX_SPAWN_STUBBORN: '1', FAKE_BRAIN_PIDS: pids, CREWDECK_QUOTA_MAX_MS: '3000' } })
   const s = await openQuota()
   await expect(card(s, 'Codex')).toContainText('查询中…')
   await expect(card(s, 'Codex')).toContainText('暂时查不到（Codex 没回话），下次打开再查', { timeout: 20000 })
@@ -256,7 +256,7 @@ test('Q10 查询中退出 Crewdeck：额度程序也收掉', async () => {
   await expect.poll(() => 进程都没了(pids), { timeout: 5000 }).toBe(true)
 })
 
-test('Q11 刚失败过 60 秒内切回来：不重起程序，照实写查不到', async () => {
+test('Q11 刚失败过 10 分钟内切回来：不重起程序，照实写查不到', async () => {
   L = await launch({ env: { FAKE_CODEX_RATE: 'error', FAKE_AGY_LEFT: '62', FAKE_AGY_RESET: agyReset() } })
   const s = await openQuota()
   await expect(card(s, 'Codex')).toContainText('暂时查不到（Codex 报错：rate limits unavailable），下次打开再查')
@@ -304,7 +304,9 @@ test('Q13 认出换号：等新号时不显示旧号，超时也不退回旧号'
       FAKE_CODEX_RATE_FILE: rateFile,
       FAKE_AGY_LEFT: '62',
       FAKE_AGY_RESET: agyReset(),
-      CREWDECK_QUOTA_AGAIN_MS: '1500'
+      CREWDECK_QUOTA_AGAIN_MS: '1500',
+      // 后台最长缩到 15 秒：页面 10 秒先收起，15 秒主进程才报没回话
+      CREWDECK_QUOTA_MAX_MS: '15000'
     }
   })
   const s = await openQuota()
@@ -320,6 +322,9 @@ test('Q13 认出换号：等新号时不显示旧号，超时也不退回旧号'
   await expect(card(s, 'Codex')).toContainText('查询中…')
   await expect(card(s, 'Codex')).not.toContainText('77%剩余')
   await expect.poll(() => fs.existsSync(cache)).toBe(false)
+  // 10 秒页面先收起：不退回旧号的数，写后台还在查
+  await expect(card(s, 'Codex')).toContainText('暂时查不到（10 秒没查到），后台还在查，查到就显示', { timeout: 11000 })
+  await expect(card(s, 'Codex')).not.toContainText('77%剩余')
   await expect(card(s, 'Codex')).toContainText('暂时查不到（Codex 没回话），下次打开再查', { timeout: 20000 })
   await expect(card(s, 'Codex')).not.toContainText('77%剩余')
 })
@@ -338,7 +343,9 @@ test('Q14 换成 API Key：旧数不显示，写没有订阅额度', async () =>
       FAKE_CODEX_RATE_FILE: rateFile,
       FAKE_AGY_LEFT: '62',
       FAKE_AGY_RESET: agyReset(),
-      CREWDECK_QUOTA_AGAIN_MS: '1500'
+      CREWDECK_QUOTA_AGAIN_MS: '1500',
+      // 后台最长缩到 15 秒：页面 10 秒先收起，15 秒主进程才报没回话
+      CREWDECK_QUOTA_MAX_MS: '15000'
     }
   })
   const s = await openQuota()
@@ -354,7 +361,7 @@ test('Q14 换成 API Key：旧数不显示，写没有订阅额度', async () =>
   await expect.poll(() => fs.existsSync(cache)).toBe(false)
 })
 
-test('Q15 后台普通失败后 60 秒内重开：旧数还在，不变成暂时查不到', async () => {
+test('Q15 后台普通失败后 10 分钟内重开：旧数还在，不变成暂时查不到', async () => {
   const dir = tmp('quota-fail-old')
   const rateFile = path.join(dir, 'rate.json')
   fs.writeFileSync(

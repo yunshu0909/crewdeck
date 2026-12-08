@@ -55,6 +55,11 @@ const api: CrewdeckApi = {
   providerTest: (id, modelName) => ipcRenderer.invoke('crewdeck:provider-test', id, modelName),
   usageRoster: () => ipcRenderer.invoke('crewdeck:usage-roster'),
   usagePage: (查询) => ipcRenderer.invoke('crewdeck:usage-page', 查询),
+  onUsageInvalidated: (cb: () => void) => {
+    const fn = () => cb()
+    ipcRenderer.on('crewdeck:usage-invalidated', fn)
+    return () => ipcRenderer.removeListener('crewdeck:usage-invalidated', fn)
+  },
   quota: (脑) => ipcRenderer.invoke('crewdeck:quota', 脑),
   quotaPreview: (脑) => ipcRenderer.invoke('crewdeck:quota-preview', 脑),
   onQuotaInvalid: (cb) => {

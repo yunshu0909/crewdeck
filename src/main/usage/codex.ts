@@ -292,6 +292,10 @@ function initialize(state: UsageState, info: CodexFileInfo, first: TokenSnapshot
     已见累计: {}
   }
   state.codex[key] = session
+  if (info.上一层) {
+    state.父子 ??= {}
+    state.父子[key] = info.上一层
+  }
   now
   return session
 }
@@ -309,6 +313,10 @@ export function ingestCodexLines(
   now: number
 ): CodexIngestResult {
   let session = state.codex[sessionKey('codex', info.会话号)]
+  if (session?.上一层) {
+    state.父子 ??= {}
+    state.父子[sessionKey('codex', session.会话号)] = session.上一层
+  }
   let count = 0
   const meta = state.codexMeta[info.文件]
   let contextModel = meta?.模型 ?? '未知模型'

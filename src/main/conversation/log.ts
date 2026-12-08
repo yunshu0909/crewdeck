@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import readline from 'node:readline'
 import type { Attachment, EntryKind, LogEntry, MessageChoice } from '../../shared/types'
 import { appendInside, safePath } from '../employees/writer'
 import { maskedValues, redactDeep, redactLike } from './redact'
@@ -135,6 +136,50 @@ export function readLog(dir: string, opts: { limit?: number } = {}): { entries: 
   }
   if (opts.limit && entries.length > opts.limit) entries = entries.slice(-opts.limit)
   return { entries, bad, errors }
+}
+
+/** 按行流过对话归档，边读边交出去，不把整份文件或全部条目拿在手里。
+ *  全程异步读，主进程定时回调能插进来；任一份读不出就 ok=false，调用方不标完成、下轮重试。 */
+export async function forEachLogEntry(dir: string, fn: (entry: LogEntry) => void): Promise<{ ok: boolean; errors: string[] }> {
+  const errors: string[] = []
+  let ok = true
+  let names: string[]
+  try {
+    const dirEntries = fs.readdirSync(path.join(dir, '对话'), { withFileTypes: true })
+    names = dirEntries
+      .filter((d) => SEG.test(d.name) && (d.isFile() || d.isSymbolicLink()))
+      .map((d) => d.name).sort((a, b) => Number(SEG.exec(a)![1]) - Number(SEG.exec(b)![1]))
+  } catch (err) {
+    // 没有对话目录：本来就没归档，算读成功；目录在却枚举不了：不能当空归档标完成，留给下轮重试。
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true, errors }
+    return { ok: false, errors: [`对话 目录读不出：${(err as Error).message}`] }
+  }
+  for (const name of names) {
+    let file: string
+    try {
+      file = safePath(dir, path.join('对话', name))
+    } catch (err) {
+      ok = false
+      errors.push(`对话/${name} 读不出：${(err as Error).message}`)
+      continue
+    }
+    const stream = fs.createReadStream(file)
+    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
+    try {
+      for await (const line of lines) {
+        if (!line.trim()) continue
+        const e = parseLine(line)
+        if (e) fn(e)
+      }
+    } catch (err) {
+      ok = false
+      errors.push(`对话/${name} 读不出：${(err as Error).message}`)
+    } finally {
+      lines.close()
+      stream.destroy()
+    }
+  }
+  return { ok, errors }
 }
 
 /** 启动时：最后一个「开始」之后没有「结束」，补一条「被打断」（只补一次）。 */

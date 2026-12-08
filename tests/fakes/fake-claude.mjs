@@ -183,6 +183,7 @@ function pilot(text) {
     for (const [i, title] of user.slice(3).split('、').entries()) {
       fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify({
         版本: 1, 操作: '派出', 标题: title, 交代: title, 方式: title.includes('写') ? '会改' : '只读',
+        ...(process.env.FAKE_TASK_PILOT_BRAIN ? { 大脑: process.env.FAKE_TASK_PILOT_BRAIN } : {}),
         ...(process.env.FAKE_TASK_PILOT_DIR ? { 目录: process.env.FAKE_TASK_PILOT_DIR } : {})
       }))
     }

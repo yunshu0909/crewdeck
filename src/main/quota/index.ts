@@ -1,4 +1,4 @@
-import { 旧数还能看, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
+import { 数都还新, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
 import { locateProgram } from '../brains/locate'
 import { queryAgy } from './agy'
 import { claudeCard } from './claude'
@@ -9,13 +9,18 @@ import { afterQuotaDirReset } from './store'
 // 额度页一家一张卡（问题池 #62）：Claude Code 读它干活时报过的，Codex、Antigravity 打开页面时问它们自己的官方程序，
 // DeepSeek 不查（按量付费）。没装的返回「没装」，页面不画。只起你电脑上已经装好、已经登录的官方程序，不碰登录凭证。
 //
-// 问题池 #66：Codex、Antigravity 成功查到的数记一份旧数（last.ts）。打开页面先拿旧数，60 秒内不重起程序；
-// 10 秒没结果就收程序，有旧数继续显示旧数。60 秒按「最近一次尝试」算，失败也算一次，免得开关页面反复起程序。
+// 问题池 #66：Codex、Antigravity 成功查到的数记一份旧数（last.ts）。打开页面先拿旧数，10 分钟内不重起程序；
+// 10 分钟按「最近一次尝试」算，失败也算一次，免得开关页面反复起程序。
+// 官方程序后台最多等 60 秒才收：真机 Antigravity 冷启动（令牌过期要刷新、第一次连 Google 被重置要重试）要 10 秒多，
+// 原来 10 秒就掐，一次都没存下过（它自己的日志 2026-12-07 22:06:52）。页面那头 10 秒内自己收起转圈（QuotaTab.tsx），
+// 后到的结果照样记旧数，页面还开着就换上。
 
-const TIMEOUT_MS = 10000
+/** 后台最多等多久。窗口测试用 CREWDECK_QUOTA_MAX_MS 缩短，只有测试模式认这个变量。 */
+const 后台最长 =
+  process.env.CREWDECK_TEST === '1' && Number(process.env.CREWDECK_QUOTA_MAX_MS) > 0 ? Number(process.env.CREWDECK_QUOTA_MAX_MS) : 60_000
 const PROGRAM: Record<额度脑, string> = { claude: 'claude', codex: 'codex', agy: 'agy', dsh: 'dsh' }
-/** 同一家同时只查一次：几次一起点开共用一个结果。 */
-const running = new Map<string, Promise<额度卡>>()
+/** 同一家同时只查一次：几次一起点开共用一个结果；at 是这次从几点开始查的（页面切回来接着算进度）。 */
+const running = new Map<string, { p: Promise<额度卡>; at: number }>()
 /** Codex 官方回复里带邮箱时，只在这次运行的内存里记住，认出来换号就作废旧数。 */
 const accounts = new Map<string, string>()
 
@@ -68,16 +73,16 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   const now = opts.now ?? Date.now
   const at = now()
   const 有记录 = 有尝试记录(脑)
-  // 60 秒内查过（成功、失败都算）：直接给当时的结果，不再起程序
+  // 10 分钟内查过（成功、失败都算）：直接给当时的结果，不再起程序
   const recent = 取尝试(脑, at)
   if (recent) return Promise.resolve(recent)
   // App 重启后内存里的尝试没了，才看旧数自己的查询时刻；这次运行里查过（哪怕过期）就照尝试的起点算
   const fresh = 读旧数(脑)
-  if (!有记录 && fresh && 旧数还能看(fresh, at) && at - fresh.时刻 < AGAIN_MS) return Promise.resolve(fresh)
+  if (!有记录 && fresh && 数都还新(fresh, at) && at - fresh.时刻 < AGAIN_MS) return Promise.resolve(fresh)
   const key = `${脑}\n${program}`
   const busy = running.get(key)
-  if (busy) return busy
-  const q = { timeoutMs: opts.timeoutMs ?? TIMEOUT_MS, now }
+  if (busy) return busy.p
+  const q = { timeoutMs: opts.timeoutMs ?? 后台最长, now }
   const p = (脑 === 'codex' ? queryCodex(program, env, { ...q, onAccount: rememberAccount }) : queryAgy(program, env, q))
     .then((card) => {
       记尝试(脑, at, card)
@@ -86,7 +91,7 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
       return card
     })
     .finally(() => running.delete(key))
-  running.set(key, p)
+  running.set(key, { p, at })
   return p
 }
 
@@ -100,6 +105,8 @@ export function quotaPreview(脑: unknown, opts: QuotaOptions = {}): 额度预�
   if (脑 === 'dsh') return { 卡: { 状态: '按量' }, 更新: false }
   if (脑 === 'claude') return { 卡: claudeCard(), 更新: false }
   const 有记录 = 有尝试记录(脑)
+  const busy = running.get(`${脑}\n${program}`)
+  const 查询起点 = busy ? { 查询起点: busy.at } : {}
   const recent = 取尝试(脑, now())
   if (recent) {
     // 普通失败（不是没登录/没订阅额度）且旧数还能看：先接着显示旧数，60 秒内也不重查
@@ -112,6 +119,7 @@ export function quotaPreview(脑: unknown, opts: QuotaOptions = {}): 额度预�
   }
   const disk = 读旧数(脑)
   // 过期也交出去：页面要画空条和「已过刷新时间」，不是「查询中…」；要不要更新看尝试/旧数时刻
-  if (disk) return { 卡: disk, 更新: 有记录 || now() - disk.时刻 >= AGAIN_MS }
-  return { 更新: true }
+  // 有窗口已过刷新时间的旧数也要更新（等恢复时来回看，不能锁 10 分钟）
+  if (disk) return { 卡: disk, 更新: 有记录 || !数都还新(disk, now()) || now() - disk.时刻 >= AGAIN_MS, ...查询起点 }
+  return { 更新: true, ...查询起点 }
 }

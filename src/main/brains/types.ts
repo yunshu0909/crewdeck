@@ -59,15 +59,16 @@ export interface AskDetail {
 export type AskAnswer = { 允许: boolean } | { 回答: Record<string, string> }
 
 export type StepKind = '命令' | '读文件' | '改文件' | '其他'
+export type DshJobChange = { id: string; state: 'background' | 'finished' }
 
 export type BrainEvent =
   /** 开会话、起进程之后才知道的信息（实际在用的模型）。 */
   | { t: 'info'; info: BrainInfo }
   | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'say'; itemId: string; text: string; 选择?: MessageChoice[] }
-  | { t: 'step-start'; itemId: string; 种类: StepKind; 标题: string }
+  | { t: 'step-start'; itemId: string; 种类: StepKind; 标题: string; dshJobId?: string }
   | { t: 'step-output'; itemId: string; text: string }
-  | { t: 'step-end'; itemId: string; 种类: StepKind; 标题: string; 结果: string; 输出?: string; 文件?: string[] }
+  | { t: 'step-end'; itemId: string; 种类: StepKind; 标题: string; 结果: string; 输出?: string; 文件?: string[]; dshJob?: DshJobChange }
   | { t: 'ask'; key: string; turnId?: string; ask: AskDetail }
   | { t: 'ask-gone'; key: string; 原因: string }
   | { t: 'turn-start'; turnId: string; sessionId?: string }

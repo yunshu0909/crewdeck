@@ -79,6 +79,19 @@ export function EmployeeRows(props: {
                         <i key={i} className={i === props.expanded!.三十天.length - 1 ? 't' : ''} style={{ height: `${(n / miniMax) * 100}%` }} />
                       ))}
                     </span>
+                    {props.expanded.分身 && props.expanded.分身.length > 1 && (
+                      <>
+                        <span className="src-label">分身</span>
+                        {props.expanded.分身.map((m) => (
+                          <span className="r" key={m.身份}>
+                            <span className="k">
+                              <span>{m.名字}</span>
+                              <span>{格式化用量(m.总量)}</span>
+                            </span>
+                          </span>
+                        ))}
+                      </>
+                    )}
                     <span className="src-label">来路</span>
                     {props.expanded.来路.map((r) => (
                       <span className="r" key={r.名}>

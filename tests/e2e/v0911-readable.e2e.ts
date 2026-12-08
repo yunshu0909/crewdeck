@@ -458,17 +458,25 @@ test('R11e 往上翻加载更早记录：展开的步骤不会跑到别的轮次
     lines.push({ 序号: ++n, 时间: t, 类: '标记', 内容: '结束' })
   }
   const { page } = await setup(lines)
-  await expect(page.locator('.steps')).toHaveCount(40)
-  await page.locator('.steps summary').first().click()
+  const steps = page.locator('.steps')
+  await expect(steps).toHaveCount(40)
+  // 首屏是第 60～99 轮，中间一格是第 80 轮：展开它
+  await expect(steps.nth(20)).toContainText('跑命令 npm run check-80')
+  await steps.nth(20).locator('summary').click()
   const openItem = async () => {
     const open = page.locator('.steps[open]')
     await expect(open).toHaveCount(1)
     return open.locator('li').allTextContents()
   }
-  expect(await openItem()).toContain('跑命令 npm run check-60')
-  await page.getByRole('button', { name: '往上翻看更早的对话' }).click()
-  await expect(page.locator('.steps').first()).toBeVisible()
-  expect(await openItem()).toContain('跑命令 npm run check-60')
+  expect(await openItem()).toContain('跑命令 npm run check-80')
+  // 还没往上翻：第 20 轮不在页面上
+  await expect(steps.filter({ hasText: 'check-20' })).toHaveCount(0)
+  // 滚到顶端：加载更早的一页，等第 20 轮出现
+  await page.locator('.log').evaluate((el) => { el.scrollTop = 0 })
+  await expect(steps).toHaveCount(80)
+  await expect(steps.filter({ hasText: 'check-20' })).toHaveCount(1)
+  // 仍然只有第 80 轮的步骤展开，内容仍是 check-80
+  expect(await openItem()).toContain('跑命令 npm run check-80')
 })
 
 test('R11f 第一段灰字的时间分隔按这一段第一步算，不挪到最后一句前面', async () => {

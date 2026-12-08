@@ -108,6 +108,7 @@ export function emptyState(): UsageState {
     版本: 1,
     文件: {},
     会话桶: {},
+    父子: {},
     claude: {},
     codex: {},
     dsh: {},
@@ -129,6 +130,7 @@ export function loadState(place: Place): UsageState {
     // 旧版缺的块按空的算，不因为少一块就把整份状态丢掉。
     if (raw.文件 && typeof raw.文件 === 'object') s.文件 = raw.文件
     if (raw.会话桶 && typeof raw.会话桶 === 'object') s.会话桶 = raw.会话桶
+    if (raw.父子 && typeof raw.父子 === 'object') s.父子 = raw.父子
     if (raw.claude && typeof raw.claude === 'object') s.claude = raw.claude
     if (raw.codex && typeof raw.codex === 'object') s.codex = raw.codex
     if (raw.dsh && typeof raw.dsh === 'object') s.dsh = raw.dsh

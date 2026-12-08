@@ -25,6 +25,8 @@ export interface SessionNote {
   来路: UsageRoute
   记录根目录?: string
   活编号?: string
+  /** 这是父会话派出的子代理，不是员工另起的一次命令行；命令行次数不另算。 */
+  子代理?: boolean
 }
 export interface BrainProcessNote {
   员工: string
@@ -45,6 +47,7 @@ export interface LedgerEntry {
   来路: UsageRoute
   记录根目录?: string
   活编号?: string
+  子代理?: boolean
 }
 export interface BrainProcessEntry {
   员工: string
@@ -181,6 +184,8 @@ export interface UsageState {
   claude: Record<string, CluadeMessage>
   codex: Record<string, CodexSession>
   dsh: Record<string, DshSession>
+  /** 会话的证据父级（「大脑:会话号」→ 父会话号）；没用量小计的中间层也留着，跨日回认不断。 */
+  父子?: Record<string, string>
   /** Antigravity：每个会话记过账的那几句（编号 → 1），文件被换掉从头读也不重算。 */
   agy: Record<string, Record<string, 1>>
   覆盖: Record<string, { 首次: string; 最后: string }>

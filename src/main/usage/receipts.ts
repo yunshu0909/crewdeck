@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Place } from '../paths'
-import { noteSession } from './ledger'
+import { noteSession, readLedger } from './ledger'
 
 // 回执（#54）：员工通过包装脚本另起审核员（claude -p、codex exec）时，脚本把会话号写进这位员工的回执目录。
 // 本机的 claude 是包装器，员工 Bash 起的东西不在大脑的进程树下，按进程认不到人；回执不靠进程树。
@@ -70,6 +70,8 @@ export function ingestReceipts(place: Place, employee: { 员工: string; 名字:
   } catch {
     return
   }
+  // 整批回执共用一次会话账去重集合，不每份回执重读整账。
+  const known = new Set(readLedger(place).map((entry) => `${entry.大脑}:${entry.会话号}`))
   let handled = 0
   for (const name of names) {
     if (handled >= MAX_PER_ROUND) break
@@ -100,7 +102,7 @@ export function ingestReceipts(place: Place, employee: { 员工: string; 名字:
         大脑: got.大脑,
         会话号: got.会话号,
         来路: '另起命令行'
-      }, when)
+      }, when, known)
     } catch {
       // 写不进会话账：回执留着，下一轮再试
       continue

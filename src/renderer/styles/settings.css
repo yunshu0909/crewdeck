@@ -109,8 +109,20 @@ button.crow.open { background: var(--hover); }
 .quota-cards-title { margin: 0; font-size: 12px; font-weight: 600; color: var(--text3); }
 .quota-cards-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .quota-card {
+  position: relative; overflow: hidden;
   background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
   display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+/* 查询中、更新中：卡片底边一条细进度条，按 10 秒匀速走满（时长、已走多久由页面写在行内）；贴边不占位置 */
+.quota-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none; }
+.quota-progress i {
+  display: block; height: 100%; width: 100%; background: var(--accent); opacity: 0.85;
+  animation: quota-progress linear forwards;
+}
+@keyframes quota-progress { from { width: 0; } to { width: 100%; } }
+/* 减少动态效果（app.css 把动画全关了）：整条淡色，只表示在查 */
+@media (prefers-reduced-motion: reduce) {
+  .quota-progress i { opacity: 0.35; }
 }
 .quota-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
 .quota-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

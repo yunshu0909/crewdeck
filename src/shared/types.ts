@@ -420,6 +420,8 @@ export interface CrewdeckApi {
   usageRoster(): Promise<名册结果>
   /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
   usagePage(查询?: 用量查询): Promise<用量页>
+  /** 补扫写入新证据后，通知用量页自动重查当前展开的一行。 */
+  onUsageInvalidated(cb: () => void): () => void
   /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 按量；没装的是「没装」。 */
   quota(脑: 额度脑): Promise<额度卡>
   /** 打开额度页先问一句：先画哪张卡（旧数），要不要后台去问官方程序。 */

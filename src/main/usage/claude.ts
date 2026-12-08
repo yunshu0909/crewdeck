@@ -198,6 +198,10 @@ export function ingestClaudeLines(
     记录根目录: file.记录根目录,
     文件: file.文件
   }
+  if (file.上一层 && file.上一层 !== file.分会话号) {
+    state.父子 ??= {}
+    state.父子[sessionKey('claude', file.分会话号)] = file.上一层
+  }
   for (const line of lines) {
     order += 1
     const rec = parseClaudeLine(line)

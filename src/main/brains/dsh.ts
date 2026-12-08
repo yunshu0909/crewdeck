@@ -7,7 +7,7 @@ import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import { DSH_DEFAULT_MODEL, DSH_OFFICIAL, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
-import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
+import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, DshJobChange, StartOptions, StepKind } from './types'
 import type { WatchProcess } from '../tasks/processes'
 
 // DeepSeek Harness 接头：起你电脑上的 `dsh --profile acp`（它官方的自动化入口，通用 ACP 协议）。
@@ -59,6 +59,27 @@ function stepTitleOf(u: Json, input: Json): string {
   const title = typeof u.title === 'string' ? u.title.trim().toLowerCase() : ''
   if (title === 'str_replace_editor') return String(input.path ?? input.file_path ?? u.title ?? '')
   return String(input.command ?? input.file_path ?? u.title ?? '')
+}
+
+function jobTarget(tool: Json | undefined): string | undefined {
+  if (tool?.title !== 'job_output' && tool?.title !== 'job_kill') return
+  const id = (tool.rawInput as Json | undefined)?.job_id
+  if (typeof id === 'string') return id
+}
+
+/** ACP 没有后台进程字段，DSH 把转后台、进程结局放在对应工具输出的末行。 */
+function jobChange(tool: Json | undefined, output: string): DshJobChange | undefined {
+  const text = output.trimEnd()
+  const last = text.slice(text.lastIndexOf('\n') + 1)
+  const target = jobTarget(tool)
+  if (target && /\[status: (?:completed|killed|failed)(?:, [^\]]*)?\]$/.test(last)) return { id: target, state: 'finished' }
+  if (tool?.title !== 'bash' && tool?.title !== 'pwsh') return
+  const promoted = /^\[still running after \d+ms; moved to background job ([\w-]+)\]$/.exec(last)
+  const started = (tool.rawInput as Json | undefined)?.run_in_background === true
+    ? /^started background job ([\w-]+)$/.exec(last)
+    : undefined
+  const id = promoted?.[1] ?? started?.[1]
+  if (id) return { id, state: 'background' }
 }
 
 function routeOf(value?: string): Route | undefined {
@@ -957,7 +978,8 @@ export class DshBrain implements Brain {
         const input = (u.rawInput ?? {}) as Json
         const 种类: StepKind = stepKindOf(u)
         const 标题 = stepTitleOf(u, input)
-        this.emit({ t: 'step-start', itemId: id, 种类, 标题 })
+        const dshJobId = u.title === 'job_output' ? jobTarget(u) : undefined
+        this.emit({ t: 'step-start', itemId: id, 种类, 标题, ...(dshJobId ? { dshJobId } : {}) })
         return
       }
       case 'tool_call_update': {
@@ -987,7 +1009,8 @@ export class DshBrain implements Brain {
         const parts = Array.isArray(u.content) ? (u.content as Json[]) : []
         const out = parts.map((c) => String(((c.content ?? {}) as Json).text ?? '')).join('\n')
         const result = status === 'completed' ? '做完了' : this.stopping ? '没跑完' : '没做成'
-        this.emit({ t: 'step-end', itemId: id, 种类, 标题, 结果: result, 输出: redactOutput(out) })
+        const dshJob = status === 'completed' ? jobChange(known, out) : undefined
+        this.emit({ t: 'step-end', itemId: id, 种类, 标题, 结果: result, 输出: redactOutput(out), ...(dshJob ? { dshJob } : {}) })
         return
       }
       default:

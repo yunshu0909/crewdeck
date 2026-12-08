@@ -157,8 +157,59 @@ function say(sessionId, text) {
   update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: `m-${Math.random().toString(36).slice(2)}`, content: { type: 'text', text } })
 }
 
-function runPrompt(id, sessionId, text) {
+function runPrompt(id, sessionId, text, prompt) {
   current = { id, sessionId }
+  if (text === '后台步骤演练') {
+    const verdict = prompt.match(/^结案文件：(.+)$/m)?.[1]
+    if (!MARK || !verdict) return finish('refusal')
+    const start = (toolCallId, title, rawInput) =>
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId, title, kind: 'other', status: 'in_progress', rawInput })
+    const end = (toolCallId, text) => update(sessionId, {
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      ...(text ? { content: [{ type: 'content', content: { type: 'text', text } }] } : {})
+    })
+    const testJob = 'bash-0123456789abcdef'
+    const reviewJob = 'bash-fedcba9876543210'
+    update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '进度：演练思考文字' } })
+    start('read', 'str_replace_editor', { command: 'view', path: '/演练项目/说明.txt' })
+    const stages = [
+      ['测试', () => start('test', 'bash', { command: 'cd "/演练项目" && npm test' })],
+      ['读完', () => end('read')],
+      ['测试转后台', () => end('test', `[still running after 600000ms; moved to background job ${testJob}]`)],
+      ['接着读资料', () => start('read-more', 'read', { file_path: '/演练项目/另一份说明.txt' })],
+      ['资料核对完', () => end('read-more')],
+      ['查看测试', () => {
+        start('poll-test', 'job_output', { job_id: testJob })
+        end('poll-test', '(no new output)\n[status: running]')
+        start('wait-test', 'job_output', { job_id: testJob, wait: true })
+      }],
+      ['审核', () => {
+        end('wait-test', '测试通过\n[status: completed, exit code: 0]')
+        start('review', 'bash', { command: 'cd "/演练项目" && python3 tools/review.py checkup 演练任务 2>&1 | tail -25', run_in_background: true })
+        end('review', `started background job ${reviewJob}`)
+        start('wait-review', 'job_output', { job_id: reviewJob, wait: true })
+      }],
+      ['等待', () => end('wait-review', '[status: completed, exit code: 0]')],
+      ['主动报', () => {
+        say(sessionId, '进度：已核对检查结果，正在改代码')
+        start('edit', 'str_replace_editor', { command: 'str_replace', path: '/演练项目/代码.ts' })
+      }],
+      ['结束', () => {
+        end('edit')
+        fs.writeFileSync(verdict, JSON.stringify({ 版本: 1, 结案: '做完', 内容: '已核对测试', 结果: '演练核对完成' }))
+        say(sessionId, '进度：检查和修改完成')
+        finish()
+      }]
+    ]
+    current.timer = setInterval(() => {
+      const [stage, action] = stages[0] ?? []
+      if (!stage || !fs.existsSync(path.join(MARK, '后台步骤-' + stage))) return
+      stages.shift()
+      action()
+      log({ 类: '后台步骤', 阶段: stage })
+    }, 40)
+    return
+  }
   if (text.includes('沉默')) return // 一个字不回，等你停下
   if (text.includes('只晚到')) {
     // 整轮唯一一段话在「结束」之后 80 毫秒才到
@@ -499,7 +550,7 @@ rl.on('line', (line) => {
           current = { id: m.id, sessionId: m.params.sessionId }
           return finish('cancelled')
         }
-        runPrompt(m.id, m.params.sessionId, text.split('\n---\n').at(-1).trim())
+        runPrompt(m.id, m.params.sessionId, said, text)
       }, promptDelay)
       return
     }

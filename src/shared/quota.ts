@@ -32,6 +32,8 @@ export type 额度卡 =
 export interface 额度预览 {
   卡?: 额度卡
   更新: boolean
+  /** 这一家正在后台查（这次运行里已起了程序、还没结束）：从几点开始的。页面切回来按它接着算进度条和 10 秒。 */
+  查询起点?: number
 }
 
 export type 额度脑 = 'claude' | 'codex' | 'agy' | 'dsh'
@@ -118,6 +120,12 @@ export function 更新中文案(时刻: number, now: number): string {
 /** 这份旧数还能不能看：至少一个窗口没到刷新时间（不知道刷新时间的算能看）。 */
 export function 旧数还能看(c: 额度卡, now: number): c is 有数卡 {
   return c.状态 === '有数' && c.窗口.some((w) => w.刷新于 === undefined || w.刷新于 > now)
+}
+
+/** 这份数一个窗口都还没到刷新时间（不知道刷新时间的算没到）：只有这样才 10 分钟内不重查；
+ *  有一个窗口到点了（比如 5 小时额度恢复了、周额度还没），就照 60 秒重查，免得恢复了还看不到。 */
+export function 数都还新(c: 额度卡, now: number): c is 有数卡 {
+  return c.状态 === '有数' && c.窗口.every((w) => w.刷新于 === undefined || w.刷新于 > now)
 }
 
 /** R6 Codex 窗口名按窗口长度（分钟）；没报长度写「额度」。 */

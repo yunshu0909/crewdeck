@@ -97,10 +97,12 @@ export function UsageTab() {
     }, 60_000)
     const onFocus = () => void refreshAll()
     window.addEventListener('focus', onFocus)
+    const offUsage = api.onUsageInvalidated(() => void refresh())
     return () => {
       alive = false
       clearInterval(t)
       window.removeEventListener('focus', onFocus)
+      offUsage()
     }
   }, [pull])
 

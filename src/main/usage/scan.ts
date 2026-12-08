@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { rememberCloneSessionByIdentity, syncCloneArchives } from '../clones/store'
 import type { Place } from '../paths'
 import { claudeRoot, discoverClaude, ingestClaudeLines, markClaudeMissing } from './claude'
 import { codexRoot, discoverCodex, ingestCodexLines, markCodexMissing } from './codex'
@@ -9,7 +10,7 @@ import { discoverDsh, dshRoots, ingestDshLines, markDshMissing, readDshFile } fr
 import { scanAgy } from './agy'
 import { processCounts } from './processes'
 import { readNewLines, statSafe } from './dedupe'
-import { backfillSessions } from './ledger'
+import { backfillSessions, rememberCloneChains } from './ledger'
 import type { LedgerEntry, ScanOptions, ScanResult, UsageState } from './types'
 
 export interface UsageSettings {
@@ -132,7 +133,7 @@ function updateProcessCounts(state: UsageState, place: Place, ledger: LedgerEntr
   const fromProcess = processCounts(place)
   const fromLedger: Record<string, number> = {}
   for (const e of ledger) {
-    if (e.来路 !== '另起命令行') continue
+    if (e.来路 !== '另起命令行' || e.子代理) continue
     const day = beijingDay(e.时间)
     fromLedger[day] = (fromLedger[day] ?? 0) + 1
   }
@@ -157,6 +158,12 @@ export async function scanUsage(opts: ScanOptions): Promise<ScanResult> {
   const state = loadState(opts.place)
   const errors: string[] = []
   const ledger = backfillSessions(opts.place, { now })
+  // 旧分身的对话归档逐行流过补读：只在扫库子进程里做，主进程关停不再整份同步读。
+  try {
+    await syncCloneArchives(opts.place)
+  } catch {
+    // 补读失败不影响扫库；下一轮重试
+  }
   const today = beijingDay(now)
   const coverage = state.覆盖[today] ?? (state.覆盖[today] = { 首次: at, 最后: at })
   coverage.最后 = at
@@ -268,6 +275,13 @@ export async function scanUsage(opts: ScanOptions): Promise<ScanResult> {
   usageCount += agy.用量
 
   updateProcessCounts(state, opts.place, ledger)
+
+  // 旧分身主对话派出的子代理：把「父会话 → 分身」的证据留给以后（父会话当天没量、跨日也能认）。
+  try {
+    rememberCloneChains(opts.place, state)
+  } catch {
+    // 证据补不下不影响扫库
+  }
 
   const fixed: string[] = []
   if (!errors.length) {

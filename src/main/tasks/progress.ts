@@ -7,6 +7,8 @@ import { readBook, type TaskBook, type TaskRecord } from './ledger'
 import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
+const KEEP_REPORTED_PROGRESS_MS = 60_000
+type LiveProgress = { dshStep: (uuid: string) => string | undefined; now: number }
 const FILE_LINE = /(?:^|[\s（(【「：:=])((?:~\/|\/)[^\s，。；、）)】」'"]+)/g
 const URL_LINE = /https?:\/\/[^\s，。；、）)】」'"]+/g
 const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 被打断: 2, 在做: 3, 等员工定: 4, 排着: 5, 做完: 6 }
@@ -285,7 +287,7 @@ function historyOf(task: TaskRecord): TrayRecord[] {
   return out
 }
 
-function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: string | undefined, work: string | undefined): TrayTask | undefined {
+function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: string | undefined, work: string | undefined, live?: LiveProgress): TrayTask | undefined {
   if (task.状态 === '不做了') return undefined
   let entries: ReturnType<typeof readTail> = []
   try {
@@ -312,8 +314,11 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
       return true
     })
     .sort((a, b) => new Date(a.时间).getTime() - new Date(b.时间).getTime())
-  const latest = 进度.at(-1)?.一句
+  const latest = 进度.at(-1)
   const 状态 = statusOf(task)
+  const automatic = 状态 === '在做' && live && (!latest || live.now - Date.parse(latest.时间) >= KEEP_REPORTED_PROGRESS_MS)
+    ? live.dshStep(task.UUID)
+    : undefined
   // 帮手在结案里明写的验收页（本机 HTML 绝对路径）直接打开；写了字段就只认它，不再退回正文
   const 有页字段 = task.验收页 !== undefined
   const 明写页 = 有页字段 ? viewablePage(task.验收页!) : undefined
@@ -332,7 +337,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
           ? line1(task.结果)
           : task.状态 === '做完' && task.内容
             ? resultLine(task.内容)
-            : latest ?? (task.状态 === '排队' ? '等开工' : task.状态 === '在做' ? '在干活（没报进度）' : '')
+            : automatic ?? latest?.一句 ?? (task.状态 === '排队' ? '等开工' : task.状态 === '在做' ? '在干活（没报进度）' : '')
   const 开始 = firstTime(dir, task)
   const 结束 = task.状态 === '做完' || task.状态 === '被打断' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)
@@ -389,7 +394,7 @@ function lastBossAt(dir: string): string | undefined {
  * 一位员工（总管、普通员工、分身都算）手上的活：标题、状态、交给哪家大脑来自它自己的台账；
  * 最新进度和做活时间来自帮手的工作记录；验收页从结案内容里认。整本台账读不出时返回空，不拖垮窗口。
  */
-export function readTray(dir: string, ownBrain: BrainId, work?: string): TrayView {
+export function readTray(dir: string, ownBrain: BrainId, work?: string, live?: LiveProgress): TrayView {
   let book: TaskBook
   try {
     book = readBook(dir)
@@ -400,7 +405,7 @@ export function readTray(dir: string, ownBrain: BrainId, work?: string): TrayVie
   // 旧账没这个字段，才回主对话里找他最后一句。
   const bossAt = book.老板上次发话 ?? lastBossAt(dir)
   const tasks = book.活
-    .map((task) => trayTask(dir, task, ownBrain, bossAt, work))
+    .map((task) => trayTask(dir, task, ownBrain, bossAt, work, live))
     .filter((task): task is TrayTask => !!task)
     .sort((a, b) => (ORDER[a.状态] - ORDER[b.状态]) || (a.编号 - b.编号))
   return { 任务: tasks }

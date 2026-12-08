@@ -47,10 +47,11 @@ test('A2/A3/A5/R7/R8 分身关停、重开、归档和用量走真实 IPC', asyn
   expect(envs).toHaveLength(3)
   expect(envs.map((event) => event.设置)).toEqual(Array(3).fill(fakeSettings))
   expect(envs[0]?.回执).toBeTruthy()
-  expect(new Set(envs.map((event) => event.回执)).size).toBe(1)
+  // 回执按实际发话的分身各自一个目录；读的时候再并回本人（#77）。
+  expect(new Set(envs.map((event) => event.回执)).size).toBe(3)
   const ledger = readLedger(place)
   expect(ledger).toHaveLength(3)
-  expect(new Set(ledger.map((entry) => entry.员工))).toEqual(new Set(['研发']))
+  expect(new Set(ledger.map((entry) => entry.员工))).toEqual(new Set(['研发', a, b]))
 
   await L.page.evaluate((id) => window.crewdeck.submit(id, '排在甲后面的老话'), a)
   expect(await L.page.evaluate((id) => window.crewdeck.closeClone(id), a)).toMatchObject({ 状态: '在干活', 步数: 1 })

@@ -64,12 +64,22 @@ export interface 大脑模型项 {
   总量: number
 }
 
+export interface 分身用量 {
+  身份: string
+  名字: string
+  /** 这一项是本人（不是分身）。 */
+  本人?: boolean
+  总量: number
+}
+
 export interface 展开信息 {
   身份: string
   来路: 来路项[]
   大脑模型: 大脑模型项[]
   /** 这 30 天每天的量（没量的日子给 0）。 */
   三十天: number[]
+  /** 主人点开后的分列：本人 + 各分身；没有分身（或这天没用量）时不出现。 */
+  分身?: 分身用量[]
 }
 
 export interface 名册项 {
