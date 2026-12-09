@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 const PIDS = process.env.FAKE_BRAIN_PIDS
 if (PIDS && (process.argv[2] === 'acp' || process.argv[2] === 'usage')) {
@@ -39,8 +40,13 @@ if (process.argv[2] === 'usage') {
     setInterval(() => {}, 1000)
     await new Promise(() => {})
   }
+  // FAKE_AGY_USAGE_READY_FILE：由测试创建文件后才回数。
+  const ready = process.env.FAKE_AGY_USAGE_READY_FILE
+  if (ready) {
+    while (!fs.existsSync(ready)) await sleep(25)
+  }
   const delay = Number(process.env.FAKE_AGY_USAGE_DELAY) || 0
-  if (delay) await new Promise((r) => setTimeout(r, delay))
+  if (delay) await sleep(delay)
   if (noLogin) {
     process.stderr.write('Error: Authentication required\n')
     process.exit(1)

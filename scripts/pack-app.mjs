@@ -1,5 +1,11 @@
 #!/usr/bin/env node
-// 从 Electron 应用壳打包，用 Crewdeck 固定的本机签名身份签名。
+// 从源码安装：macOS 13 或更新版本，Node.js 22.12.0 或更新版本（含 npm）。
+// 在源码目录运行 npm ci 和 npm run pack，打开 dist/Crewdeck.app。首次打包需要下载 Electron 应用壳。
+// 要启用系统通知和程序坞数字，打包前先装 Xcode 命令行工具（xcode-select --install），
+// 并使用带 Node-API 头文件的 Node.js，或把 CREWDECK_NODE_INCLUDE 指到头文件目录。
+// 没有固定证书时使用临时签名，换新版后系统可能重新问授权。
+// 从 GitHub Releases 安装：下载适合 Mac 芯片的 ZIP，解压后打开应用。无需 Node.js、开发工具或本机签名证书。
+// 下载包的首次放行和升级步骤见随同发布的 Release.md。制作发布 ZIP 另需可用的 Git 和定版源码。
 // 用法：node scripts/pack-app.mjs [--out 目录（默认 dist）] [--no-build] [--install | --release]
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -16,6 +22,7 @@ const release = flag('--release')
 const version = fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim()
 const bundleId = 'local.crewdeck.app'
 const signingName = 'Crewdeck Local Signing'
+const executableName = 'Crewdeck'
 // 现有安装包指定的公开证书指纹。同名的新证书也会被 macOS 当成不同的签名身份。
 const signingFingerprint = '694CB8BE0F4B90B1CCD8747FD99314619A33EE10'
 
@@ -33,7 +40,7 @@ function run(cmd, args, opts = {}) {
   return r.stdout
 }
 
-function requireSigningIdentity() {
+function chooseSigningIdentity() {
   const r = spawnSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' })
   if (r.status !== 0) fail(`无法从钥匙串检查「${signingName}」代码签名身份。`)
   const matching = r.stdout.split('\n').some((line) => {
@@ -42,15 +49,26 @@ function requireSigningIdentity() {
     return identity?.[1].toUpperCase() === signingFingerprint && identity[2] === signingName &&
       (!identity[3] || identity[3] === 'CSSMERR_TP_NOT_TRUSTED')
   })
-  if (!matching) fail(`找不到原来的「${signingName}」代码签名身份。请检查本机钥匙串中的原证书和私钥，同名新证书不能代用。`)
+  if (matching) return signingFingerprint
+  console.warn(`⚠ 找不到原「${signingName}」，将使用临时签名。没有固定证书，换新版后系统可能重新问授权。`)
+  return '-'
+}
+
+function hasDeveloperDirectory() {
+  return spawnSync('/usr/bin/xcode-select', ['-p']).status === 0
 }
 
 function readReleaseNotes() {
   if (flag('--install') || flag('--no-build')) fail('发布打包必须重新构建，不能同时指定 --install 或 --no-build。')
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) fail('VERSION 必须是三段数字的定版版本号。')
-  if (run('/usr/bin/git', ['status', '--porcelain']).trim()) fail('请从干净的定版工作目录打包。')
-  const finalized = run('/usr/bin/git', ['log', '-1', '--format=%H', '--', 'VERSION']).trim()
-  const diff = spawnSync('/usr/bin/git', ['diff', '--quiet', finalized, 'HEAD', '--'], { cwd: REPO })
+  const found = spawnSync('/usr/bin/which', ['git'], { encoding: 'utf8' })
+  const git = found.stdout?.trim()
+  if (found.status !== 0 || !git || (fs.realpathSync(git) === '/usr/bin/git' && !hasDeveloperDirectory())) {
+    fail('制作发布 ZIP 需要可用的 Git 来核对定版提交。请先安装 Git 或 Xcode 命令行工具。')
+  }
+  if (run(git, ['status', '--porcelain']).trim()) fail('请从干净的定版工作目录打包。')
+  const finalized = run(git, ['log', '-1', '--format=%H', '--', 'VERSION']).trim()
+  const diff = spawnSync(git, ['diff', '--quiet', finalized, 'HEAD', '--'], { cwd: REPO })
   if (!finalized || diff.status !== 0) fail(`当前文件和 ${version} 的定版提交不一致，请切到该版定版提交后打包。`)
   const changelog = fs.readFileSync(path.join(REPO, '更新日志.md'), 'utf8')
   const section = changelog.split(/^## /m).find((entry) => entry.startsWith(`${version} · `))
@@ -60,7 +78,7 @@ function readReleaseNotes() {
 }
 
 const releaseNotes = release ? readReleaseNotes() : undefined
-requireSigningIdentity()
+const identity = chooseSigningIdentity()
 if (!flag('--no-build')) run(process.execPath, [path.join(REPO, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build'])
 if (!fs.existsSync(path.join(REPO, 'out', 'main', 'index.js'))) {
   console.error('✗ 还没构建（out/ 不在）：去掉 --no-build 再跑')
@@ -75,8 +93,15 @@ const app = path.join(work, 'Crewdeck.app')
 const scratch = [work]
 process.on('exit', () => scratch.forEach((d) => fs.rmSync(d, { recursive: true, force: true }))) // 不管成没成，临时的都收拾掉
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(130)) // 按 Ctrl-C 取消也走上面的收拾
+const electronDir = path.join(REPO, 'node_modules', 'electron')
+const electronApp = path.join(electronDir, 'dist', 'Electron.app')
+// npm ci 只装 Electron 的 npm 包，应用壳在首次使用时由 Electron 的安装器下载。
+if (!fs.existsSync(path.join(electronApp, 'Contents', 'MacOS', 'Electron'))) {
+  console.log('· 正在准备 Electron 应用壳，首次打包需要下载。')
+  run(process.execPath, [path.join(electronDir, 'install.js')])
+}
 // ditto 保留应用壳里的链接和权限
-run('/usr/bin/ditto', [path.join(REPO, 'node_modules', 'electron', 'dist', 'Electron.app'), app])
+run('/usr/bin/ditto', [electronApp, app])
 
 // 程序：构建结果、模板、一份只写入口的 package.json（运行时不需要 node_modules，React 已打进页面里）
 const res = path.join(app, 'Contents', 'Resources')
@@ -108,30 +133,55 @@ fs.rmSync(path.dirname(iconset), { recursive: true, force: true })
 // 名字、编号、版本、图标
 const plist = path.join(app, 'Contents', 'Info.plist')
 const set = (k, v) => run('/usr/bin/plutil', ['-replace', k, '-string', v, plist])
+// Electron 把仍叫 Electron 的主程序当成开发壳，即使包里装了 Crewdeck。
+const macOS = path.join(app, 'Contents', 'MacOS')
+const executable = path.join(macOS, executableName)
+fs.renameSync(path.join(macOS, 'Electron'), executable)
+set('CFBundleExecutable', executableName)
 set('CFBundleName', 'Crewdeck')
 set('CFBundleDisplayName', 'Crewdeck')
 set('CFBundleIdentifier', bundleId)
 set('CFBundleShortVersionString', version)
 set('CFBundleVersion', version)
 set('CFBundleIconFile', 'crewdeck.icns')
+const minimumMacOS = run('/usr/bin/plutil', ['-extract', 'LSMinimumSystemVersion', 'raw', plist]).trim()
 
-// 权限查询必须从主应用身份发起。只在打包时用系统 SDK 编译 Node-API 模块。
-const include = process.env.CREWDECK_NODE_INCLUDE
-  || path.resolve(path.dirname(fs.realpathSync(process.execPath)), '../include/node')
-if (!fs.existsSync(path.join(include, 'node_api.h'))) {
-  console.error('✗ 找不到 Node-API 头文件，请把 CREWDECK_NODE_INCLUDE 指向包含 node_api.h 的目录')
-  process.exit(1)
+// file 是 macOS 自带工具，lipo 则需要开发工具，不能用于缺工具时的打包。
+const binary = run('/usr/bin/file', ['-b', executable])
+const architectures = [...new Set(binary.match(/\b(?:arm64|x86_64)\b/g))].sort()
+if (!architectures.length) fail('无法识别打包后的 Mac 架构。')
+
+function buildNotificationAddon() {
+  const include = process.env.CREWDECK_NODE_INCLUDE
+    || path.resolve(path.dirname(fs.realpathSync(process.execPath)), '../include/node')
+  const headers = ['node_api.h', 'node_api_types.h', 'js_native_api.h', 'js_native_api_types.h']
+  const sdk = ['--sdk', 'macosx']
+  // 未安装开发工具时先返回，避免直接运行 xcrun 跳出开发工具安装窗口。
+  const hasTools = hasDeveloperDirectory()
+    && spawnSync('/usr/bin/xcrun', [...sdk, '--find', 'clang++']).status === 0
+    && spawnSync('/usr/bin/xcrun', [...sdk, '--show-sdk-path']).status === 0
+  const hasHeaders = headers.every((header) => fs.existsSync(path.join(include, header)))
+  if (!hasTools || !hasHeaders) {
+    if (!hasTools) console.warn('⚠ 找不到 Xcode 命令行工具。')
+    if (!hasHeaders) console.warn('⚠ 找不到完整的 Node-API 头文件，可用 CREWDECK_NODE_INCLUDE 指定头文件目录。')
+    console.warn('⚠ 将跳过通知模块。装了 Xcode 命令行工具并提供 Node-API 头文件后重新打包，才有系统通知授权和程序坞数字。')
+    return undefined
+  }
+
+  // 从主应用身份查询权限，所以原生模块随应用按当前架构编译。
+  const addon = path.join(app, 'Contents', 'Frameworks', 'CrewdeckNotifications.node')
+  run('/usr/bin/xcrun', [...sdk, 'clang++', '-std=c++17', '-shared', '-fobjc-arc', '-fblocks', '-undefined', 'dynamic_lookup',
+    ...architectures.flatMap((arch) => ['-arch', arch]),
+    `-mmacosx-version-min=${minimumMacOS}`, '-I', include, '-framework', 'AppKit', '-framework', 'UserNotifications',
+    path.join(REPO, 'src/main/native/notification-permission.mm'), '-o', addon])
+  return addon
 }
-const architectures = run('/usr/bin/lipo', ['-archs', path.join(app, 'Contents', 'MacOS', 'Electron')]).trim().split(/\s+/).sort()
-const addon = path.join(app, 'Contents', 'Frameworks', 'CrewdeckNotifications.node')
-run('/usr/bin/xcrun', ['clang++', '-std=c++17', '-shared', '-fobjc-arc', '-fblocks', '-undefined', 'dynamic_lookup',
-  ...architectures.flatMap((arch) => ['-arch', arch]),
-  '-I', include, '-framework', 'AppKit', '-framework', 'UserNotifications',
-  path.join(REPO, 'src/main/native/notification-permission.mm'), '-o', addon])
-run('/usr/bin/codesign', ['--force', '--deep', '--sign', signingFingerprint, addon, app])
-const requirement = `identifier "${bundleId}" and certificate leaf = H"${signingFingerprint}"`
+
+const addon = buildNotificationAddon()
+run('/usr/bin/codesign', ['--force', '--deep', '--sign', identity, ...(addon ? [addon] : []), app])
+const requirement = `identifier "${bundleId}"` + (identity === '-' ? '' : ` and certificate leaf = H"${signingFingerprint}"`)
 run('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${requirement}`, app])
-console.log(`· 用本机证书签名并核验：${signingName}`)
+if (identity !== '-') console.log(`· 用本机证书签名并核验：${signingName}`)
 
 /** 把打好的包换到目标位置：先放到目标旁边，再整个换名字顶替；旧的最后才删。 */
 function swapInto(source, target) {
@@ -163,9 +213,12 @@ if (releaseNotes) {
   run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, path.join(artifacts, `${name}.zip`)])
   fs.writeFileSync(path.join(artifacts, 'Release.md'), [
     `# Crewdeck ${version}`, '', '## 这版改了什么', '', releaseNotes, '', '## 安装或更新', '',
+    `- 需要 macOS ${minimumMacOS} 或更新版本。下载好的应用无需 Node.js、Xcode 命令行工具或本机签名证书。`,
     `- 下载 ${name}.zip（${{ arm64: 'Apple 芯片', x64: 'Intel 芯片', universal: 'Apple 芯片或 Intel 芯片' }[arch]}），双击解压。`,
     '- 等手头的员工任务结束后退出 Crewdeck，把解出来的 Crewdeck.app 拖进「应用程序」。已有旧版时选「替换」，然后打开新版。',
-    '- 若 macOS 拦住首次打开，确认 ZIP 来自本 Release 后，在「系统设置 → 隐私与安全性」里为 Crewdeck 点「仍要打开」。', ''
+    '- 若 macOS 拦住首次打开，确认 ZIP 来自本 Release 后，在「系统设置 → 隐私与安全性」里为 Crewdeck 点「仍要打开」。',
+    ...(identity === '-' ? ['- 此包使用临时签名，换新版后系统可能重新问授权。'] : []),
+    ...(addon ? [] : ['- 此包未包含系统通知和程序坞数字。应用内未读提醒照常。']), ''
   ].join('\n'))
   swapInto(artifacts, path.join(outDir, name))
   console.log(`✓ 发布包和说明已生成：${path.join(outDir, name)}`)

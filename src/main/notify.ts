@@ -24,7 +24,7 @@ export interface NotifyDeps {
   place: Place
   settings: () => NotifySettings
   nameOf: (id: string) => string
-  show: (n: Shown, onClick: () => void) => void
+  show: (n: Shown, onClick: () => void, shouldDeliver: () => boolean) => void
   exists?: (id: string) => boolean
   badge: (n: number) => void
   changed: (ids: string[]) => void
@@ -169,8 +169,11 @@ export class Notifier {
   }
 
   private pop(id: string, 种类: NotifyKind, 正文: string, 序号?: number): void {
-    if (this.watching(id) || !this.d.settings()[种类 === '等你定' ? '问了你' : '做完了']) return
-    this.d.show({ 员工: id, 种类, 标题: `${this.d.nameOf(id)} · ${种类}`, 正文: clip(正文), 静音: 种类 !== '等你定', 序号 }, () => this.d.open(id, 序号))
+    const setting = 种类 === '等你定' ? '问了你' : '做完了'
+    const shouldDeliver = () => !this.watching(id) && this.d.settings()[setting]
+    if (!shouldDeliver()) return
+    this.d.show({ 员工: id, 种类, 标题: `${this.d.nameOf(id)} · ${种类}`, 正文: clip(正文), 静音: 种类 !== '等你定', 序号 },
+      () => this.d.open(id, 序号), shouldDeliver)
   }
 
   /** 只有公开对话中实际出现了问询、结果，或需要用户处理的停顿，才发通知。 */

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, openSettings, type Launched } from './helpers'
+import { launch, openSettings, tmp, type Launched } from './helpers'
 
 // 问题池 #66 后续：真机 Antigravity 冷启动要 10 秒多，被 10 秒掐掉、从没存下数。
 // 改成：官方程序后台最多等 60 秒，查到就记旧数；页面上「查询中…」「更新中」10 秒内一定收起；查询时卡片底边一条按 10 秒走的细进度条。
@@ -111,25 +111,48 @@ test('P4 查询进行中回到窗口：不重新转圈计时、不再起程序',
 })
 
 test('P5 后台还在查时切页签再回来：进度条接着原来的起点走，10 秒（从开始查算）照样收起', async () => {
-  test.setTimeout(40_000)
-  L = await launch({ env: { FAKE_AGY_USAGE_DELAY: '14000', FAKE_AGY_LEFT: '62', FAKE_AGY_RESET: agyReset() } })
-  const s = await openQuota()
-  const t0 = Date.now()
+  const state = tmp('quota-progress')
+  const 可以回数 = path.join(state, 'agy-usage-ready')
+  L = await launch({ state, env: { FAKE_AGY_USAGE_READY_FILE: 可以回数, FAKE_AGY_LEFT: '62', FAKE_AGY_RESET: agyReset() } })
+  const s = await openSettings(L)
+  // 先暂停页面时钟，留出足够的安装余量，再由测试推进查询时间。
+  const now = Date.now()
+  await s.clock.install({ time: now - HOUR })
+  await s.clock.pauseAt(now)
+  const 额度 = s.getByRole('button', { name: '额度', exact: true })
+  const 用量 = s.getByRole('button', { name: '用量', exact: true })
   const agy = card(s, 'Antigravity')
+  const 进度 = agy.locator('.quota-progress i')
+
+  await 额度.click()
   await expect(agy).toContainText('查询中…')
-  await s.waitForTimeout(4000)
-  await s.getByRole('button', { name: '用量', exact: true }).click()
-  await s.getByRole('button', { name: '额度', exact: true }).click()
+  await expect(进度).toHaveCount(1)
+  await expect.poll(() => 数启动('agy')).toBe(1)
+  const { 查询起点 } = await s.evaluate(() => window.crewdeck.quotaPreview('agy'))
+  expect(查询起点).toBeDefined()
+
+  await 用量.click()
+  await s.clock.setSystemTime(查询起点! + 4000)
+  await 额度.click()
   await expect(agy).toContainText('查询中…')
-  // 已经查了 4 秒多：进度条不从 0 重走
+  await expect(进度).toHaveCSS('animation-delay', '-4s')
   expect(await 走到(s, 'Antigravity')).toBeGreaterThan(0.3)
-  await expect(agy).toContainText(还在后台查, { timeout: 10_500 - (Date.now() - t0) })
-  await expect(agy.locator('.quota-progress')).toHaveCount(0)
-  // 过了 10 秒再切回来：直接是收起的样子，不再转圈
-  await s.getByRole('button', { name: '用量', exact: true }).click()
-  await s.getByRole('button', { name: '额度', exact: true }).click()
+
+  // 从原查询起点算，少一毫秒仍在查询，到十秒才收起。
+  await s.clock.runFor(5999)
+  await expect(agy).toContainText('查询中…')
+  await expect(进度).toHaveCount(1)
+  await s.clock.runFor(1)
+  await expect(agy).toContainText(还在后台查)
+  await expect(进度).toHaveCount(0)
+
+  // 过了十秒再切回来，直接显示收起后的状态；放行后才显示查到的数。
+  await 用量.click()
+  await 额度.click()
   await expect(agy).toContainText(还在后台查)
   await expect(agy).not.toContainText('查询中…')
-  await expect(agy.locator('.quota-pct')).toHaveText('62%剩余', { timeout: 8000 })
+  await expect(进度).toHaveCount(0)
+  fs.writeFileSync(可以回数, '')
+  await expect(agy.locator('.quota-pct')).toHaveText('62%剩余')
   expect(数启动('agy')).toBe(1)
 })

@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { launch, openSettings, REPO, tmp, type Launched } from './helpers'
+import { acceptGuard } from '../../src/main/employees/guard'
+import { config, FAKE_CODEX, launch, openSettings, REPO, seedEmployee, tmp, type Launched } from './helpers'
 
 let L: Launched | undefined
 let out: string | undefined
@@ -31,6 +32,7 @@ test('A1 一条命令打出 Crewdeck.app：名字、图标、包里带着程序�
   const key = (k: string) => spawnSync('/usr/bin/plutil', ['-extract', k, 'raw', plist], { encoding: 'utf8' }).stdout.trim()
   expect(key('CFBundleName')).toBe('Crewdeck')
   expect(key('CFBundleDisplayName')).toBe('Crewdeck')
+  expect(key('CFBundleExecutable')).toBe('Crewdeck')
   expect(key('CFBundleIdentifier')).toBe('local.crewdeck.app')
   expect(key('CFBundleShortVersionString')).toBe(fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim())
   expect(fs.existsSync(path.join(app, 'Contents', 'Resources', key('CFBundleIconFile')))).toBe(true)
@@ -43,7 +45,8 @@ test('A1 一条命令打出 Crewdeck.app：名字、图标、包里带着程序�
   // 临时打包的位置都收拾干净了，只留这一份
   expect(fs.readdirSync(out).filter((x) => !x.startsWith('.DS'))).toEqual(['Crewdeck.app'])
 
-  L = await launch({ executablePath: path.join(app, 'Contents', 'MacOS', 'Electron') })
+  L = await launch({ executablePath: path.join(app, 'Contents', 'MacOS', key('CFBundleExecutable')) })
+  expect(await L.app.evaluate(({ app }) => app.isPackaged)).toBe(true)
   expect(fs.readFileSync(signLog, 'utf8').trim()).toBe('694CB8BE0F4B90B1CCD8747FD99314619A33EE10')
   const { page } = L
   await page.getByRole('button', { name: '建演练员工' }).click()
@@ -56,7 +59,7 @@ test('A2 重打时打包中途失败：原来那份照样能用', async () => {
   test.setTimeout(180000)
   out = tmp('pack')
   expect(pack().status).toBe(0)
-  const exe = path.join(out, 'Crewdeck.app', 'Contents', 'MacOS', 'Electron')
+  const exe = path.join(out, 'Crewdeck.app', 'Contents', 'MacOS', 'Crewdeck')
   expect(fs.existsSync(exe)).toBe(true)
   // 让生成图标那一步失败（找不到 sips）：打包中途失败
   const bad = pack(['--no-build'], { PACK_SIPS: '/nonexistent/sips' })
@@ -66,15 +69,20 @@ test('A2 重打时打包中途失败：原来那份照样能用', async () => {
   expect(fs.readdirSync(out).filter((x) => !x.startsWith('.DS'))).toEqual(['Crewdeck.app'])
 })
 
-test('A3 签名身份缺失时立即停止，保留原包', () => {
-  out = tmp('pack')
-  const prior = path.join(out, 'Crewdeck.app')
-  fs.mkdirSync(prior)
-  fs.writeFileSync(path.join(prior, '旧包'), '保留')
-  const bad = pack(['--no-build'], { PACK_TEST_IDENTITY: 'absent' })
-  expect(bad.status).not.toBe(0)
-  expect(bad.stderr).toContain('Crewdeck Local Signing')
-  expect(fs.readFileSync(path.join(prior, '旧包'), 'utf8')).toBe('保留')
+test('A3 缺固定签名身份时用真实临时签名，打出的应用能启动', async () => {
+  test.setTimeout(180000)
+  out = tmp('pack-no-signing-identity')
+  const signLog = path.join(tmp('sign'), 'signed-with.txt')
+  const result = pack(['--no-build'], { PACK_TEST_IDENTITY: 'absent', PACK_TEST_SIGN_LOG: signLog })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(result.stderr).toContain('没有固定证书，换新版后系统可能重新问授权')
+  const app = path.join(out, 'Crewdeck.app')
+  const signature = spawnSync('/usr/bin/codesign', ['-dv', app], { encoding: 'utf8' })
+  expect(signature.stderr).toContain('Signature=adhoc')
+  expect(fs.readFileSync(signLog, 'utf8').trim()).toBe('-')
+  expect(spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]).status).toBe(0)
+  L = await launch({ executablePath: path.join(app, 'Contents', 'MacOS', 'Crewdeck') })
+  await expect(L.page.getByRole('button', { name: '建演练员工' })).toBeVisible()
 })
 
 test('A4 发布 ZIP 和同版说明可用，解压后签名仍可验证', async () => {
@@ -94,6 +102,7 @@ test('A4 发布 ZIP 和同版说明可用，解压后签名仍可验证', async 
   const released = changelog.split(/^## /m).find((section) => section.startsWith(`${version} ·`))!
   const firstChange = released.split('\n').find((line) => line.startsWith('- '))!
   expect(notes).toContain(firstChange)
+  expect(notes).toContain('无需 Node.js、Xcode 命令行工具或本机签名证书')
 
   const extract = path.join(out, 'unzip')
   const zip = path.join(folder, `${release}.zip`)
@@ -102,7 +111,7 @@ test('A4 发布 ZIP 和同版说明可用，解压后签名仍可验证', async 
   expect(spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]).status).toBe(0)
   const next = version.replace(/\d+$/, (patch) => String(Number(patch) + 1))
   L = await launch({
-    executablePath: path.join(app, 'Contents', 'MacOS', 'Electron'),
+    executablePath: path.join(app, 'Contents', 'MacOS', 'Crewdeck'),
     env: { CREWDECK_TEST_RELEASE: JSON.stringify({ tag_name: 'v' + next }) }
   })
   await expect(L.page.getByRole('button', { name: '建演练员工' })).toBeVisible()
@@ -121,10 +130,54 @@ test('A5 发布模式拒绝未定版代码，不产出旧版 ZIP', () => {
   expect(fs.readdirSync(out)).toEqual([])
 })
 
-test('A6 只有一张同名新证书时拒绝换签', () => {
+test('A6 只有同名新证书时也用临时签名，避免换成另一张固定证书', () => {
+  test.setTimeout(180000)
   out = tmp('pack')
-  const result = pack(['--no-build'], { PACK_TEST_IDENTITY: 'replacement' })
-  expect(result.status).not.toBe(0)
-  expect(result.stderr).toContain('Crewdeck Local Signing')
-  expect(fs.readdirSync(out)).toEqual([])
+  const signLog = path.join(tmp('sign'), 'signed-with.txt')
+  const result = pack(['--no-build'], { PACK_TEST_IDENTITY: 'replacement', PACK_TEST_SIGN_LOG: signLog })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  const signature = spawnSync('/usr/bin/codesign', ['-dv', path.join(out, 'Crewdeck.app')], { encoding: 'utf8' })
+  expect(signature.stderr).toContain('Signature=adhoc')
+  expect(fs.readFileSync(signLog, 'utf8').trim()).toBe('-')
 })
+
+for (const [name, fixture, warning] of [
+  ['没有开发工具', { PACK_TEST_NO_TOOLS: '1' }, 'Xcode 命令行工具'],
+  ['缺 Node 头文件', { CREWDECK_NODE_INCLUDE: '/nonexistent/include/node' }, 'Node-API 头文件']
+] as const) {
+  test(`A7 ${name}时正常打包，应用设置显示通知和程序坞数字不可用`, async () => {
+    test.setTimeout(180000)
+    out = tmp('pack-no-native')
+    const result = pack([], { ...fixture })
+    expect(result.status, result.stdout + result.stderr).toBe(0)
+    expect(result.stderr).toContain(warning)
+    expect(result.stderr).toContain('系统通知授权和程序坞数字')
+    const app = path.join(out, 'Crewdeck.app')
+    expect(fs.existsSync(path.join(app, 'Contents', 'Frameworks', 'CrewdeckNotifications.node'))).toBe(false)
+    expect(spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]).status).toBe(0)
+    const root = tmp('root')
+    const state = tmp('state')
+    const bin = tmp('fake-bin')
+    fs.symlinkSync(FAKE_CODEX, path.join(bin, 'codex'))
+    fs.mkdirSync(path.join(root, '项目'))
+    for (const name of ['甲', '乙']) {
+      seedEmployee(root, name, config({ 名字: name, 工作目录: '{根}/项目' }), `我是${name}。`)
+      acceptGuard({ root, state }, name)
+    }
+    L = await launch({
+      root, state, executablePath: path.join(app, 'Contents', 'MacOS', 'Crewdeck'),
+      env: { CREWDECK_TEST: '0', PATH: bin + path.delimiter + process.env.PATH }
+    })
+    const settings = await openSettings(L)
+    await settings.getByRole('button', { name: '通知', exact: true }).click()
+    await expect(settings.getByText('当前安装包不支持系统通知和程序坞数字')).toBeVisible()
+    await expect(settings.getByRole('button', { name: '允许通知', exact: true })).toHaveCount(0)
+    const dockBadge = settings.getByRole('switch', { name: '程序坞数字' })
+    await expect(dockBadge).toBeDisabled()
+    await expect(dockBadge).toHaveAttribute('aria-checked', 'false')
+    await expect(settings.getByText('不可用', { exact: true })).toHaveCount(3)
+    await L.page.locator('.row[data-emp="乙"]').click()
+    await L.page.evaluate(() => window.crewdeck.send('甲', '你好'))
+    await expect(L.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
+  })
+}

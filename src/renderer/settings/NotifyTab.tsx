@@ -22,8 +22,13 @@ const PERMISSION = {
   },
   unknown: {
     title: '还没向系统申请发通知',
-    detail: '点一下「允许通知」触发系统授权弹窗，之后就能正常收到横幅',
+    detail: '第一次有事叫你时，macOS 会询问。也可以现在点「允许通知」。',
     label: '允许通知', action: 'request'
+  },
+  unavailable: {
+    title: '当前安装包不支持系统通知和程序坞数字',
+    detail: '应用内未读提醒照常。从源码打包时，装好 Xcode 命令行工具并准备 Node 头文件后重新打包。',
+    label: undefined, action: undefined
   }
 } as const
 
@@ -54,7 +59,7 @@ function StatusIcon({ status }: { status: NotifyPermission }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
       {status === 'allowed' && <path d="m3.5 8.5 3 3 6-7" />}
-      {status === 'denied' && <path d="M8 4v4.5m0 3v.1" />}
+      {(status === 'denied' || status === 'unavailable') && <path d="M8 4v4.5m0 3v.1" />}
       {status === 'unknown' && <path d="M8 2.5a3.5 3.5 0 0 0-3.5 3.6v3L3 11h10l-1.5-1.9v-3A3.5 3.5 0 0 0 8 2.5ZM6.5 13a1.6 1.6 0 0 0 3 0" />}
     </svg>
   )
@@ -119,6 +124,8 @@ export function NotifyTab() {
   }
 
   const status = permission && PERMISSION[permission]
+  const action = status && status.action
+  const unavailable = permission === 'unavailable'
   return (
     <>
       <div className="sw-head"><h2>通知</h2></div>
@@ -130,38 +137,41 @@ export function NotifyTab() {
               <strong>{status.title}</strong>
               <span>{status.detail}</span>
             </div>
-            <button className={`btn${permission === 'unknown' ? ' primary' : ''}`} disabled={busy} onClick={async () => {
+            {action && <button className={`btn${permission === 'unknown' ? ' primary' : ''}`} disabled={busy} onClick={async () => {
               setBusy(true)
               setPermissionError(undefined)
               try {
-                setPermission(await api.notificationAction(status.action))
+                setPermission(await api.notificationAction(action))
               } catch (error) {
                 setPermissionError(errorText(error))
               } finally {
                 setBusy(false)
               }
-            }}>{status.label}</button>
+            }}>{status.label}</button>}
           </div>
         )}
         {permissionError && <div className="bad-text" role="status">{permissionError}</div>}
         <section className="quota-cards" aria-labelledby="notify-when">
           <h3 className="quota-cards-title" id="notify-when">什么时候叫你</h3>
           <div className="quota-cards-grid">
-            {CARDS.map(({ key, title, description, foot }) => (
-              <section className={`quota-card notify-card${value?.[key] ? ' enabled' : ''}`} key={key}>
-                <div className="notify-card-top">
-                  <h4>{title}</h4>
-                  <button type="button" role="switch" aria-checked={!!value?.[key]} aria-label={title}
-                    className={`sw${value?.[key] ? ' on' : ''}`} disabled={!value} onClick={() => void change(key)} />
-                </div>
-                <Preview kind={key} />
-                <p>{description}</p>
-                <div className="notify-card-foot">
-                  <span className={`notify-chip${key === '问了你' ? ' accent' : ''}`}>{foot}</span>
-                  {value && <span>{value[key] ? '已开启' : '已关闭'}</span>}
-                </div>
-              </section>
-            ))}
+            {CARDS.map(({ key, title, description, foot }) => {
+              const enabled = !unavailable && !!value?.[key]
+              return (
+                <section className={`quota-card notify-card${enabled ? ' enabled' : ''}`} key={key}>
+                  <div className="notify-card-top">
+                    <h4>{title}</h4>
+                    <button type="button" role="switch" aria-checked={enabled} aria-label={title}
+                      className={`sw${enabled ? ' on' : ''}`} disabled={!value || unavailable} onClick={() => void change(key)} />
+                  </div>
+                  <Preview kind={key} />
+                  <p>{description}</p>
+                  <div className="notify-card-foot">
+                    <span className={`notify-chip${key === '问了你' ? ' accent' : ''}`}>{foot}</span>
+                    {(unavailable || value) && <span>{unavailable ? '不可用' : enabled ? '已开启' : '已关闭'}</span>}
+                  </div>
+                </section>
+              )
+            })}
           </div>
         </section>
         {settingsError && <div className="bad-text" role="status">{settingsError}</div>}

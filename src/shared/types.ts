@@ -313,7 +313,7 @@ export interface EmployeeDetail {
 }
 
 /** 什么时候叫你（设置里的四个开关，默认全开；存在 Crewdeck 自己的设置里）。 */
-export type NotifyPermission = 'allowed' | 'denied' | 'unknown'
+export type NotifyPermission = 'allowed' | 'denied' | 'unknown' | 'unavailable'
 
 export interface NotifySettings {
   问了你: boolean

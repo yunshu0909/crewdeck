@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { app, Notification, shell } from 'electron'
@@ -18,33 +19,35 @@ export class SystemNotify {
 
   constructor(private test: boolean) {
     if (!test && app.isPackaged && process.platform === 'darwin') {
+      const addon = path.join(process.resourcesPath, '..', 'Frameworks', 'CrewdeckNotifications.node')
+      if (!existsSync(addon)) return // 打包时可能没有开发工具或 Node-API 头文件。
       try {
-        this.bridge = createRequire(import.meta.url)(path.join(process.resourcesPath, '..', 'Frameworks', 'CrewdeckNotifications.node')) as PermissionBridge
+        this.bridge = createRequire(import.meta.url)(addon) as PermissionBridge
       } catch (error) {
-        console.error('[crewdeck] macOS 通知权限模块加载失败', (error as Error).message)
+        console.warn('[crewdeck] macOS 通知权限模块加载失败', (error as Error).message)
       }
     }
   }
 
   setDockBadge(count: number): void {
-    if (this.test) return
-    if (this.bridge) this.bridge.setDockBadge(count)
-    else app.dock?.setBadge(count > 0 ? String(count) : '')
+    this.bridge?.setDockBadge(count)
   }
 
   async permission(): Promise<NotifyPermission> {
     if (this.test) return 'allowed'
-    if (!this.bridge) throw new Error('请在打包的 Crewdeck 中检查系统通知权限')
+    if (!this.bridge) return 'unavailable'
     const native = await new Promise<number>((resolve) => this.bridge!.status(resolve))
     if (native === 0) return 'unknown' // UNAuthorizationStatusNotDetermined
     if (native === 2 || native === 3 || native === 4) return 'allowed'
     return 'denied'
   }
 
-  private async request(): Promise<NotifyPermission> {
-    if (!this.bridge) return this.permission()
+  private async requestIfUnknown(): Promise<NotifyPermission> {
     try {
-      await new Promise<void>((resolve, reject) => this.bridge!.request((error) => error ? reject(new Error(error)) : resolve()))
+      const state = await this.permission()
+      const bridge = this.bridge
+      if (state !== 'unknown' || !bridge) return state
+      await new Promise<void>((resolve, reject) => bridge.request((error) => error ? reject(new Error(error)) : resolve()))
       return await this.permission()
     } finally {
       this.asking = undefined
@@ -52,8 +55,9 @@ export class SystemNotify {
   }
 
   async action(action: unknown): Promise<NotifyPermission> {
+    if (action === 'request') return (this.asking ??= this.requestIfUnknown())
     const state = await this.permission()
-    if (action === 'request' && state === 'unknown') return (this.asking ??= this.request())
+    if (state === 'unavailable') return state
     if (action === 'settings' && !this.test) await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
     if (action === 'test' && state === 'allowed' && !this.test) {
       await this.deliver(undefined, 'Crewdeck', '你收到 Crewdeck 的测试通知了', true)
@@ -61,15 +65,15 @@ export class SystemNotify {
     return state
   }
 
-  show(n: Shown, identity: string | undefined, click: () => void): void {
-    if (this.test) return
+  show(n: Shown, identity: string | undefined, click: () => void, shouldDeliver: () => boolean): void {
+    if (!this.bridge) return
     const id = createHash('sha256').update(JSON.stringify([n.员工, identity])).digest('hex')
-    void this.deliver(id, n.标题, n.正文, n.静音, click).catch((error: Error) => {
+    void this.deliver(id, n.标题, n.正文, n.静音, click, shouldDeliver).catch((error: Error) => {
       console.error('[crewdeck] macOS 通知发送失败', error.message)
     })
   }
 
-  private async deliver(id: string | undefined, title: string, body: string, silent: boolean, click?: () => void): Promise<void> {
+  private async deliver(id: string | undefined, title: string, body: string, silent: boolean, click?: () => void, shouldDeliver?: () => boolean): Promise<void> {
     // 授权查询还没回来时，同一员工可能又发了消息。最新一条接过上一条横幅的引用。
     const previous = id === undefined ? undefined : this.notes.get(id)
     const current: { note?: Notification } = { note: previous?.note }
@@ -78,7 +82,10 @@ export class SystemNotify {
       if (id !== undefined && this.notes.get(id) === current) this.notes.delete(id)
     }
     try {
-      if (await this.permission() !== 'allowed' || (id !== undefined && this.notes.get(id) !== current)) {
+      const permission = id === undefined
+        ? await this.permission()
+        : await (this.asking ??= this.requestIfUnknown())
+      if (permission !== 'allowed' || (id !== undefined && this.notes.get(id) !== current) || shouldDeliver?.() === false) {
         forget()
         return
       }

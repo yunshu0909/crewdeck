@@ -350,12 +350,12 @@ function start(): void {
     },
     settings: () => readNotify(place.state),
     nameOf,
-    show: (n, onClick) => {
+    show: (n, onClick, shouldDeliver) => {
       const identity = conversationIdentity(n.员工)
       const click = () => identity && conversationIdentity(n.员工) === identity ? onClick() : showWindow()
       lastNotice = click
       noteLog({ 通知: n })
-      systemNotify.show(n, identity, click)
+      systemNotify.show(n, identity, click, shouldDeliver)
     },
     badge: (n) => {
       noteLog({ 程序坞: n })
