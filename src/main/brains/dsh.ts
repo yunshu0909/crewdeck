@@ -7,6 +7,7 @@ import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import { DSH_DEFAULT_MODEL, DSH_OFFICIAL, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
+import { freshHandoff } from './types'
 import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, DshJobChange, StartOptions, StepKind } from './types'
 import type { WatchProcess } from '../tasks/processes'
 
@@ -186,7 +187,8 @@ export class DshBrain implements Brain {
   private tools = new Map<string, Json>() // 先报的工具调用：toolCallId → 它的样子（命令、文件、理由）
   private msgs = new Map<string, string>() // 这一轮还没说完的话：messageId → 字
   private sessionId?: string
-  private prefix?: string // 新会话第一句前面要带的员工说明
+  private prefix?: string
+  private handoffRecipient?: string // 新会话第一句前面要带的员工说明
   private turnId?: string
   private turnSeq = 0
   private inst = ++instanceSeq
@@ -399,6 +401,7 @@ export class DshBrain implements Brain {
       版本: await this.version(),
       登录,
       目录已加载: false,
+      ...(this.defaultRead !== 'fail' ? { 默认模型: this.defaultKey() } : {}),
       计费: '按量扣钱',
       ...(登录 === '没登录' ? {} : { 可选模型: [] })
     }
@@ -517,6 +520,7 @@ export class DshBrain implements Brain {
     if (this.probePromise) await this.probePromise.catch(() => undefined)
     if (!this.proc) await this.open()
     this.cwd = o.cwd
+    this.handoffRecipient = o.handoffRecipient
     if (o.resume && this.probeResume === o.resume) {
       // 选中员工时已经接回旧会话拿过目录：这一句直接用，不再接一次
       this.sessionId = o.resume
@@ -536,7 +540,7 @@ export class DshBrain implements Brain {
         this.applyConfigState(state)
         return { sessionId: o.resume, resumed: true }
       } catch (err) {
-        if (o.confirmResume) {
+        if (o.confirmResume || o.prepareHandoffIfNew || o.requireResume) {
           const message = (err as Error).message.replace(/^Invalid params: /, '')
           // Crewdeck 的存档号只来自本地的 ACP 主会话，子代理不会写进这里。
           if (!/^session not found$/i.test(message) && message !== `session is not resumable: ${o.resume}`) throw err
@@ -545,7 +549,8 @@ export class DshBrain implements Brain {
         this.resuming = false
       }
     }
-    const handoff = o.handoffPending ?? o.handoffIfNew
+    if (o.requireResume) throw new Error('原来的会话接不上了')
+    const handoff = await freshHandoff(o)
     const prefix = handoff ? `${o.instructions}\n\n${handoff}` : o.instructions // 它没有会话级说明参数：放在第一句前面
     // 选中员工时已经开过空会话：第一句直接用它，不另开
     if (this.probeSessionId && this.probeCwd === o.cwd) {
@@ -628,6 +633,7 @@ export class DshBrain implements Brain {
       版本: this.infoCache.版本,
       登录: this.infoCache.登录,
       目录已加载: true,
+      默认模型: this.defaultRead !== 'fail' ? this.defaultKey() : undefined,
       计费: billingOf(provider),
       ...(this.actualModel ? { 模型: this.actualModel } : {}),
       // 实际在用这一档（还没开会话时不知道）；显式写 undefined 让 relay 合并时清掉旧的
@@ -752,6 +758,13 @@ export class DshBrain implements Brain {
     const turnId = `dsh-${this.inst}-${++this.turnSeq}`
     this.turnId = turnId
     this.stopping = false
+    const recipient = this.actualProvider === DSH_PROVIDER ? 'official' : this.actualKey
+    if (this.prefix && this.handoffRecipient && recipient !== this.handoffRecipient) {
+      // 它的实时默认或下架回退可能已换成另一家；旧说明和交接一起留在本机。
+      this.prefix = undefined
+      this.handoffRecipient = undefined
+      this.emit({ t: 'handoff-skipped' })
+    }
     const prefix = this.prefix
     const said = composeText(text, files)
     const body = prefix ? `${prefix}\n\n---\n\n${said}` : said

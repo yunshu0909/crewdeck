@@ -8,7 +8,7 @@ const api: CrewdeckApi = {
   boot: () => ipcRenderer.invoke('crewdeck:boot'),
   list: () => ipcRenderer.invoke('crewdeck:list'),
   setEmployeeOrder: (ids) => ipcRenderer.invoke('crewdeck:reorder', ids),
-  detail: (id) => ipcRenderer.invoke('crewdeck:detail', id),
+  detail: (id, seq) => ipcRenderer.invoke('crewdeck:detail', id, seq),
   send: (id, text, files) => ipcRenderer.invoke('crewdeck:send', id, text, files),
   submit: (id, text, files) => ipcRenderer.invoke('crewdeck:submit', id, text, files),
   queueAction: (id, key, action) => ipcRenderer.invoke('crewdeck:queue-action', id, key, action),
@@ -42,7 +42,8 @@ const api: CrewdeckApi = {
   answer: (id, card, a) => ipcRenderer.invoke('crewdeck:answer', id, card, a),
   pickChoice: (id, 序号, answers) => ipcRenderer.invoke('crewdeck:pick-choice', id, 序号, answers),
   stop: (id) => ipcRenderer.invoke('crewdeck:stop', id),
-  switchBrain: (id, to) => ipcRenderer.invoke('crewdeck:switch', id, to),
+  switchOptions: (id, to) => ipcRenderer.invoke('crewdeck:switch-options', id, to),
+  switchBrain: (id, to, setting) => ipcRenderer.invoke('crewdeck:switch', id, to, setting),
   setBrainSetting: (id, brain, s) => ipcRenderer.invoke('crewdeck:brain-setting', id, brain, s),
   handoff: (id, file) => ipcRenderer.invoke('crewdeck:handoff', id, file),
   settings: () => ipcRenderer.invoke('crewdeck:settings'),
@@ -68,11 +69,15 @@ const api: CrewdeckApi = {
     return () => ipcRenderer.removeListener('crewdeck:quota-invalid', fn)
   },
   about: () => ipcRenderer.invoke('crewdeck:about'),
+  latestRelease: () => ipcRenderer.invoke('crewdeck:latest-release'),
+  openLatestRelease: () => ipcRenderer.invoke('crewdeck:open-latest-release'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),
   older: (id, before) => ipcRenderer.invoke('crewdeck:older', id, before),
   hired: () => ipcRenderer.invoke('crewdeck:hired'),
   setSettings: (s) => ipcRenderer.invoke('crewdeck:set-settings', s),
+  notificationPermission: () => ipcRenderer.invoke('crewdeck:notification-permission'),
+  notificationAction: (action) => ipcRenderer.invoke('crewdeck:notification-action', action),
   onLive: (cb) => {
     const fn = (_e: unknown, l: Live) => cb(l)
     ipcRenderer.on('crewdeck:live', fn)

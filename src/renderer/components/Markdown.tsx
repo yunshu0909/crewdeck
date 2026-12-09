@@ -2,12 +2,12 @@ import { createContext, useContext, type ReactNode } from 'react'
 import { parseInline, parseMarkdown, type Block, type Inline } from '../../shared/markdown'
 
 // 员工的话按 Markdown 排版：拆成数据再画成 React 元素，不插网页代码。
-// 链接不让页面自己跳：点了交给主进程——网页用浏览器打开，本机文件在访达里定位。
+// 链接不让页面自己跳：点了交给主进程——网页用浏览器打开，本机图片用系统看图程序打开，其余本机文件在访达里定位。
 
 /** 这段话是哪个员工的（点验收页链接时，在它的对话里记一笔你看的是哪一版）。 */
 export const LinkOwner = createContext<string | undefined>(undefined)
 type Open = (href: string) => void
-/** 点链接怎么办：窗口外层（员工的话）和文件卡各给一个；没给就交给主进程（网页浏览器开，本机文件访达里定位）。 */
+/** 点链接怎么办：窗口外层（员工的话）和文件卡各给一个；没给就交给主进程（网页浏览器开，本机图片给系统看图程序，其余本机文件访达里定位）。 */
 export const LinkHandler = createContext<((href: string, id?: string) => void) | undefined>(undefined)
 const opener =
   (id: string | undefined, handler: ((href: string, id?: string) => void) | undefined): Open =>

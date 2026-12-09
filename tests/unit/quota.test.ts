@@ -149,8 +149,8 @@ describe('Antigravity：agy usage', () => {
   it('R7 前面带「Quota:」、多组模型时窗口名带组名', () => {
     const ws = parseAgyUsage('Quota:\nGemini Models\tWeekly Limit Remaining\t62%\t2026-12-13T08:29:06Z\nClaude Models\tDaily Limit Remaining\t5%\t2026-12-07T00:00:00Z\n')
     expect(ws.map((w) => [w.名, w.剩])).toEqual([
-      ['Gemini Models · 每周', 62],
-      ['Claude Models · 每天', 5]
+      ['Gemini 模型 · 每周', 62],
+      ['Claude 模型 · 每天', 5]
     ])
   })
 
@@ -333,7 +333,7 @@ describe('打开页面时查（替身）', () => {
     delete e.CREWDECK_BRAIN_AGY
     expect(await quotaOf('agy', { env: e })).toEqual({ 状态: '没装' })
     expect(await quotaOf('dsh', { env: e })).toEqual({ 状态: '没装' })
-    expect(await quotaOf('dsh', { env: { ...e, CREWDECK_BRAIN_DSH: FAKE_AGY } })).toEqual({ 状态: '按量' })
+    expect(await quotaOf('dsh', { env: { ...e, CREWDECK_BRAIN_DSH: FAKE_AGY } })).toEqual({ 状态: '不查', 计费: '不知道' })
     expect(await quotaOf('nope', { env: e })).toEqual({ 状态: '没装' })
   })
 

@@ -1,6 +1,7 @@
 import type { BrainId, MessageChoice } from '../../shared/types'
 import type { AttachFile } from './attach'
 import type { BrainSetting } from '../employees/brain-settings'
+import type { HandoffRequest } from '../handoff/official'
 
 // 大脑接头共用的约定：接头把各家自己的格式翻成这几种，带话的只认这几种。
 
@@ -81,6 +82,7 @@ export type BrainEvent =
   | { t: 'delisted'; 模型?: string; 思考?: string }
   /** 接上的会话其实已经没了（起来后才报找不到）：丢掉旧会话号，下一句新开一段、带交接要点。 */
   | { t: 'session-lost' }
+  | { t: 'handoff-skipped' }
 
 export interface StartOptions {
   cwd: string
@@ -94,10 +96,18 @@ export interface StartOptions {
   思考?: string
   /** 新开会话（不是接上旧的）时要一起交给它的交接要点。 */
   handoffIfNew?: string
+  /** 只有确定要新开，且还没接到新会话的首轮说明时才取交接。 */
+  prepareHandoffIfNew?: () => Promise<string | undefined>
   /** 点选项答回原会话：只许接上这个会话，接不上就报错，不许悄悄新开一段。 */
   requireResume?: string
   /** 换大脑时写的、还没交到新大脑手里的交接：新开、接上旧会话都带。 */
   handoffPending?: string
+  /** 首发前仍须核对的供应商和模型。 */
+  handoffRecipient?: string
+}
+
+export async function freshHandoff(o: StartOptions): Promise<string | undefined> {
+  return o.handoffPending ?? (await o.prepareHandoffIfNew?.()) ?? o.handoffIfNew
 }
 
 /** 原会话明确缺失，待发的话还没执行。 */
@@ -135,6 +145,8 @@ export interface Brain {
   setTurnSettings?(settings: BrainSetting, stopped: () => boolean): Promise<void> | void
   /** 说一句；files 是你附的图片和文件（大脑能直接看图的交图，其余把位置写进话里）。 */
   send(text: string, files?: AttachFile[]): Promise<SendReceipt>
+  /** 在独立只读轮里写交接，指定会话时只接这一个。 */
+  draftHandoff?(prompt: string, request: HandoffRequest): Promise<string | undefined>
   interrupt(): Promise<void>
   /** 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。 */
   steer?(text: string): Promise<void>

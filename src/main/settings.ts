@@ -3,10 +3,10 @@ import path from 'node:path'
 import type { NotifySettings } from '../shared/types'
 
 // Crewdeck 自己的设置（设计规范 7.5、10 节）：什么时候叫你。存在 Crewdeck 状态目录的「设置.json」，不写员工文件夹。
-// 读不出、坏了当默认（全开）；只认这四个开关。
+// 读不出、坏了当默认（全开）；只认这三个开关。
 
 const FILE = '设置.json'
-export const DEFAULT_NOTIFY: NotifySettings = { 问了你: true, 做完了: true, 出错: true, 程序坞: true }
+export const DEFAULT_NOTIFY: NotifySettings = { 问了你: true, 做完了: true, 程序坞: true }
 const KEYS = Object.keys(DEFAULT_NOTIFY) as Array<keyof NotifySettings>
 
 function clean(v: unknown, base: NotifySettings): NotifySettings {
@@ -23,7 +23,7 @@ export function readNotify(state: string): NotifySettings {
   }
 }
 
-/** 存通知开关（只认四个开关，别的不收）；先写临时文件再改名。返回存下的那份。 */
+/** 存通知开关（只认三个开关，别的不收）；先写临时文件再改名。返回存下的那份。 */
 export function writeNotify(state: string, v: unknown): NotifySettings {
   const next = clean(v, readNotify(state))
   let all: Record<string, unknown> = {}

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, tmp, type Launched } from './helpers'
 
 // #47 模型下拉每一项都带实际版本号：从本机 Claude Code 的会话记录里认出来，重启后不发话也有
 
@@ -39,6 +39,7 @@ async function firstRun(env: Record<string, string>) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await brain(page).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   return app
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, openSettings, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, openSettings, tmp, type Launched } from './helpers'
 
 // 问题池 #62 额度页：设置窗口左栏「用量」下面一项「额度」，一家一张卡（定稿：额度设计/定稿/）。
 // 数据都来自替身：假 Claude 干活时吐 rate_limit_event、假 Codex 回 account/rateLimits/read、假 agy 跑 usage。
@@ -34,7 +34,7 @@ function claudeRate(five: number, week: number) {
 async function openQuota(): Promise<Page> {
   const settings = await openSettings(L!)
   const nav = settings.locator('.sw-nav button')
-  await expect(nav).toHaveText(['用量', '额度', '模型接入', '通知', '键盘', '关于'])
+  await expect(nav).toHaveText(['用量', '额度', '模型接入', '通知', '关于'])
   await settings.getByRole('button', { name: '额度', exact: true }).click()
   await expect(settings.locator('.sw-head h2')).toHaveText('额度')
   return settings
@@ -68,6 +68,7 @@ test('Q1 正常：Claude 两行（干活时报）、Codex 大字 Pro Lite、Anti
   await page.getByRole('button', { name: '建演练员工' }).click()
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await page.getByLabel('输入框').fill('你好')
   await page.getByLabel('输入框').press('Enter')
@@ -99,7 +100,8 @@ test('Q1 正常：Claude 两行（干活时报）、Codex 大字 Pro Lite、Anti
 
   await expect(s.locator('.quota-payg')).toContainText('DeepSeek Harness')
   await expect(s.locator('.quota-payg')).toContainText('按量付费')
-  await expect(s.locator('.quota-payg')).toContainText('没有额度，按量付费，余额看 DeepSeek 或千帆控制台')
+  await expect(s.locator('.quota-payg')).toContainText('默认按量付费，余额看 DeepSeek 控制台')
+  await expect(s.locator('.quota-payg')).not.toContainText('没有额度')
   // 条长 = 剩余：同一卡里剩 70 和剩 95 的条实际宽度不同，和底槽成比例
   const widths = await claude.locator('.quota-win').evaluateAll((ws) =>
     ws.map((w) => (w.querySelector('.quota-bar-fill') as HTMLElement).getBoundingClientRect().width / (w.querySelector('.quota-bar') as HTMLElement).getBoundingClientRect().width)
@@ -427,17 +429,17 @@ test('Q17 多组 Antigravity：窗口一直开着时后台更新/失败都不抹
   })
   const s = await openQuota()
   const agy = card(s, 'Antigravity')
-  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini Models · 每周', 'Claude Models · 每天'])
+  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini 模型 · 每周', 'Claude 模型 · 每天'])
   await expect(agy.locator('.quota-win-val').first()).toContainText('62%')
 
   await s.waitForTimeout(1600)
   fs.writeFileSync(emptyFile, '1')
   await s.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(agy.locator('.quota-src')).toHaveText(/^上次查于 .* 更新中$/)
-  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini Models · 每周', 'Claude Models · 每天'])
+  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini 模型 · 每周', 'Claude 模型 · 每天'])
 
   await expect(agy.locator('.quota-src')).toHaveText(/^\d\d:\d\d 查的$/, { timeout: 15000 })
-  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini Models · 每周', 'Claude Models · 每天'])
+  await expect(agy.locator('.quota-win-lab')).toHaveText(['Gemini 模型 · 每周', 'Claude 模型 · 每天'])
   await expect(agy.locator('.quota-win-val').first()).toContainText('62%')
 })
 
@@ -450,6 +452,7 @@ test('Q18 员工用 Claude Code 报了新额度：设置窗口停在额度页，
   await page.getByRole('button', { name: '建演练员工' }).click()
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await page.getByLabel('输入框').fill('你好')
   await page.getByLabel('输入框').press('Enter')

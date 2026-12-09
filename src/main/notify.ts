@@ -1,152 +1,208 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { NotifySettings, TurnOutcome } from '../shared/types'
+import type { TaskReport } from './tasks/scheduler'
 import { rootKey, type Place } from './paths'
-
-// 通知、没看的点、程序坞数字（设计规范 10 节）。只管「该不该、记下谁没看」，真弹通知、改程序坞由调用方给的两个口子做
-// （测试模式下写进记录文件），这里不碰 Electron，单元测试可以直接调。
 
 const FILE = '没看.json'
 
-export type NotifyKind = '问了你' | '做完了' | '出错'
+export type NotifyKind = '等你定' | '做完了' | '例行'
 
 export interface Shown {
   员工: string
   种类: NotifyKind
   标题: string
   正文: string
+  静音: boolean
+  序号?: number
 }
+
+type Item = { id: string; key: string; kind: 'reply' | 'choice' | 'blocked' | 'card' | 'done' }
+type Saved = { unseen: string[]; items: Item[] }
 
 export interface NotifyDeps {
   place: Place
-  /** 现在的通知开关（每次现读，你在设置里改了马上算数）。 */
   settings: () => NotifySettings
-  /** 员工的名字（标题用）。 */
   nameOf: (id: string) => string
-  /** 真弹一条系统通知；点了它调 onClick。 */
   show: (n: Shown, onClick: () => void) => void
-  /** 名册里现在有没有这个员工（数字和名单只算有的：移走、改名的不留一个清不掉的点）。 */
   exists?: (id: string) => boolean
-  /** 改程序坞上的数字（0 就是不显示）。 */
   badge: (n: number) => void
-  /** 没看的名单变了：推给窗口。 */
   changed: (ids: string[]) => void
-  /** 点了通知：窗口回到前面、跳到那位员工。 */
-  open: (id: string) => void
+  open: (id: string, seq?: number) => void
 }
 
-/** 通知正文：压成一行，最多 120 个字。 */
+export type TurnNotice = { seq?: number; choice?: boolean; routine?: string; reports?: TaskReport[] }
+
+/** 需要用户完成一步才能继续，也属于待回，即使员工用了陈述句。 */
+export const explicitHelp = (line: string): boolean =>
+  /^\s*(?:请你|需要你|得你|麻烦你|请老板|需要老板).{0,28}(?:拍板|选一个|选定|确认|登录|授权|回复|批准|提供)/.test(line)
+
 export function clip(text: string, max = 120): string {
-  const one = text.replace(/\s+/g, ' ').trim()
-  return Array.from(one).length > max ? `${Array.from(one).slice(0, max - 1).join('')}…` : one
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
 }
 
 export class Notifier {
   private unseen: Set<string>
-  /** 窗口在看谁、窗口在不在前面。 */
+  private items: Item[]
   private viewing: { id?: string; focused: boolean } = { focused: false }
+  private lastTurn = new Map<string, number>()
+  private serial = 0
 
   constructor(private d: NotifyDeps) {
-    this.unseen = new Set(this.read())
+    const data = this.read()[rootKey(d.place)] as Partial<Saved> | string[] | undefined
+    // 旧版只记录了哪些员工没看，保留侧栏点。逐件数字从新记录开始算。
+    const ids = Array.isArray(data) ? data : data?.unseen
+    this.unseen = new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [])
+    this.items = Array.isArray((data as Partial<Saved>)?.items)
+      ? (data as Saved).items.filter((item) => item && typeof item.id === 'string' && typeof item.key === 'string' && ['reply', 'choice', 'blocked', 'done'].includes(item.kind))
+      : []
   }
 
-  private read(): string[] {
+  private read(): Record<string, unknown> {
     try {
-      const all = JSON.parse(fs.readFileSync(path.join(this.d.place.state, FILE), 'utf8')) as Record<string, unknown>
-      const key = rootKey(this.d.place)
-      const mine = Object.hasOwn(all, key) ? all[key] : undefined
-      return Array.isArray(mine) ? mine.filter((x): x is string => typeof x === 'string') : []
+      const value: unknown = JSON.parse(fs.readFileSync(path.join(this.d.place.state, FILE), 'utf8'))
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
     } catch {
-      return [] // 没有或坏了：当没有没看的
+      // 第一次打开还没有文件。
     }
+    return {}
   }
 
   private save(): void {
     try {
-      let all: Record<string, unknown> = {}
-      try {
-        const o = JSON.parse(fs.readFileSync(path.join(this.d.place.state, FILE), 'utf8')) as unknown
-        if (o && typeof o === 'object' && !Array.isArray(o)) all = o as Record<string, unknown>
-      } catch {
-        all = {}
-      }
-      const key = rootKey(this.d.place)
+      const data: Saved = { unseen: [...this.unseen], items: this.items }
+      const all = { ...this.read(), [rootKey(this.d.place)]: data }
       fs.mkdirSync(this.d.place.state, { recursive: true })
       const target = path.join(this.d.place.state, FILE)
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries([...Object.entries(all).filter(([k]) => k !== key), [key, [...this.unseen]]])))
+      const tmp = `${target}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(all))
       fs.renameSync(tmp, target)
     } catch {
-      // 记不下：这次打开期间照样显示，重开后点没了
+      // 写不进去时，这次打开期间仍按内存里的记录显示。
     }
   }
 
-  /** 没看的员工（窗口打开时取一次）。 */
   list(): string[] {
-    return [...this.unseen].filter((id) => !this.d.exists || this.d.exists(id))
+    return [...this.unseen].filter((id) => this.d.exists?.(id) ?? true)
   }
 
-  /** 你正看着它：窗口在前面、选中的是它。 */
   private watching(id: string): boolean {
     return this.viewing.focused && this.viewing.id === id
   }
 
-  private refresh(): void {
-    this.d.badge(this.d.settings().程序坞 ? this.list().length : 0)
+  settingsChanged(): void {
+    this.d.badge(this.d.settings().程序坞 ? this.items.filter(({ id }) => this.d.exists?.(id) ?? true).length : 0)
+  }
+
+  private changed(): void {
+    this.save()
+    this.settingsChanged()
     this.d.changed(this.list())
   }
 
-  /** 窗口告诉主进程在看谁、窗口在不在前面；看着的那位清掉没看。 */
   setViewing(id: string | undefined, focused: boolean): void {
-    this.viewing = { ...(id ? { id } : {}), focused }
-    if (id && focused && this.unseen.delete(id)) {
-      this.save()
-      this.refresh()
-    } else this.d.badge(this.d.settings().程序坞 ? this.list().length : 0) // 开关变了也跟着
+    this.viewing = { id, focused }
+    if (!id || !focused) return this.settingsChanged()
+    const unseen = this.unseen.delete(id)
+    if (!this.remove(id, (item) => item.kind === 'done') && unseen) this.changed()
   }
 
-  /** 设置里的开关变了：程序坞数字跟着。 */
-  settingsChanged(): void {
-    this.d.badge(this.d.settings().程序坞 ? this.list().length : 0)
-  }
-
-  /** 员工说了新的话、挂出卡：你没在看它就记没看。 */
   touched(id: string): void {
     if (this.watching(id) || this.unseen.has(id)) return
     this.unseen.add(id)
-    this.save()
-    this.refresh()
+    this.changed()
   }
 
-  /** 这员工没了（入职前的同名、删了）：清掉它的没看。 */
+  private remove(id: string, match: (item: Item) => boolean): boolean {
+    const remaining = this.items.filter((item) => item.id !== id || !match(item))
+    if (remaining.length === this.items.length) return false
+    this.items = remaining
+    this.changed()
+    return true
+  }
+
   forget(id: string): void {
-    if (this.unseen.delete(id)) {
-      this.save()
-      this.refresh()
+    this.lastTurn.delete(id)
+    const unseen = this.unseen.delete(id)
+    if (!this.remove(id, () => true) && unseen) this.changed()
+  }
+
+  /** 明确选了哪道题就扣哪道。自由打字按这句之前最新的一件待回计算。 */
+  replied(id: string, seq?: number, through = Infinity): void {
+    if (seq !== undefined) {
+      this.remove(id, (item) => item.kind === 'choice' && item.key === String(seq))
+      return
     }
+    const latest = this.items.findLast((item) =>
+      item.id === id && (item.kind === 'reply' || item.kind === 'choice') &&
+      (through === Infinity || Number(item.key) <= through)
+    )
+    if (latest) this.remove(id, (item) => item === latest)
   }
 
-  /** 要不要弹、弹什么：照开关；你正看着它不弹。 */
-  private pop(id: string, 种类: NotifyKind, 正文: string): void {
-    if (this.watching(id)) return
-    const s = this.d.settings()
-    if (!s[种类]) return
-    this.d.show({ 员工: id, 种类, 标题: this.d.nameOf(id), 正文: clip(正文) }, () => this.d.open(id))
+  recovered(id: string, before: number): void {
+    this.remove(id, (item) => item.kind === 'blocked' && Number(item.key) < before)
   }
 
-  /** 一轮干完：照结果弹（被你停下的不弹）。last 是它最后说的那句。 */
-  turnEnded(id: string, outcome: TurnOutcome, last: string | undefined): void {
-    // 你点了停下（它不理、到点被关掉的也是你停的）：不弹
+  closeChoices(id: string): void {
+    this.remove(id, (item) => item.kind === 'choice')
+  }
+
+  question(id: string, what: string, seq: number): void {
+    if (this.add({ id, kind: 'choice', key: String(seq) })) this.pop(id, '等你定', what, seq)
+  }
+
+  cardClosed(id: string, card: string): void {
+    this.remove(id, (item) => item.kind === 'card' && item.key === card)
+  }
+
+  private add(item: Item): boolean {
+    if (this.items.some((old) => old.id === item.id && old.kind === item.kind && old.key === item.key)) return false
+    if (item.kind === 'blocked') {
+      // 没能恢复前，同一对话再试仍是同一次停住。换成最近的记录，件数保持一件。
+      this.items = this.items.filter((old) => old.id !== item.id || old.kind !== 'blocked')
+    }
+    this.items.push(item)
+    this.changed()
+    return true
+  }
+
+  private pop(id: string, 种类: NotifyKind, 正文: string, 序号?: number): void {
+    if (this.watching(id) || !this.d.settings()[种类 === '等你定' ? '问了你' : '做完了']) return
+    this.d.show({ 员工: id, 种类, 标题: `${this.d.nameOf(id)} · ${种类}`, 正文: clip(正文), 静音: 种类 !== '等你定', 序号 }, () => this.d.open(id, 序号))
+  }
+
+  /** 只有公开对话中实际出现了问询、结果，或需要用户处理的停顿，才发通知。 */
+  turnEnded(id: string, outcome: TurnOutcome, last: string | undefined, ctx: TurnNotice = {}): void {
     if (outcome.结果 === '被你停下' || outcome.一句 === '停不下来，关掉了大脑') return
+    if (ctx.seq !== undefined) {
+      if (this.lastTurn.get(id) === ctx.seq) return
+      this.lastTurn.set(id, ctx.seq)
+    }
+    if (outcome.结果 === '做完了' && !last) return
     this.touched(id)
-    if (outcome.结果 === '问了你') this.pop(id, '问了你', last ?? '它问了你一句')
-    else if (outcome.结果 === '出错停住') this.pop(id, '出错', `出错停住了：${outcome.一句 ?? ''}`)
-    else this.pop(id, '做完了', last ?? '做完了')
+    const key = String(ctx.seq ?? `session:${Date.now()}:${++this.serial}`)
+    if (!ctx.routine && !this.watching(id)) {
+      if (ctx.reports?.length) {
+        for (const report of ctx.reports) this.add({ id, kind: 'done', key: `${key}:${report.uuid}` })
+      } else if (outcome.结果 === '做完了') {
+        this.add({ id, kind: 'done', key })
+      }
+    }
+    if (outcome.结果 !== '做完了') {
+      const kind = outcome.结果 === '出错停住' ? 'blocked' : ctx.choice ? 'choice' : 'reply'
+      if (this.add({ id, kind, key })) {
+        this.pop(id, '等你定', last ?? outcome.一句 ?? '它问了你一句', ctx.seq)
+      }
+      return
+    }
+    const title = ctx.routine ?? ctx.reports?.map((report) => report.title).join('、')
+    this.pop(id, ctx.routine ? '例行' : '做完了', title ? `${title}：${last}` : last!, ctx.seq)
   }
 
-  /** 挂出一张要你确认的卡（大脑正式问的、要你允许的）。 */
-  asked(id: string, what: string): void {
+  asked(id: string, what: string, seq: number, card: string): void {
     this.touched(id)
-    this.pop(id, '问了你', what)
+    if (this.add({ id, kind: 'card', key: card })) this.pop(id, '等你定', what, seq)
   }
 }

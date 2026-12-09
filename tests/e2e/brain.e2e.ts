@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
 
 // 0.1 第二件：接上大脑以后的一票否决，都在窗口里点、看、强行关掉再开。大脑是照 Codex 格式说话的假程序。
 
@@ -452,6 +452,7 @@ test('M6 启用 DeepSeek Harness 后可以直接选官方模型和思考等级',
   await demo(page)
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
   await page.getByRole('button', { name: '大脑' }).click()
   const panel = page.getByRole('dialog', { name: '大脑详情' })

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { REPO, launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, REPO, launch, tmp, type Launched } from './helpers'
 
 // 0.2 第二件：在窗口上换大脑、看交接要点、搬家后先只读。大脑都是假程序。
 
@@ -30,16 +30,23 @@ test('W1 W2 标签里换大脑：标签跟着变，下一句交给新大脑并�
   await expect(page.getByRole('button', { name: '换成 Claude Code', exact: true })).toBeEnabled() // 0.4 接上了
   await shot(page, '换大脑-标签面板')
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Codex')
+  await expect(page.getByRole('button', { name: '确认切换', exact: true })).toBeDisabled()
+  await shot(page, '换大脑-先选模型')
+  await confirmBrainSwitch(page, 'deepseek-v4-pro')
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '按量扣钱')
-  await expect(page.getByText(/换成了 DeepSeek Harness · 交接要点/)).toBeVisible()
+  await expect(page.locator('.handoff-card')).toContainText('换成了 DeepSeek Harness')
+  await expect(page.locator('.handoff-card')).toContainText('交接 0 件活')
+  await shot(page, '换大脑-交接卡')
   await say(page, '刚才的暗号是什么')
   await expect(page.locator('.say').last()).toHaveText('收到：刚才的暗号是什么')
   const turns = L.fake.read().filter((x) => x.类 === '一轮').map((x) => String(x.内容))
   expect(turns.at(-1)).toContain('交接要点')
   expect(turns.at(-1)).toContain('暗号是蓝鲸')
-  await page.locator('.log').getByRole('button', { name: /换成了 DeepSeek Harness · 交接要点/ }).click()
+  await page.locator('.log').getByRole('button', { name: '查看交接要点' }).click()
   await expect(page.getByRole('dialog', { name: '交接要点' })).toContainText('Codex → DeepSeek Harness')
+  await expect(page.getByRole('dialog', { name: '交接要点' })).not.toContainText('{员工文件夹}')
   await shot(page, '换大脑-档案里的交接要点')
 })
 

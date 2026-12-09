@@ -105,7 +105,7 @@ test('边聊边派：派几件就同时做几件（不设上限），侧栏写�
   expect(readNotices(notices)).not.toContain('这是内部子活文字')
 })
 
-test('员工自行接题和静默，后台占用拦换脑、删除和退出，重开停住', async () => {
+test('员工自行接题和静默，换大脑时后台照做，拦删除和退出，重开停住', async () => {
   const f = fixture()
   let live = await start(f, true, true)
   const { page, a } = live
@@ -118,11 +118,11 @@ test('员工自行接题和静默，后台占用拦换脑、删除和退出，�
   await say(page, '试派 别自动重开')
   await expect.poll(() => states(a)).toEqual(['做完', '在做'])
   await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做1 件：别自动重开')
-  const refused = await page.evaluate(async () => {
-    const refused = await Promise.allSettled([window.crewdeck.switchBrain('甲', 'codex'), window.crewdeck.removeEmployee('甲')])
-    return refused.map((x) => x.status === 'rejected' ? String(x.reason) : '')
-  })
-  expect(refused.every((s) => s.includes('后台'))).toBe(true)
+  await page.evaluate(() => window.crewdeck.switchBrain('甲', 'codex', {}))
+  await expect(page.locator('.handoff-card')).toContainText('交接 1 件活')
+  expect(states(a)).toEqual(['做完', '在做'])
+  const refusal = await page.evaluate(() => window.crewdeck.removeEmployee('甲').catch(String))
+  expect(refusal).toContain('后台')
   await live.app.evaluate(({ app }) => { app.quit() })
   await expect.poll(() => readNotices(live.notices)).toContain('还有 1 个员工在干活')
   await expect(page.getByLabel('输入框')).toBeVisible()
@@ -171,14 +171,18 @@ test('普通聊天只回答当前问题时，刚完成的子活仍会补报', as
 })
 
 test('普通聊天合报两件的结果并标已交代，两件都记为已交代', async () => {
-  const { page, a, fake } = await start()
+  const { page, app, a, fake, notices } = await start()
   await say(page, '试派 甲对照、乙对照')
   await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲对照、乙对照')
   for (const title of ['甲对照', '乙对照']) fs.writeFileSync(path.join(fake.mark, '放行-' + title), '')
   await expect.poll(() => states(a), { intervals: [30, 60] }).toEqual(['做完', '做完'])
+  await app.evaluate(() => (globalThis as unknown as { __crewdeckSetFront(value: boolean): void }).__crewdeckSetFront(false))
   await say(page, '顺带说说两件结果')
   await expect(page.locator('.say').filter({ hasText: '两件都做完了' })).toBeVisible()
   await expect.poll(() => rows(a).every((task) => !task.未交代), { timeout: 1200 }).toBe(true)
+  const entries = () => readNotices(notices).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  await expect.poll(() => entries().filter((event) => event.程序坞 !== undefined).at(-1)?.程序坞).toBe(2)
+  expect(entries().filter((event) => event.通知?.种类 === '做完了')).toHaveLength(1)
 })
 
 test('确认退出先禁止新发话、收子接头，再退出并保留重启卡点', async () => {

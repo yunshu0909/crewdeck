@@ -1,3 +1,4 @@
+import { officialDraft, type HandoffRequest } from '../handoff/official'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -9,7 +10,7 @@ import { brainEnv } from './locate'
 import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
-import { MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
+import { freshHandoff, MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { noteClaudeRateLimit } from '../quota/claude'
 import { PRESETS, type ProviderId } from '../provider/presets'
 import type { ProviderStore, ProviderModelEntry } from '../provider/store'
@@ -258,7 +259,7 @@ export class ClaudeBrain implements Brain {
     }
     if (o.requireResume) throw new MissingResume('原来的会话接不上了')
     const id = crypto.randomUUID()
-    this.attach(this.spawnWith([...this.baseArgs(join(o.handoffPending ?? o.handoffIfNew)), '--session-id', id]))
+    this.attach(this.spawnWith([...this.baseArgs(join(await freshHandoff(o))), '--session-id', id]))
     this.sessionId = id
     if (this.providerId) await this.verifyProviderSession()
     return { sessionId: id, resumed: false }
@@ -437,6 +438,10 @@ export class ClaudeBrain implements Brain {
       if (e instanceof Error && /unsupported control request/i.test(e.message)) throw new Error('这个版本的 Claude Code 不支持在原会话切换，请升级 Claude Code 后再试')
       throw e
     }
+  }
+
+  draftHandoff(prompt: string, request: HandoffRequest): Promise<string | undefined> {
+    return officialDraft('claude', this.program, this.env, prompt, request)
   }
 
   async send(text: string, files?: AttachFile[]): Promise<{ turnId: string }> {

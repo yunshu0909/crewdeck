@@ -4,6 +4,7 @@ import { employeeIdentity } from '../brains/current'
 import { redact } from '../conversation/redact'
 import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId } from '../../shared/types'
 import { readBrainSettings } from '../employees/brain-settings'
+import { FixedBriefError, readFixedBrief } from '../employees/fixed-brief'
 import { tasksEnabled } from './enabled'
 import { childInstructions } from './instructions'
 import {
@@ -19,11 +20,17 @@ export interface TaskTarget {
   methods?: readonly string[]
   /** 做事方法所在文件夹：分身用本人的（方法共享），不写就用 target.dir。 */
   methodDir?: string
+  /** 分身本人的员工编号，用于共享资料里的保密值打码。 */
+  ownerId?: string
   /** 员工的工作目录：没写目录的活在这里做，排队时和写了目录的活按真实路径比。 */
   work?: string
 }
 
 type Origin = 'user' | 'internal' | 'routine' | 'other'
+
+/** 关分身时算「手上还有活」的任务：排队、在做、等员工回答，以及还等老板定。卡住不算（关时只提醒一句）。 */
+export const holdsWork = (task: Pick<TaskRecord, '状态' | '等老板定'>): boolean =>
+  task.状态 === '排队' || task.状态 === '在做' || task.状态 === '等员工回答' || !!task.等老板定
 
 interface Note {
   text: string
@@ -40,10 +47,16 @@ interface EmployeeTasks {
   recoveryPending?: boolean
 }
 
+export interface TaskReport {
+  uuid: string
+  title: string
+}
+
 export interface TaskTurn {
   ref: EmployeeTasks
   origin: Origin
   writable: boolean
+  completedReports?: TaskReport[]
   /** 这一轮里老板插进来答过话（点选项、轮内插答）的时刻：收轮时只清这个时刻之前问的，之后新问的留着。 */
   answeredAt?: string
   /** 老板这一轮答过的问题题面：同轮补写的同一道题算已答，别又挂回托盘。 */
@@ -293,6 +306,7 @@ export class TaskScheduler {
     const wakeFor: string[] = []
     /** 这一轮员工自己收成做完、还没标已交代的：收完稿再叫他去汇报。 */
     const doneFor: string[] = []
+    const reportedBefore = new Map(ref.book.活.map((task) => [task.UUID, task.交代于]))
     try {
       // 投稿在兜底汇报之前读：这轮有同件的「做完」稿时，好知道哪些已交代要跟着它一起判
       const posts = outcome.normal && turn.writable ? readPosts(ref.target.dir) : []
@@ -427,6 +441,12 @@ export class TaskScheduler {
     } catch {
       for (const error of errors.length ? errors : ['后台活的台账暂时存不下']) this.hooks.mark(ref.target, error)
     } finally {
+      // 同一条公开汇报可以有几件做完的活，按这一轮实际交代的件数交给通知。
+      if (outcome.normal) {
+        turn.completedReports = ref.book.活
+          .filter((task) => task.状态 === '做完' && task.交代于 && task.交代于 !== reportedBefore.get(task.UUID))
+          .map((task) => ({ uuid: task.UUID, title: task.标题 }))
+      }
       // 老板发话那一轮看到做完的、却没投「已交代」，或撤下来的还没交代，或这轮自己收成做完还没交代：
       // 再叫员工一次。稿件都处理完再看，同轮标了已交代的就不叫。
       const pending = (uuid: string) => ref.book.活.find((t) => t.UUID === uuid)
@@ -483,11 +503,25 @@ export class TaskScheduler {
     return { 件数: live.length, 在做: live.filter((t) => t.状态 === '在做').map((t) => t.标题) }
   }
 
-  /** 手上还有没结束的活（排队、在做、等员工回答、卡住都要留着入口）：关分身/删本人前用。 */
+  /** 手上还有没结束的活（排队、在做、等员工回答、卡住都要留着入口）：删本人前用。 */
   unfinished(employee: string): boolean {
     const ref = this.employees.get(employee)
     return !!ref && this.usable(ref) && ref.book.活.some((t) =>
       (t.状态 !== '做完' && t.状态 !== '不做了') || !!t.等老板定)
+  }
+
+  /** 关分身时算「手上还有活」的：排队、在做、等员工回答、还等老板定；接头还在收尾的也算。卡住不再挡关闭。 */
+  closeBlocked(employee: string): boolean {
+    if ([...this.active.values()].some(({ ref }) => ref.target.employee === employee)) return true
+    const ref = this.employees.get(employee)
+    return !!ref && this.usable(ref) && ref.book.活.some(holdsWork)
+  }
+
+  /** 关分身提醒用：台账里有几件做不下去、卡住的活。 */
+  stuck(employee: string): number {
+    const ref = this.employees.get(employee)
+    if (!ref || !this.usable(ref)) return 0
+    return ref.book.活.filter((t) => t.状态 === '卡住').length
   }
 
   /** 帮手报来一句进度：写进台账，长任务里命令输出再多也不会把进度挤出托盘。 */
@@ -549,6 +583,12 @@ export class TaskScheduler {
       // 等旧帮手收尾的这段时间里，这件可能被撤了或换了子轮：核对还在排队才起新的
       const waiting = ref.book.活.find((t) => t.UUID === uuid && t.子轮 === queued.子轮)
       if (!waiting || waiting.状态 !== '排队' || waiting.停止) return
+      const methodDir = target.methodDir ?? target.dir
+      let brief = readFixedBrief(methodDir)
+      if (brief && this.hooks.scrub) {
+        brief = this.hooks.scrub(target.employee, brief)
+        if (target.ownerId) brief = this.hooks.scrub(target.ownerId, brief)
+      }
       update((t) => {
         t.状态 = '在做'
         t.实际大脑 = queued.大脑 ?? target.brain
@@ -559,7 +599,7 @@ export class TaskScheduler {
         employee: target.employee, uuid,
         prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(queued.大脑 ? { brain: queued.大脑 } : {}),
         ...(queued.模型 ? { 模型: queued.模型, ...(queued.思考 ? { 思考: queued.思考 } : {}) } : {}),
-        instructions: childInstructions(target.dir, uuid, queued.方式, target.methods ?? [], target.methodDir ?? target.dir),
+        instructions: childInstructions(target.dir, uuid, queued.方式, target.methods ?? [], methodDir, { brief, continuing: !!resume }),
         remind: () => {
           if (this.usable(ref) && !this.closing) this.note(ref, `「${queued.标题}」15 分钟没动静`)
         }
@@ -604,7 +644,11 @@ export class TaskScheduler {
         try {
           update((task) => {
             if (task.停止) finishRecord(task, '不做了', '已撤掉，已产生的改动保留')
-            else finishRecord(task, '卡住', (error as Error).message || '子活启动失败')
+            else {
+              finishRecord(task, '卡住', (error as Error).message || '子活启动失败')
+              // 固定交代还没读通，业务续话没有发出去。
+              if (error instanceof FixedBriefError && queued.待续) task.待续 = queued.待续
+            }
           })
           this.hooks.wake(target)
         } catch {

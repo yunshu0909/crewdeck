@@ -19,13 +19,13 @@ export interface 有数卡 {
   时刻: number
 }
 
-/** 一家一张卡。没装：页面不画；按量：DeepSeek 那条灰条。 */
+/** 一家一张卡。没装：页面不画；不查：DeepSeek 那条灰条（它按套餐或按量算，Crewdeck 不查它的额度）。 */
 export type 额度卡 =
   | 有数卡
   | { 状态: '没登录'; 怎么登: string }
   | { 状态: '查不到'; 为什么: string; 作废旧数?: true }
   | { 状态: '还没报过' }
-  | { 状态: '按量' }
+  | { 状态: '不查'; 计费: DeepSeek计费 }
   | { 状态: '没装' }
 
 /** 打开额度页时主进程先告诉页面：先画哪张卡（还没有就不画），要不要后台去问官方程序。 */
@@ -40,7 +40,9 @@ export type 额度脑 = 'claude' | 'codex' | 'agy' | 'dsh'
 export const 额度脑们: 额度脑[] = ['claude', 'codex', 'agy', 'dsh']
 
 export const 还没报过的话 = '还没干过活，员工用 Claude Code 干一次活后会顺带报上来'
-export const DeepSeek的话 = '没有额度，按量付费，余额看 DeepSeek 或千帆控制台'
+
+/** DeepSeek Harness 的计费由它桌面版配置的默认供应商决定。 */
+export type DeepSeek计费 = 'Token Plan' | 'Coding Plan' | '按量' | '千帆按量' | '不知道'
 
 /** R1 显示的剩余：夹在 0–100，往下取整（和颜色一致：19.6 写 19、是橙的）；大于 0 不到 1 写「<1」，不写成像用完了的 0。 */
 export function 显示剩(剩: number): string {
@@ -108,6 +110,11 @@ export function 来源行(c: Pick<有数卡, '来源' | '时刻'>, now: number):
   const t = partsOf(c.时刻)
   const when = t.日 === partsOf(now).日 ? t.钟点 : `${t.月日} ${t.钟点}`
   return c.来源 === '干活时报' ? `${when} 干活时报 · 非实时` : `${when} 查的`
+}
+
+/** 缓存里的窗口名有重的（旧版存盘丢过组名，或两组译成同名）：分不清哪行是哪组，不能直接当新数用。 */
+export function 窗口名重了(c: 额度卡): boolean {
+  return c.状态 === '有数' && new Set(c.窗口.map((w) => w.名)).size !== c.窗口.length
 }
 
 /** 有旧数、后台正在更新时卡底那行；不是今天的数带上日期。 */

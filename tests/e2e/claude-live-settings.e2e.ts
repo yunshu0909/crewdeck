@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -12,6 +12,7 @@ async function setup(env: Record<string, string> = {}) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await brain(page).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   return app
 }

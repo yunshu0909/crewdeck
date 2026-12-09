@@ -3,7 +3,8 @@ import { afterQuotaDirReset, readQuotaFile, writeQuotaFile } from './store'
 
 // 问题池 #66：Codex、Antigravity 最近一次成功查到的额度（旧数），和「最近一次查询尝试」的内存记录。
 // 旧数放 Crewdeck 状态目录的「额度」里（和 Claude Code 那份并排），只写额度数字、刷新时间、查询时间、档位名
-// 和固定小集合的窗口周期名；不写会话号、账号、邮箱、令牌。读坏、形状不对、时间离谱都当没有，从不往外抛。
+// 和窗口名（Antigravity 的「组名 · 周期」整串，重启后才分得清哪行是哪组）；不写会话号、账号、邮箱、令牌。
+// 读坏、形状不对、时间离谱都当没有，从不往外抛。
 
 export type 缓存脑 = 'codex' | 'agy'
 
@@ -16,22 +17,24 @@ export const 重试_MS = Math.min(60_000, AGAIN_MS)
 const FILE: Record<缓存脑, string> = { codex: 'codex.json', agy: 'agy.json' }
 /** 1970–2100；超出这个范围的时间当坏文件，免得日期格式化被离谱时间戳弄坏。 */
 const 最晚时间 = 4102444800000
-/** 窗口周期名只收这个固定小集合（Antigravity 输出里的模型组名不落盘）。 */
-const 周期名 = /^(额度|每周|每天|\d{1,4} (?:小时|天|分钟))$/
+/** 窗口名：中文组名 + 周期的整串也收；只收正常文字、数字、空格和几个标点，最长 40 字。 */
+const 窗口名 = /^[\p{L}\p{N} ·%+._()-]{1,40}$/u
 
 const 合法时间 = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 最晚时间
 const 合法文字 = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 40
 
-/** 存盘用的窗口名：去掉 Antigravity 的模型组名前缀，只留固定小集合里的周期名。 */
+/** 存盘用的窗口名：整串留着（组名 + 周期）；整串不合规就只留周期名，再不行才写「额度」，数字照存。 */
 function 存名(name: string): string {
-  const tail = name.split(' · ').pop()?.trim() ?? ''
-  return 周期名.test(tail) ? tail : '额度'
+  const v = name.trim()
+  if (窗口名.test(v)) return v
+  const period = v.split(' · ').pop()?.trim() ?? ''
+  return 窗口名.test(period) && period ? period : '额度'
 }
 
 function 读窗口(v: unknown): 额度窗口 | undefined {
   if (!v || typeof v !== 'object') return undefined
   const o = v as Record<string, unknown>
-  if (!合法文字(o.名) || !周期名.test(o.名)) return undefined
+  if (!合法文字(o.名) || !窗口名.test(o.名)) return undefined
   if (typeof o.剩 !== 'number' || !Number.isFinite(o.剩) || o.剩 < 0 || o.剩 > 100) return undefined
   if (o.刷新于 !== undefined && !合法时间(o.刷新于)) return undefined
   return { 名: o.名, 剩: o.剩, ...(o.刷新于 !== undefined ? { 刷新于: o.刷新于 } : {}) }

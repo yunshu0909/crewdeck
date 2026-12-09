@@ -309,6 +309,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
         legacyZCode && '原活是 ZCode 做的，这次改用员工自己的大脑',
         // 没有原会话可接时新开一段，先把原交代带上，还算同一件事
         !task.会话 && `原交代：${task.交代}`,
+        task.状态 === '卡住' && task.待续 && `上次还没送达的续话：\n${task.待续}`,
         `员工接着说：${redact(draft.内容)}`,
         question && `原题：${question}`,
         prior && `${restartReplyLabel(task.重启前!)}：${prior}`

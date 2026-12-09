@@ -1,13 +1,14 @@
-import { 数都还新, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
+import { 数都还新, 窗口名重了, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
 import { locateProgram } from '../brains/locate'
 import { queryAgy } from './agy'
+import { dshBilling } from './dsh'
 import { claudeCard } from './claude'
 import { queryCodex } from './codex'
 import { AGAIN_MS, 写旧数, 忘尝试, 清旧数, 记尝试, 读旧数, 取尝试, 有尝试记录 } from './last'
 import { afterQuotaDirReset } from './store'
 
 // 额度页一家一张卡（问题池 #62）：Claude Code 读它干活时报过的，Codex、Antigravity 打开页面时问它们自己的官方程序，
-// DeepSeek 不查（按量付费）。没装的返回「没装」，页面不画。只起你电脑上已经装好、已经登录的官方程序，不碰登录凭证。
+// DeepSeek 不查（按它配置的套餐或按量，页面照实写）。没装的返回「没装」，页面不画。只起你电脑上已经装好、已经登录的官方程序，不碰登录凭证。
 //
 // 问题池 #66：Codex、Antigravity 成功查到的数记一份旧数（last.ts）。打开页面先拿旧数，10 分钟内不重起程序；
 // 10 分钟按「最近一次尝试」算，失败也算一次，免得开关页面反复起程序。
@@ -68,7 +69,7 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   const env = opts.env ?? process.env
   const program = programOf(脑, env)
   if (!program) return Promise.resolve({ 状态: '没装' })
-  if (脑 === 'dsh') return Promise.resolve({ 状态: '按量' })
+  if (脑 === 'dsh') return Promise.resolve({ 状态: '不查', 计费: dshBilling(env) })
   if (脑 === 'claude') return Promise.resolve(claudeCard())
   const now = opts.now ?? Date.now
   const at = now()
@@ -78,7 +79,8 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   if (recent) return Promise.resolve(recent)
   // App 重启后内存里的尝试没了，才看旧数自己的查询时刻；这次运行里查过（哪怕过期）就照尝试的起点算
   const fresh = 读旧数(脑)
-  if (!有记录 && fresh && 数都还新(fresh, at) && at - fresh.时刻 < AGAIN_MS) return Promise.resolve(fresh)
+  // 缓存里的窗口名重了（旧版丢过组名）：别当新数用，重查一次把组名补回来
+  if (!有记录 && fresh && !窗口名重了(fresh) && 数都还新(fresh, at) && at - fresh.时刻 < AGAIN_MS) return Promise.resolve(fresh)
   const key = `${脑}\n${program}`
   const busy = running.get(key)
   if (busy) return busy.p
@@ -102,7 +104,7 @@ export function quotaPreview(脑: unknown, opts: QuotaOptions = {}): 额度预�
   if (!isQuotaBrain(脑)) return { 卡: { 状态: '没装' }, 更新: false }
   const program = programOf(脑, env)
   if (!program) return { 卡: { 状态: '没装' }, 更新: false }
-  if (脑 === 'dsh') return { 卡: { 状态: '按量' }, 更新: false }
+  if (脑 === 'dsh') return { 卡: { 状态: '不查', 计费: dshBilling(env) }, 更新: false }
   if (脑 === 'claude') return { 卡: claudeCard(), 更新: false }
   const 有记录 = 有尝试记录(脑)
   const busy = running.get(`${脑}\n${program}`)
@@ -120,6 +122,6 @@ export function quotaPreview(脑: unknown, opts: QuotaOptions = {}): 额度预�
   const disk = 读旧数(脑)
   // 过期也交出去：页面要画空条和「已过刷新时间」，不是「查询中…」；要不要更新看尝试/旧数时刻
   // 有窗口已过刷新时间的旧数也要更新（等恢复时来回看，不能锁 10 分钟）
-  if (disk) return { 卡: disk, 更新: 有记录 || !数都还新(disk, now()) || now() - disk.时刻 >= AGAIN_MS, ...查询起点 }
+  if (disk) return { 卡: disk, 更新: 有记录 || 窗口名重了(disk) || !数都还新(disk, now()) || now() - disk.时刻 >= AGAIN_MS, ...查询起点 }
   return { 更新: true, ...查询起点 }
 }

@@ -122,7 +122,7 @@ function Row(props: {
       if (end && end.状态 !== '等你') {
         const label = CARD_END[end.状态] ?? end.状态
         return (
-          <div className={`card-done ${end.状态 === '你拒绝了' ? 'bad-text' : end.状态 === '作废' ? 'muted' : ''}`} data-card-done={c.卡}>
+          <div className={`card-done ${end.状态 === '你拒绝了' ? 'bad-text' : end.状态 === '作废' ? 'muted' : ''}`} data-card-done={c.卡} data-seq={e.序号}>
             {label}：{c.命令 ?? c.文件?.map((f) => f.路径).join('、') ?? c.问题?.[0]?.问题 ?? '看不清的请求'}
             {c.目录 ? `（在 ${c.目录}）` : ''}
             {end.原因 ? `（${end.原因}）` : ''}
@@ -132,17 +132,17 @@ function Row(props: {
       }
       if (props.answered[c.卡])
         return (
-          <div className="card-done" data-card-done={c.卡}>
+          <div className="card-done" data-card-done={c.卡} data-seq={e.序号}>
             {CARD_END[props.answered[c.卡]!] ?? props.answered[c.卡]}：{c.命令 ?? c.文件?.map((f) => f.路径).join('、') ?? '这张卡'}（记录暂时没写进去，下次打开补记）
           </div>
         )
       if (!props.pending.has(c.卡))
         return (
-          <div className="card-done muted" data-card-done={c.卡}>
+          <div className="card-done muted" data-card-done={c.卡} data-seq={e.序号}>
             已作废：{c.命令 ?? '这张卡'}（大脑那边已经不等了）
           </div>
         )
-      return <ApprovalCard c={c} who={name} time={time(e.时间)} onAnswer={(a) => props.onAnswer(c.卡, a)} />
+      return <ApprovalCard seq={e.序号} c={c} who={name} time={time(e.时间)} onAnswer={(a) => props.onAnswer(c.卡, a)} />
     }
     case '标记':
       if (e.内容 === '开始' || e.内容 === '结束') return null
@@ -155,6 +155,17 @@ function Row(props: {
       {
         // 「换成了 X · 交接要点：交接/0002-….md」「…新开了一段 · 交接要点：交接/….md」：点开看交接要点，不露路径
         const m = typeof e.内容 === 'string' ? /^(.*?)\s*·\s*交接要点[:：]\s*交接\/(\d{4}-[^/\\]+\.md)$/.exec(e.内容) : null
+        if (m && props.onHandoff && /^换成了 .* · 交接(?: \d+ 件活|件数未核实)(?: · .*)?$/.test(m[1]!)) {
+          const split = m[1]!.split(' · ')
+          const count = split.findIndex((part) => /^交接(?: \d+ 件活|件数未核实)$/.test(part))
+          return (
+            <div className="marker handoff-card" data-seq={e.序号}>
+              <strong>{split.slice(0, count).join(' · ')}</strong>
+              <span>{split.slice(count).join(' · ')}</span>
+              <button type="button" className="link" onClick={() => props.onHandoff!(m[2]!)}>查看交接要点</button>
+            </div>
+          )
+        }
         if (m && props.onHandoff)
           return (
             <div className="marker" data-seq={e.序号}>
@@ -354,13 +365,13 @@ export function isChoice(c: CardContent): boolean {
   return c.种类 === '选择题' && qs.length === 1 && !qs[0]!.保密 && qs[0]!.选项.length > 0
 }
 
-function Choice(props: { c: CardContent; onAnswer: (a: CardAnswer) => Promise<void> }) {
+function Choice(props: { seq: number; c: CardContent; onAnswer: (a: CardAnswer) => Promise<void> }) {
   const q = props.c.问题![0]!
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
   return (
     <>
-      <div className="say">{q.问题 || q.标题}</div>
+      <div className="say" data-seq={props.seq}>{q.问题 || q.标题}</div>
       <div className="opts card-ask choice" role="group" aria-label="它问你" data-card={props.c.卡}>
         {q.选项.map((o, i) => (
           <button
@@ -475,6 +486,7 @@ export function Timeline(props: {
   onRetry?: () => Promise<void>
   /** 你在对话里做了一件事（发一句、回答、接着做、重试）就加一：聊天区回到最底下、接着跟。 */
   jump?: number
+  notice?: { seq: number }
   /** 写锁时「换大脑」：打开大脑面板（只给最后一轮出错停住的）。 */
   onSwitchBrain?: () => void
   /** 往上翻到顶：再往前取一段。 */
@@ -542,6 +554,20 @@ export function Timeline(props: {
       keep.current = undefined
     }
   }, [firstSeq])
+  const scrolledNotice = useRef<typeof props.notice>(undefined)
+  useLayoutEffect(() => {
+    const target = props.notice
+    if (!target || target === scrolledNotice.current) return
+    const row = box.current?.querySelector<HTMLElement>(`[data-seq="${target.seq}"]`)
+    if (!row) return
+    scrolledNotice.current = target
+    follow.current = false
+    keep.current = undefined
+    row.scrollIntoView({ block: 'center' })
+    lastTop.current = box.current!.scrollTop
+    row.classList.add('notice-target')
+    row.addEventListener('animationend', () => row.classList.remove('notice-target'), { once: true })
+  })
   // 每次画到屏幕之前：跟着就滚到底
   useLayoutEffect(toBottom)
   // 不经过重画的变长（图片加载完、字体晚到）和聊天区自己变矮（输入框变高）：跟着就滚到底。
@@ -721,6 +747,7 @@ export function Timeline(props: {
             `x${e.序号}`,
             <ErrorBlock
               key={`x${e.序号}`}
+              seq={e.序号}
               reason={turn.outcome!.一句 ?? ''}
               steps={turn.steps}
               {...(turn === lastTurn && !props.working && props.onResume && canRetry ? { onResume: props.onResume } : {})}
@@ -745,12 +772,12 @@ export function Timeline(props: {
         const end = cards.get(c.卡)
         const ans = end?.回答 ? Object.values(end.回答).join('、') : undefined
         if (ans) {
-          put('side', `q${e.序号}`, <div key={e.序号} className="say">{c.问题![0]!.问题 || c.问题![0]!.标题}</div>, e.时间)
+          put('side', `q${e.序号}`, <div key={e.序号} className="say" data-seq={e.序号}>{c.问题![0]!.问题 || c.问题![0]!.标题}</div>, e.时间)
           put('me', `a${e.序号}`, <div key={`a${e.序号}`} className="me" data-card-done={c.卡}>{ans}</div>, end!.时间)
           return
         }
         if (pending.has(c.卡) && !(end && end.状态 !== '等你')) {
-          put('side', `q${e.序号}`, <Choice key={e.序号} c={c} onAnswer={(a) => props.onAnswer(c.卡, a)} />, e.时间)
+          put('side', `q${e.序号}`, <Choice key={e.序号} seq={e.序号} c={c} onAnswer={(a) => props.onAnswer(c.卡, a)} />, e.时间)
           return
         }
       }

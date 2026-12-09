@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import type { Attachment, LogEntry } from '../shared/types'
-import { isRealImage } from './brains/attach'
+import { imageMime, isRealImage } from './brains/attach'
 import { attachmentPath } from './attachments'
 
 /**
@@ -26,4 +26,12 @@ export function imageTarget(
   } catch {
     return { 没了: true } // 原文件已经不在了
   }
+}
+
+/**
+ * 员工话里直接写出的本机图片链接：扩展名在认图名单里、文件内容也确实像图片。
+ * 这种点了用系统默认程序打开看图；名单外的格式和普通文件照旧在访达里定位。
+ */
+export function isLinkedImage(file: string): boolean {
+  return imageMime(file) !== undefined && isRealImage(file)
 }

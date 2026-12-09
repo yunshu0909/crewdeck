@@ -1,8 +1,8 @@
-import { brainSettingsProblem, readBrainSettings, type BrainSetting } from './employees/brain-settings'
+import { brainSettingsProblem, readBrainSettings, validateBrainSetting, type BrainSetting } from './employees/brain-settings'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parsePick } from './provider/guard'
+import { parsePick, ProviderSwitch } from './provider/guard'
 import type { Attachment, BrainId, CloneCloseResult, Live, LogEntry, QueuedMessage, WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
@@ -25,14 +25,15 @@ import {
 } from './clones/store'
 import { cloneRecord, conversationDirOf } from './conversation/target'
 import { resolveWorkDir, rootDirs, type Place } from './paths'
-import { assertUsable, openClone as createClone } from './service'
+import { assertUsable, chiefOf, openClone as createClone } from './service'
 import { appendInside, readInside } from './employees/writer'
-import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, pendingHandoff, setCurrentBrain } from './brains/current'
+import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, finishSwitchSettings, pendingHandoff, setCurrentBrain, verifiedExternalHandoff } from './brains/current'
 import { sessionOlderThanFolder } from './brains/sessions'
 import { clearSession } from './brains/sessions'
 import { isMoved, noticeEmployee } from './employees/moved'
 import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './handoff/build'
 import { startSegment } from './conversation/log'
+import { prepareSwitchHandoff } from './handoff/switch'
 import { BRAIN_IDS, BRAIN_NAMES } from '../shared/types'
 import { turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
@@ -48,7 +49,7 @@ import type { UsageHooks } from './usage/types'
 import { messageText, SendQueue, type QueueItem } from './send-queue'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { hasPublic, isSilence, publicText, saidSilence } from './tasks/silence'
-import type { TaskScheduler, TaskTurn } from './tasks/scheduler'
+import type { TaskReport, TaskScheduler, TaskTurn } from './tasks/scheduler'
 import { MODELS_FILE } from './tasks/models'
 
 // 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
@@ -67,6 +68,8 @@ export type LiveEvent =
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainInfo }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
+  | { t: 'notice-turn'; 结果: TurnOutcome; 开始: number; 例行?: string; 汇报?: TaskReport[]; 只清停住?: boolean }
+  | { t: 'notice-reply'; 序号: number; 截至?: number; 只清停住?: boolean }
 
 export type RelayStatus = WorkStatus
 export type RelayEmit = (employee: string, e: LiveEvent) => void
@@ -96,6 +99,7 @@ interface InternalTurn {
 interface Runtime {
   /** 这一句是跨接收方开出来的干净会话：不带历史、记忆和交接。 */
   cleanSession?: boolean
+  externalTurn?: boolean
   /** 这一句设置时大脑报的「没用上」（下架了）。 */
   turnGone?: { 模型?: string; 思考?: string }
   /** 已经在对话里说过下架的值（大脑:模型/思考:值），回到列表里就去掉，再下架会再说。 */
@@ -104,6 +108,9 @@ interface Runtime {
   internal?: InternalTurn
   taskTurn?: TaskTurn
   taskDispatched?: boolean
+  taskReports?: TaskReport[]
+  routineNotice?: string
+  draftCheck?: boolean
   dir: string
   brain?: Brain
   info?: BrainInfo
@@ -146,8 +153,11 @@ interface Runtime {
   logFailed?: boolean
   /** 起这个运行记录时员工文件夹的身份：同名换人后不接前任的会话和半截内容。 */
   身份: string
-  /** 这一轮你说的话记下之前，对话里有多少条（新开会话的交接只看这之前的）。 */
+  /** 这一轮记下前最后一条对话的序号。重开接头时也沿用同一位置。 */
   beforeTurn?: number
+  previousModel?: string
+  handoffPick?: BrainSetting
+  handoffDraft?: AbortController
   /** 正在换大脑：停下不管用、旧大脑的消息不收。 */
   switching?: boolean
   /** 这次会话带了换大脑时写的交接，第一句发出去后清掉待交接。 */
@@ -312,6 +322,7 @@ export class Relay {
             ...(extra.原文 ? { 原文: scrub(extra.原文, r.secrets) as string } : {})
           }
         : extra
+      if (r.externalTurn && (kind === '你' || kind === '员工')) safeExtra.外部模型 = true
       entry = appendEntry(r.dir, kind, r.secrets.size ? scrub(content, r.secrets) : content, undefined, safeExtra)
     } catch (err) {
       // 半截内容（员工的话、没跑完的命令）没记进去：收尾时备份留着，下次补；别的记录写失败不影响备份
@@ -443,7 +454,7 @@ export class Relay {
       // 有旧会话就顺手接回来问，面板显示的才是这段对话实际在用的供应商；问不到就仍用静态名单。
       const work = this.workDir(rec)
       const last = loadSession(this.place.state, rec.dir)
-      const resume = last?.脑 === this.effective(rec).脑 && (!last.工作目录 || last.工作目录 === work) ? last.会话 : undefined
+      const resume = !last?.已失效 && last?.脑 === this.effective(rec).脑 && (!last.工作目录 || last.工作目录 === work) ? last.会话 : undefined
       if (r.brain?.probe) await r.brain.probe(work, resume)
     } catch {
       // 静态名单照用
@@ -472,7 +483,7 @@ export class Relay {
       // 目录里还没有这个模型：可能还没接上旧会话/还没问到，再问一次供应商目录
       if (!this.rt.get(id)?.info?.可选模型?.some((m) => m.id === model)) {
         const last = loadSession(this.place.state, rec.dir)
-        const resume = last?.脑 === 'dsh' && (!last.工作目录 || last.工作目录 === work) ? last.会话 : undefined
+        const resume = !last?.已失效 && last?.脑 === 'dsh' && (!last.工作目录 || last.工作目录 === work) ? last.会话 : undefined
         await brain.probe?.(work, resume)
       }
       return await brain.effortsFor(model, work)
@@ -562,7 +573,7 @@ export class Relay {
     const kind = this.effective(rec).脑
     if (!tasksEnabled(kind)) return
     // 第三方模型一期不接后台活：后台结果不唤醒、不塞进第三方会话。
-    if (kind === 'claude' && parsePick(readBrainSettings(rec.dir).claude?.模型)) return
+    if (externalModel(kind, readBrainSettings(rec.dir)[kind] ?? {}, this.rt.get(id)?.info)) return
     const r = this.runtime(id, rec.dir)
     if (r.removing) return
     const notices = r.notices ??= { pending: [], wake: false }
@@ -657,7 +668,7 @@ export class Relay {
     this.pushStatus(id)
   }
 
-  private turnMark(id: string, r: Runtime, text: string, extra?: { 原文?: string }): void {
+  private turnMark(id: string, r: Runtime, text: string, extra?: { 原文?: string; 交接起点?: number }): void {
     if (r.internal && !r.internal.public) this.archiveInternal(r, '标记', text, extra?.原文)
     else this.log(id, '标记', text, undefined, extra)
   }
@@ -767,18 +778,21 @@ export class Relay {
     if (r.removing || this.shuttingDown) throw new Error('这个分身正在关闭')
     const status = this.status(id)
     const waiting = status === '等你确认' || this.queueFor(r).waiting
-    // 台账已「做完」但接头还在收尾时也算占用：别在进程没退干净前撤掉分身入口
-    const background = !!this.tasks?.occupied(id) || !!this.tasks?.unfinished(id)
+    // 接头还在收尾时也算占用：别在进程没退干净前撤掉分身入口；
+    // 卡住的不再挡关闭：它们没在跑，关的时候在确认框里提醒一句几件、关掉后怎样
+    const background = !!this.tasks?.closeBlocked(id)
+    const stuck = this.tasks?.stuck(id) ?? 0
     if (background) throw new Error('它手上还有后台活，等它们做完再关（免得活做到一半找不到人）')
     const busy = waiting || status !== '空闲'
     if (mode === 'ask' || (mode === undefined && busy)) {
       const owner = readEmployee(clone.ownerId, clone.ownerDir).config?.名字 ?? clone.ownerId
       const 名字 = `${owner} · ${clone.number}`
-      if (!busy) return { 状态: '空闲', 名字, 本人: owner }
+      if (!busy) return { 状态: '空闲', 名字, 本人: owner, ...(stuck ? { 卡住: stuck } : {}) }
       return {
         状态: waiting ? '等你回答' : '在干活',
         名字,
         本人: owner,
+        ...(stuck ? { 卡住: stuck } : {}),
         进度: r.lastStep,
         步数: r.stepCount
       }
@@ -845,6 +859,7 @@ export class Relay {
   private async retireClone(clone: CloneTarget, r: Runtime): Promise<void> {
     const id = clone.id
     r.stopping = true
+    r.handoffDraft?.abort()
     const brain = r.brain
     if (brain) this.track(id, brain)
     r.brain = undefined
@@ -1029,16 +1044,19 @@ export class Relay {
     const currentTarget = target ? `${target.providerId}/${target.modelName}` : 'official'
     if (queued?.接收方 && queued.接收方 !== currentTarget) throw new Error('这句排队时的模型和现在不一样；先停住，没把它发给别家')
     if (target && meta) throw new Error('例行任务不往第三方模型发')
+    r.previousModel = r.brain?.id === kind ? r.info?.模型 : undefined
+    r.handoffPick = undefined
     const oldProvider = r.brain?.provider
     const oldModel = r.brain?.providerModel
     const providerChanged = (target?.providerId ?? undefined) !== (oldProvider ?? undefined) || (target?.modelName ?? undefined) !== (oldModel ?? undefined)
-    const cleanSession = !!target || !!oldProvider
+    // 第三方接头在写交接时就知道供应商；真正开成会话之前，旧官方会话仍可接回。
+    const cleanSession = !!target || (!!oldProvider && !!r.sessionId)
+    if (providerChanged && cleanSession && mark?.要求会话) throw new SendRejected('原来的会话接不上了，这句话没发出去')
     if (providerChanged && r.brain) {
       // 官方↔第三方、A 家↔B 家、同家换模型：旧进程不能继续发，会话号也不带过去；下一步开干净会话。
       const old = r.brain
       r.brain = undefined
       r.sessionId = undefined
-      clearSession(this.place.state, r.dir)
       try {
         old.close()
       } catch {
@@ -1051,6 +1069,7 @@ export class Relay {
     r.stopping = false
     let entry: LogEntry | undefined
     let stored: ReturnType<typeof storeAttachments>
+    r.externalTurn = !!target
     const logUser = () => this.log(id, '你', clean, undefined, {
       附件: stored.记,
       ...(meta && !('草稿检查' in meta) ? { 例行任务: meta } : {}),
@@ -1061,6 +1080,9 @@ export class Relay {
     r.queueStart = undefined
     r.queueUncertain = false
     r.taskDispatched = undefined
+    r.taskReports = undefined
+    r.routineNotice = meta && '事' in meta ? meta.事 : undefined
+    r.draftCheck = auto
     this.pushStatus(id)
     try {
       if (!internal) this.recoverPartial(r) // 上一轮公开对话的半截在下一次公开发话时补
@@ -1091,10 +1113,11 @@ export class Relay {
         old.close()
       }
       if (!r.brain) await this.openBrain(id, r, rec)
+      r.externalTurn = !!externalModel(kind, pick, r.info)
       if (r.upgrade) this.assertUpgradeTurn(id, r)
       if ((!target && r.info?.登录 === '没登录') || !r.brain) throw new Error(`${r.info?.程序 ?? '大脑'} 没登录：在终端里跑一次它的登录命令，登录好了再发`)
       if (!r.turnOpen || r.removing || r.身份 !== employeeIdentity(r.dir)) throw new Error('这一轮已经停下')
-      r.beforeTurn = r.sessionId ? undefined : readLog(rec.dir).entries.length
+      r.beforeTurn = lastSeq(rec.dir)
       // 粘贴来的截图这时才存进员工文件夹（前面任何一步失败都不留下文件）
       // 等大脑起来的这段时间原文件可能被挪走：存、记之前再查一遍
       stored = storeAttachments(rec.dir, checkAttachments(files, keep))
@@ -1135,29 +1158,33 @@ export class Relay {
         if (r.upgrade) this.assertUpgradeTurn(id, r, brain)
         if (!r.turnOpen || r.stopping) return undefined
         if (r.身份 !== employeeIdentity(r.dir) || r.brain !== brain) throw new Error('原来的员工会话已断开')
+        if (r.handoffPick) this.assertHandoffTurn(id, r, brain, r.handoffPick)
+        this.rememberTurnPick(r, kind, pick)
         // 起会话期间附件可能被挪走；说明更新附在原话之后，留住工具检查的第一行。
         if (files !== undefined) checkAttachments(files, keep)
         const body = entry ? String(entry.内容) : redact(clean)
-        if (this.tasks && tasksEnabled(kind) && !target) {
+        const privateContext = !!target || !!externalModel(kind, pick, r.info)
+        if (privateContext && internal) return undefined
+        if (this.tasks && tasksEnabled(kind) && !privateContext) {
           const origin = internal ? 'internal' : meta ? 'routine' : (!mark || mark.答题 !== undefined) && clean.trim() ? 'user' : 'other'
           let work: string | undefined
           try { work = this.workDir(rec) } catch { work = undefined }
           r.taskTurn = this.tasks.begin({
             employee: id, dir: rec.dir, brain: kind, ...(work ? { work } : {}),
             methods: userOnlyFiles(rec.clone?.ownerDir ?? rec.dir).filter((file) => file.startsWith('方法/')),
-            ...(rec.clone ? { methodDir: rec.clone.ownerDir } : {})
+            ...(rec.clone ? { methodDir: rec.clone.ownerDir, ownerId: rec.clone.ownerId } : {})
           }, origin)
         }
-        const material = tasksEnabled(kind) && !target && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
+        const material = tasksEnabled(kind) && !privateContext && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
         if (internal) this.archiveInternal(r, '输入', material)
         const withMaterial = material ? (internal ? material : `${body}\n\n${material}`) : body
-        const toSend = r.说明更新 ? `${withMaterial}\n\n${r.说明更新}` : withMaterial
+        const toSend = !privateContext && r.说明更新 ? `${withMaterial}\n\n${r.说明更新}` : withMaterial
         if (queued) {
           this.queueFor(r).begin(queued)
           dispatched = true
           r.buffered = []
         }
-        const input = !internal && !meta ? this.withSharedMemory(r, rec, toSend) : toSend
+        const input = !privateContext && !internal && !meta ? this.withSharedMemory(r, rec, toSend) : toSend
         attempted = true
         return brain.send(input, stored.给.length ? stored.给 : undefined)
       }
@@ -1165,15 +1192,28 @@ export class Relay {
       try {
         sent = await dispatch()
       } catch (err) {
-        if (!(err instanceof MissingResume) || !r.upgrade || mark?.要求会话) throw err
-        dispatched = false
-        r.buffered = undefined
-        await this.retireForUpgrade(id, r)
-        if (!r.stopping) {
-          await this.openBrain(id, r, rec)
-          this.assertUpgradeTurn(id, r)
-          if (!r.brain) throw new Error('新版大脑没登录')
-          sent = await dispatch(true)
+        if (mark?.要求会话) throw err
+        if (err instanceof ProviderSwitch && !attempted) {
+          const old = r.brain
+          r.brain = undefined
+          r.sessionId = undefined
+          old?.close()
+          if (!r.stopping) {
+            await this.openBrain(id, r, rec)
+            if (!r.brain) throw new Error('大脑没登录')
+            sent = await dispatch(true)
+          }
+        } else {
+          if (!(err instanceof MissingResume) || !r.upgrade) throw err
+          dispatched = false
+          r.buffered = undefined
+          await this.retireForUpgrade(id, r)
+          if (!r.stopping) {
+            await this.openBrain(id, r, rec)
+            this.assertUpgradeTurn(id, r)
+            if (!r.brain) throw new Error('新版大脑没登录')
+            sent = await dispatch(true)
+          }
         }
       }
       if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir)) throw new Error('员工已换，请重新选择')
@@ -1194,14 +1234,16 @@ export class Relay {
         acknowledged = true
         entry = logUser()
         const seq = entry.序号
+        if (!meta && !internal) this.emit(id, { t: 'notice-reply', 序号: seq, 截至: queued.after, 只清停住: mark?.答题 !== undefined })
         this.queueUpdate(id, r, (q) => q.delivered(queued.id, seq))
         start()
         const events = r.buffered
         r.buffered = undefined
         const brain = r.brain
         if (brain) for (const event of events ?? []) this.onEvent(id, brain, event)
-      } else if (entry && !sent.送达未确认 && !meta && clean.trim()) {
-        this.queueUpdate(id, r, (q) => q.sent(entry!.序号))
+      } else if (entry && !sent.送达未确认 && !meta && !internal) {
+        this.emit(id, { t: 'notice-reply', 序号: entry.序号, 只清停住: mark?.答题 !== undefined })
+        if (clean.trim()) this.queueUpdate(id, r, (q) => q.sent(entry!.序号))
       }
       if (r.upgrade) {
         const note = r.upgrade.marker
@@ -1293,6 +1335,9 @@ export class Relay {
   private async startSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, requireSession?: string, fresh = false, cleanSession = false): Promise<void> {
     const cfg = rec.config!
     const eff = this.effective(rec)
+    const external = externalModel(eff.脑, pick, r.info)
+    const privateContext = cleanSession || !!external
+    r.cleanSession = privateContext
     const ownerDir = rec.clone?.ownerDir ?? rec.dir
     const memory = listMemory(ownerDir, 20)
     const sections = instructionSections({
@@ -1303,11 +1348,12 @@ export class Relay {
       分身目录: rec.clone?.dir,
       工作目录: work,
       方法: userOnlyFiles(ownerDir).filter((f) => f.startsWith('方法/')),
-      记忆: cleanSession ? [] : memory.map((m) => m.一句话),
-      派活: cleanSession ? false : !!this.tasks && tasksEnabled(eff.脑),
-      ...(cleanSession ? {} : { 台账目录: rec.dir, 模型表: path.join(this.place.state, MODELS_FILE) }),
+      记忆: privateContext ? [] : memory.map((m) => m.一句话),
+      总管: chiefOf(this.place) === id,
+      派活: privateContext ? false : !!this.tasks && tasksEnabled(eff.脑),
+      ...(privateContext ? {} : { 台账目录: rec.dir, 模型表: path.join(this.place.state, MODELS_FILE) }),
       大脑: eff.脑,
-      不读旧对话: cleanSession
+      不读旧对话: privateContext
     })
     const instructions = renderInstructions(sections)
     const 指纹 = fingerprintsOfSections(sections)
@@ -1316,37 +1362,97 @@ export class Relay {
     const zcodeBefore = sessionWasZCode(this.place.state, rec.dir)
     const 身份 = employeeIdentity(rec.dir)
     const sameSession = last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) && (!last.身份 ? !sessionOlderThanFolder(this.place.state, rec.dir) : last.身份 === 身份)
-    const canResume = !cleanSession && !fresh && sameSession
+    const canResume = !cleanSession && !fresh && sameSession && !last?.已失效
     // 点选项答回原会话：只许接上原来那一段；接不上就报错，不新开、不覆盖存着的会话号
     if (requireSession && (!canResume || last?.会话 !== requireSession)) throw new Error('原来的会话接不上了，这句话没发出去')
     // 新开会话而对话里已经有过往来（换大脑、接不上旧会话、搬家）：带上交接要点
     // 只看你刚说的这句之前的记录（这句和「开始」不算最后一轮）
-    const upTo = r.beforeTurn
-    const before = readLog(rec.dir).entries.slice(0, upTo)
-    const history = before.some((e) => e.类 === '你' || e.类 === '员工')
+    const cutoff = r.beforeTurn
+    const before = readLog(rec.dir).entries.filter((e) => cutoff === undefined || e.序号 <= cutoff)
+    const latestTalk = before.findLast((e) => e.类 === '你' || e.类 === '员工')
+    const history = !!latestTalk
+    // Claude 的官方会话存档会保留到第三方成功开场。失败的第三方尝试不能抢走它的交接。
+    const fromExternal = (cleanSession && !external) ||
+      (latestTalk?.外部模型 === true && (eff.脑 !== 'claude' || !sameSession))
+    const modelRestart = history && !requireSession && !zcodeBefore &&
+      (sameSession || (eff.脑 === 'claude' && (cleanSession || fromExternal)))
+    const upTo = before.length
     // 换大脑时写好的那份（记在状态里，重启后也在）优先
     const pendingSession = sameSession ? last?.待交接 : undefined
     const pendingFile = pendingSession ?? pendingHandoff(this.place.state, rec.dir, eff.脑)
-    const readBack = pendingFile ? readInside(rec.dir, path.join('交接', pendingFile)) : undefined
-    // 文件之后可能被改过：发之前再打一次码，你答过的保密值也去掉
-    const switched = readBack === undefined ? undefined : redact(r.secrets.size ? scrubText(readBack, r.secrets) : readBack)
+    let readBack: string | undefined
+    try {
+      if (pendingFile) readBack = readInside(rec.dir, path.join('交接', pendingFile))
+    } catch {
+      // 文件被移走、换成链接等，不重建旧原话发送出去。
+    }
+    const allowed = !external || (!!readBack && verifiedExternalHandoff(this.place.state, rec.dir, external, readBack))
+    const switched = !allowed || readBack === undefined ? undefined : redact(r.secrets.size ? scrubText(readBack, r.secrets) : readBack)
     const handoffReason = (eff.搬来的 ? '搬家' : zcodeBefore ? '换大脑' : '新开会话') as '搬家' | '换大脑' | '新开会话'
-    const handoffOptions = { dir: rec.dir, memoryDir: ownerDir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), ...(upTo !== undefined ? { upTo } : {}) }
-    const handoff = cleanSession ? undefined : (switched ?? (history ? buildHandoff(handoffOptions) : undefined))
+    const handoffOptions = { dir: rec.dir, memoryDir: ownerDir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), upTo }
+    const handoff = switched ?? (!modelRestart && !privateContext && !pendingFile && history ? buildHandoff(handoffOptions) : undefined)
     const brain = r.brain!
+    let generated: { body: string; summary: boolean; simplified: boolean } | undefined
+    const disclose = (body: string) => external
+      ? body.replace(/^## 更多去哪看[\s\S]*$/m, '## 更多去哪看\n原始对话和任务资料仅在本机。本次只按这份要点接手。')
+      : forBrain(body, rec.dir, this.place.root)
+    const draftForNewSession = async () => {
+      const assertCurrent = () => this.assertHandoffTurn(id, r, brain, pick)
+      assertCurrent()
+      const plan = prepareSwitchHandoff({ ...handoffOptions, 从: eff.脑 }, {
+        external: !!external, fromExternal, carryPrior: true, scrub: (text) => this.scrubFor(id, text)
+      })
+      const source = last?.设置 ?? {}
+      const abort = new AbortController()
+      r.handoffDraft = abort
+      try {
+        generated = await this.composeHandoff(id, r, plan, work, { brain, pick, external }, {
+          kind: eff.脑,
+          external: fromExternal,
+          session: sameSession && !last?.已失效 ? last?.会话 : undefined,
+          pick: { ...source, 模型: source.模型 ?? r.previousModel }
+        }, readBrainSettings(rec.dir), assertCurrent, abort.signal)
+      } finally {
+        r.handoffDraft = undefined
+      }
+      assertCurrent()
+      r.handoffPick = pick
+      return !external || generated.summary ? disclose(generated.body) : undefined
+    }
+    let draftStarted: (() => void) | undefined
+    let preparingHandoff: Promise<string | undefined> | undefined
+    const drafting = new Promise<void>((resolve) => { draftStarted = resolve })
+    const prepareHandoffIfNew = modelRestart && (!pendingFile || (external && !switched)) ? () => {
+      preparingHandoff = draftForNewSession()
+      draftStarted?.()
+      return preparingHandoff
+    } : undefined
     const opening = brain.start({
       cwd: work,
       // 送给大脑的说明也打码：你在我是谁里贴过的钥匙不跟着发出去
       instructions: redact(instructions),
-      ...(handoff ? { [switched !== undefined ? 'handoffPending' : 'handoffIfNew']: forBrain(handoff, rec.dir, this.place.root) } : {}),
+      ...(handoff ? { [switched !== undefined ? 'handoffPending' : 'handoffIfNew']: disclose(handoff) } : {}),
+      ...(prepareHandoffIfNew ? { prepareHandoffIfNew } : {}),
+      ...((handoff || prepareHandoffIfNew) && eff.脑 === 'dsh' ? { handoffRecipient: external ?? 'official' } : {}),
       ...(canResume ? { resume: last!.会话 } : {}),
       ...(r.upgrade ? { confirmResume: true } : {}),
       ...(requireSession ? { requireResume: requireSession } : {}),
       // 你在大脑面板里给这个员工、这个大脑选的模型和思考等级（没选就照它自己的设置）
       ...pick
     })
-    const s = r.upgrade ? await withTimeout(opening, 30000, '新版大脑 30 秒没接上会话，请重试') : await opening
-    if (r.upgrade) this.assertUpgradeTurn(id, r, brain)
+    let s: Awaited<typeof opening>
+    if (r.upgrade) {
+      const timeout = '新版大脑 30 秒没接上会话，请重试'
+      const opened = await withTimeout(Promise.race([opening, drafting]), 30000, timeout)
+      if (opened) s = opened
+      else {
+        // 代写有自己的超时，等首轮材料齐了再开始计新会话的启动时间。
+        await preparingHandoff
+        s = await withTimeout(opening, 30000, timeout)
+      }
+      this.assertUpgradeTurn(id, r, brain)
+    } else s = await opening
+    if (generated) this.assertHandoffTurn(id, r, brain, pick)
     if (r.removing || this.rt.get(id) !== r) throw new Error('这一轮已经停下')
     // 接上旧会话才提醒说明变了：新会话本来就把新说明完整交给它。
     const notice = s.resumed ? changedInstructionNotice(last?.说明, sections) : undefined
@@ -1357,14 +1463,13 @@ export class Relay {
       : baseline === undefined ? undefined : memory.at(-1)?.文件 ?? ''
     this.recordPid(id, brain) // Claude 开会话时才起进程。
     const keep = s.resumed ? last?.说明 : 指纹
-    const handoffFile = !s.resumed && handoff && !switched
-      ? writeHandoff(rec.dir, handoff, handoffOptions)
-      : undefined
-    const pending = (r.upgrade ? handoffFile : undefined) ?? pendingSession
+    const newHandoff = generated?.body ?? (switched === undefined ? handoff : undefined)
+    const handoffFile = !s.resumed && newHandoff ? writeHandoff(rec.dir, newHandoff, handoffOptions) : undefined
+    const pending = ((generated || r.upgrade) && !external ? handoffFile : undefined) ?? pendingSession
     const remember = (sessionId: string) => {
       r.sessionId = sessionId
-      if (cleanSession) return
-      saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}), ...(r.memoryCursor !== undefined ? { 记忆游标: r.memoryCursor } : {}) })
+      if (eff.脑 === 'claude' && external) clearSession(this.place.state, rec.dir)
+      else saveSession(this.place.state, rec.dir, { 脑: eff.脑, 会话: sessionId, 工作目录: work, 身份, ...(keep ? { 说明: keep } : {}), ...(pending ? { 待交接: pending } : {}), ...(r.memoryCursor !== undefined ? { 记忆游标: r.memoryCursor } : {}) })
       // 用量账只记会话号；写不进也绝不挡住开会话。
       try {
         this.usage?.noteSession({
@@ -1378,17 +1483,73 @@ export class Relay {
       } catch {
         // 记账失败只影响统计，不影响这一轮
       }
-      const fallback = canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
+      const fallback = cleanSession ? '新开了一段' : canResume || fresh ? '接不上上次的会话，新开了一段' : '新开了一段'
+      const simplified = generated?.simplified ? (external ? ' · 简版留在本机，第三方未收到交接' : ' · 这次用的是简版交接') : ''
       const link = handoffFile ? ` · 交接要点：交接/${handoffFile}` : ''
+      if (generated && handoffFile) {
+        this.turnMark(id, r, fallback + simplified + link, { 交接起点: cutoff ?? 0 })
+      }
       if (r.upgrade && r.info) {
         const version = versionOf(r.info.版本)
         const outcome = s.resumed ? '接着原来的对话' : fallback
-        if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${link}`
-      } else if (!s.resumed && (canResume || handoffFile)) this.turnMark(id, r, fallback + link)
+        if (version) r.upgrade.marker = `${BRAIN_NAMES[eff.脑]} 升级到 ${version}，已换上新版，${outcome}${generated ? '' : link}`
+      } else if (!generated && !s.resumed && (canResume || handoffFile)) this.turnMark(id, r, fallback + link)
     }
     r.handoffSent = switched !== undefined || !!pending
     if (s.sessionId) remember(s.sessionId)
     else r.confirmSession = remember
+  }
+
+  private assertHandoffTurn(id: string, r: Runtime, brain: Brain, pick: BrainSetting): void {
+    if (r.stopping || !r.turnOpen || r.removing || this.shuttingDown || this.rt.get(id) !== r ||
+      r.brain !== brain || r.身份 !== employeeIdentity(r.dir)) {
+      throw new SendRejected('这一轮已经停下，没把话发给大脑')
+    }
+    const chosen = readBrainSettings(r.dir)[brain.id] ?? {}
+    // 档位随这句已经取到的设置发送。后来改的档位从下一句起生效，收件模型必须再核对。
+    if (chosen.模型 !== pick.模型) {
+      throw new SendRejected('大脑面板里的选择变了，请按新选择重新发送')
+    }
+  }
+
+  private rememberTurnPick(r: Runtime, kind: BrainId, pick: BrainSetting): void {
+    try {
+      const session = loadSession(this.place.state, r.dir)
+      if (!session || session.脑 !== kind || session.会话 !== r.sessionId) return
+      if (session.设置 && session.设置.模型 === pick.模型 && session.设置.思考 === pick.思考) return
+      saveSession(this.place.state, r.dir, { ...session, 设置: pick })
+    } catch {
+      // 本轮仍可以发送；缺少具体模型时，代写仍可按会话或本机记录接手。
+    }
+  }
+
+  private composeHandoff(
+    id: string, r: Runtime, plan: ReturnType<typeof prepareSwitchHandoff>, work: string,
+    target: { brain: Brain; pick: BrainSetting; external?: string },
+    source: { kind: BrainId; external: boolean; session?: string; pick: BrainSetting },
+    picks: ReturnType<typeof readBrainSettings>, assertCurrent?: () => void, signal?: AbortSignal
+  ) {
+    const next = target.brain
+    const write = (kind: BrainId, setting: BrainSetting, session?: string) => async (prompt: string) => {
+      assertCurrent?.()
+      const active = r.brain
+      const brain = kind === next.id ? next : active?.id === kind ? active : this.make(id, kind)
+      try {
+        return await brain.draftHandoff?.(prompt, { cwd: work, setting, session, signal })
+      } finally {
+        if (brain !== next && brain !== active) brain.close()
+      }
+    }
+    const official = (kind: BrainId) => kind === 'claude' || kind === 'codex'
+    const old = source.session && !source.external && official(source.kind)
+      ? write(source.kind, source.pick, source.session) : undefined
+    const alternatives = !target.external && official(next.id)
+      ? [write(next.id, target.pick)]
+      : (['codex', 'claude'] as const).map((kind) => {
+          const preferred = picks[kind] ?? {}
+          return write(kind, externalModel(kind, preferred) ? {} : preferred)
+        })
+    return plan.compose(old, ...alternatives)
   }
 
   private withSharedMemory(r: Runtime, rec: EmployeeRecord, input: string): string {
@@ -1472,6 +1633,10 @@ export class Relay {
         }
         this.log(id, '标记', `正在换大脑时旧大脑又要确认一件事（${e.ask.命令 ?? e.ask.种类}），已经过时，没有执行`)
       }
+      return
+    }
+    if (e.t === 'handoff-skipped') {
+      this.log(id, '标记', '接手模型变了，这次交接留在本机')
       return
     }
     if (r.handoffSent && (((e.t === 'delta' || e.t === 'say') && e.text.trim()) || e.t === 'step-start')) {
@@ -1636,8 +1801,13 @@ export class Relay {
         }
         return
       case 'session-lost': {
-        // 接上的会话其实没了：丢掉旧会话号和这个大脑，下一句新开一段（对话里有往来，自然带交接要点）
-        clearSession(this.place.state, r.dir)
+        // 确认旧会话不存在了。留下交接来源，下一句只许新开；已经交给 CLI 的这句不自动重发。
+        const lost = loadSession(this.place.state, r.dir)
+        try {
+          if (lost && lost.会话 === r.sessionId) saveSession(this.place.state, r.dir, { ...lost, 已失效: true })
+        } catch {
+          clearSession(this.place.state, r.dir)
+        }
         r.sessionId = undefined
         const b = r.brain
         r.brain = undefined
@@ -1897,7 +2067,10 @@ export class Relay {
     }
     const taskTurn = r.taskTurn
     r.taskTurn = undefined
-    if (taskTurn) r.taskDispatched = this.tasks?.finish(taskTurn, { normal: trusted && !r.queueUncertain })
+    if (taskTurn) {
+      r.taskDispatched = this.tasks?.finish(taskTurn, { normal: trusted && !r.queueUncertain })
+      r.taskReports = taskTurn.completedReports
+    }
     this.pushStatus(id)
     // 点选项还在提交：等它确认后再算这一轮的结果，别先弹「问了你」又改
     if (this.pickingFor(id)) r.outcomeDeferred = true
@@ -1937,6 +2110,12 @@ export class Relay {
     if (outcome) {
       const quiet = !notify || (outcome.结果 === '做完了' && r.taskDispatched)
       this.emit(id, { t: 'turn', 结果: outcome, ...(quiet ? { 不通知: true } : {}) })
+      const sendNotice = (!quiet || !!r.taskReports?.length) && !r.draftCheck
+      const recovered = outcome.结果 === '做完了' || outcome.结果 === '问了你'
+      if (notify && (sendNotice || recovered) && r.queueStart !== undefined) {
+        // 成功收尾即使没有要弹的消息，也能证明上一轮的技术停顿已经恢复。
+        this.emit(id, { t: 'notice-turn', 结果: outcome, 开始: r.queueStart, 例行: r.routineNotice, 汇报: r.taskReports, 只清停住: !sendNotice })
+      }
     }
   }
 
@@ -2065,6 +2244,7 @@ export class Relay {
         this.deferClose(id, r, false)
         this.queueUpdate(id, r, (queue) => queue.sent(answeredThrough + 1))
         const entry = this.log(id, '你', text, undefined, { 答题: 序号 })
+        this.emit(id, { t: 'notice-reply', 序号: answeredThrough + 1, 只清停住: true })
         this.markAnswered(id, 序号)
         this.bossAnswered(id, rec, 问题.map((q) => q.标题))
         ok = true
@@ -2089,11 +2269,43 @@ export class Relay {
     }
   }
 
-  /**
-   * 换大脑：只在空闲、没有挂着的卡时能换；只认菜单里可选的大脑。
-   * 关掉旧大脑，从落盘记录写交接要点（看得见的文件），对话开新一段，记一笔；新大脑的第一个会话带上交接要点。
-   */
-  async switchBrain(id: string, to: unknown): Promise<void> {
+  isSwitching(id: string): boolean { return this.rt.get(id)?.switching === true }
+
+  /** 读取候选模型目录，不修改选择，也不占用员工的主会话。 */
+  async switchOptions(id: string, to: BrainId): Promise<{ models: NonNullable<BrainInfo['可选模型']>; setting: BrainSetting }> {
+    const rec = assertUsable(this.place, id)
+    if (!allowedBrains(rec.config!).includes(to)) throw new Error('只能选择菜单里的大脑')
+    const setting = readBrainSettings(rec.dir)[to] ?? {}
+    if (to === 'claude' && this.claudeModels) return { models: this.claudeModels().列表, setting }
+    const candidate = this.make(id, to)
+    try {
+      const info = await this.openSwitchCandidate(candidate, this.workDir(rec))
+      return { models: info.可选模型 ?? [], setting }
+    } finally {
+      candidate.close()
+    }
+  }
+
+  private async openSwitchCandidate(candidate: Brain, cwd: string): Promise<BrainInfo> {
+    const target = candidate.id
+    let info = await withTimeout(candidate.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
+    if (info.登录 === '没登录' && target !== 'claude') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
+    let probeError: string | undefined
+    if (candidate.probe) {
+      try {
+        await withTimeout(candidate.probe(cwd), 25000, '它没回话')
+        info = await candidate.open()
+      } catch (err) {
+        probeError = (err as Error).message
+      }
+    }
+    if (target === 'agy' && info.登录 === '没登录') throw new Error('Antigravity 没登录：在终端里运行一次 agy，用 Google 账号登录，好了再换')
+    if (target === 'agy' && !info.目录已加载) throw new Error(`Antigravity 开会话没成，没换：${probeError ?? '它没回话'}，请稍后再试`)
+    return info
+  }
+
+  /** 切换只占用主对话。后台帮手照各自的会话继续，结果等主对话空闲再交。 */
+  async switchBrain(id: string, to: unknown, setting?: BrainSetting): Promise<void> {
     const rec = assertUsable(this.place, id)
     this.notice(rec)
     const eff = this.effective(rec)
@@ -2101,9 +2313,13 @@ export class Relay {
     const target = to as BrainId
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能换大脑')
-    if (this.tasks?.occupied(id)) throw new Error('后台还有活占着，等它们停下再换大脑')
     if (this.status(id) !== '空闲') throw new Error('它还在干活或者在等你确认，等这一轮结束再换')
     if (target === eff.脑) return
+    if (setting) validateBrainSetting(target, setting)
+    const problem = brainSettingsProblem(rec.dir)
+    if (setting && problem) throw new Error(`${problem}；先修好再换`)
+    const picks = readBrainSettings(rec.dir)
+    const chosen = setting ?? picks[target] ?? {}
     const 身份 = employeeIdentity(rec.dir)
     r.turnOpen = true // 换的全程占住：中间不能发话、不能再换
     r.switching = true // 停下对换大脑不管用；旧大脑这时冒出来的卡直接回绝
@@ -2122,58 +2338,60 @@ export class Relay {
         if (committed) this.onEvent(id, next, e)
         else if (e.t === 'exit') exited = true
       })
-      let info = await withTimeout(next.open(), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
-      let agyProbeError: string | undefined
-      if (info.登录 === '没登录' && target !== 'claude') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
-      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
-      try {
-        // 换过去以后面板就能按它桌面版接的供应商列模型，不用先发一句
-        if (next.probe) {
-          await next.probe(this.workDir(rec))
-          info = await next.open()
-        }
-      } catch (err) {
-        // 问不到就仍用握手时的静态名单（Antigravity 例外：见下面）
-        agyProbeError = (err as Error).message
+      const work = this.workDir(rec)
+      const info = await this.openSwitchCandidate(next, work)
+      const models = target === 'claude' ? (this.claudeModels?.().列表 ?? info.可选模型) : info.可选模型
+      if (setting?.模型 && models?.length && !models.some((model) => model.id === setting.模型)) {
+        throw new Error('这个模型已经不在列表里，请重选')
       }
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
-      // Antigravity 要开会话才知道登没登录（上面探的那一下）：没登录就不换，说清怎么登
-      if (target === 'agy' && info.登录 === '没登录') throw new Error('Antigravity 没登录：在终端里运行一次 agy，用 Google 账号登录，好了再换')
-      // 开会话没回话或出错（登录也就没查成）：不换，留在原来的大脑，稍后再点
-      if (target === 'agy' && !info.目录已加载) throw new Error(`Antigravity 开会话没成，没换：${agyProbeError ?? '它没回话'}，请稍后再试`)
       try {
         this.recoverPartial(r) // 上一轮留着的半截先补进对话，交接要点才是全的
       } catch {
         // 补不进去也照换
       }
-      // 握手期间你可能改过设置：写状态前按已过目的设置再核对一次
+      const last = loadSession(this.place.state, rec.dir)
+      const source = last?.设置 ?? picks[eff.脑] ?? {}
+      const currentSession = !last?.已失效 && last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) &&
+        (last.身份 ? last.身份 === 身份 : !sessionOlderThanFolder(this.place.state, rec.dir))
+        ? last.会话 : undefined
+      const external = externalModel(target, chosen, info)
+      const fromExternal = !!r.brain?.provider || !!externalModel(eff.脑, source, r.info)
+      const opts = { dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' as const }
+      const plan = prepareSwitchHandoff(opts, { external: !!external, fromExternal, scrub: (text) => this.scrubFor(id, text) })
+      const actual = r.brain?.id === eff.脑 ? r.info?.模型 : undefined
+      const result = await this.composeHandoff(id, r, plan, work, { brain: next, pick: chosen, external }, {
+        kind: eff.脑, external: fromExternal, session: currentSession, pick: { ...source, 模型: source.模型 ?? actual }
+      }, picks)
       const now = assertUsable(this.place, id)
-      if (r.removing) throw new Error('这段对话正在关闭')
+      if (r.removing || this.shuttingDown || this.rt.get(id) !== r) throw new Error('这段对话正在关闭')
       if (!allowedBrains(now.config!).includes(target)) throw new Error(`${BRAIN_NAMES[target]} 已经不在这位员工可选的大脑里了，没换`)
-      if (身份 !== employeeIdentity(now.dir)) {
-        throw new Error('这位员工的文件夹已经换了，请重新选择大脑')
-      }
-      // 从第三方 Claude 切走：不把那一家的旧对话带成交接；旧会话也清掉，切回来不会恢复旧账户历史。
-      const fromThird = !!r.brain?.provider
-      if (fromThird) clearSession(this.place.state, rec.dir)
-      // 顺序：先写交接文件，再改状态（现在的大脑、清会话号），最后记一笔；前两步失败就整个不换
-      const handoff = fromThird ? undefined : buildHandoff({ dir: rec.dir, memoryDir: rec.clone?.ownerDir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' })
-      const file = handoff ? writeHandoff(rec.dir, handoff, { dir: rec.dir, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' }) : undefined
+      if (身份 !== employeeIdentity(now.dir)) throw new Error('这位员工的文件夹已经换了，请重新选择大脑')
+      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
+      const file = writeHandoff(rec.dir, result.body, opts)
       try {
-        // 先记新大脑（原子换名）；这一步失败就清掉刚写的交接，旧会话和旧选择都还在
-        setCurrentBrain(this.place.state, rec.dir, target, file, 身份)
+        setCurrentBrain(this.place.state, rec.dir, target, file, 身份, undefined, undefined, {
+          ...(setting ? { 切换设置: setting } : {}),
+          ...(external && result.summary ? { 外发交接: { 收件模型: external, 校验: crypto.createHash('sha256').update(redact(result.body)).digest('hex') } } : {})
+        })
       } catch (err) {
-        if (file) fs.rmSync(path.join(rec.dir, '交接', file), { force: true })
+        fs.rmSync(path.join(rec.dir, '交接', file), { force: true })
         throw err
+      }
+      if (setting) {
+        try {
+          finishSwitchSettings(this.place.state, rec.dir, target)
+        } catch {
+          // 当前大脑已提交；读当前选择时重试，不能拿未同步的模型发话。
+        }
       }
       try {
         clearSession(this.place.state, rec.dir)
       } catch {
         // 旧会话号留着也不会接：新大脑和它记的脑对不上。不能因为清不掉就报「没换」
       }
-      if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
-      const old = r.brain
-      if (!tasksEnabled(target)) {
+      const previous = r.brain
+      if (!tasksEnabled(target) || external) {
         clearTimeout(r.notices?.timer)
         r.notices = undefined
       }
@@ -2184,13 +2402,17 @@ export class Relay {
       r.launchStamp = stamp
       r.launchVersion = this.refresh?.opened(target, stamp, info.版本)
       r.sessionId = undefined
-      r.configKey = this.configKey(rec)
+      r.externalTurn = !!external
+      try { r.configKey = this.configKey(rec) } catch { r.configKey = undefined }
       this.recordPid(id, next)
       fresh = undefined
-      old?.close()
+      previous?.close()
       try {
         startSegment(rec.dir)
-        this.log(id, '标记', `换成了 ${BRAIN_NAMES[target]} · 交接要点：交接/${file}`)
+        const count = plan.count === undefined ? '交接件数未核实' : `交接 ${plan.count} 件活`
+        const model = setting?.模型 ? ` · ${models?.find((m) => m.id === setting.模型)?.名字 ?? setting.模型}` : ''
+        const simplified = result.simplified ? (external ? ' · 简版留在本机，第三方未收到交接' : ' · 这次用的是简版交接') : ''
+        this.log(id, '标记', `换成了 ${BRAIN_NAMES[target]}${model} · ${count}${simplified} · 交接要点：交接/${file}`)
       } catch (err) {
         console.error(`[crewdeck] ${id} 换大脑后记一笔没写进去：${(err as Error).message}`)
       }
@@ -2263,6 +2485,10 @@ export class Relay {
     // 已经在停了（连按两下）：不再起第二个到点关掉的计时，免得它留到下一轮误关
     if (!r?.turnOpen || r.switching || r.stopping) return
     r.stopping = true
+    if (r.handoffDraft) {
+      r.handoffDraft.abort()
+      return
+    }
     const brain = r.brain
     if (!brain) return
     // 到点它还没停，就关掉它，记「被打断」
@@ -2660,6 +2886,7 @@ export class Relay {
   shutdown(): void {
     this.shuttingDown = true
     for (const [id, r] of this.rt.entries()) {
+      r.handoffDraft?.abort()
       const b = r.brain
       r.brain = undefined
       if (r.stopTimer) clearTimeout(r.stopTimer)
@@ -2760,6 +2987,18 @@ function signalZCode(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
       // 这一组已经退出。
     }
   }
+}
+
+/** Claude 的第三方使用供应商/模型；DSH 默认也可能选到外部路由。 */
+function externalModel(kind: BrainId, pick: BrainSetting, info?: BrainInfo): string | undefined {
+  if (kind === 'claude') return parsePick(pick.模型) ? pick.模型 : undefined
+  if (kind !== 'dsh') return undefined
+  const models = info?.可选模型
+  const defaultModel = models?.find((m) => m.默认)?.id ?? info?.默认模型
+  const model = pick.模型 && (!models?.length || models.some((m) => m.id === pick.模型)) ? pick.模型 : defaultModel
+  if (model?.includes('/')) return model
+  if (!model) return 'dsh/未核实'
+  return undefined
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {

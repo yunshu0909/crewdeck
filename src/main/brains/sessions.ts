@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isBrain } from '../employees/format'
 import type { BrainId } from '../../shared/types'
+import type { BrainSetting } from '../employees/brain-settings'
 
 // 每个员工上次用的会话号：存在 Crewdeck 状态目录，按员工文件夹的真实路径记，不放进员工文件夹。
 // 所以员工文件夹搬到别处，到了新地方一定走交接、不靠旧会话。
@@ -20,6 +21,10 @@ const fileOf = (state: string, dir: string) => {
 export interface SavedSession {
   脑: BrainId
   会话: string
+  /** 最近发话时实际使用的面板选择，换模型交接用它识别旧会话。 */
+  设置?: BrainSetting
+  /** Claude 已明确说找不到这段会话。留下来源信息，下一句不能再接回它。 */
+  已失效?: true
   /** 开会话时的工作目录：改了就不接旧会话。 */
   工作目录?: string
   /** 开会话时那个员工文件夹的身份：同名换人后不接前任的会话。旧记录没有这一项时按旧版兼容。 */
@@ -42,9 +47,14 @@ export function sessionOlderThanFolder(state: string, dir: string): boolean {
 
 export function loadSession(state: string, dir: string): SavedSession | undefined {
   try {
-    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as { 脑?: unknown; 会话?: unknown; 工作目录?: unknown; 身份?: unknown; 说明?: unknown; 待交接?: unknown; 记忆游标?: unknown }
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as Record<string, unknown>
+    const setting = o.设置 as Record<string, unknown> | undefined
+    const 设置 = setting && typeof setting === 'object' ? {
+      ...(typeof setting.模型 === 'string' ? { 模型: setting.模型 } : {}),
+      ...(typeof setting.思考 === 'string' ? { 思考: setting.思考 } : {})
+    } : undefined
     if (isBrain(o.脑) && typeof o.会话 === 'string' && o.会话)
-      return { 脑: o.脑, 会话: o.会话, ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(typeof o.记忆游标 === 'string' ? { 记忆游标: o.记忆游标 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
+      return { 脑: o.脑, 会话: o.会话, ...(设置 ? { 设置 } : {}), ...(o.已失效 === true ? { 已失效: true } : {}), ...(typeof o.工作目录 === 'string' ? { 工作目录: o.工作目录 } : {}), ...(typeof o.身份 === 'string' ? { 身份: o.身份 } : {}), ...(typeof o.记忆游标 === 'string' ? { 记忆游标: o.记忆游标 } : {}), ...(说明Of(o.说明) ? { 说明: 说明Of(o.说明)! } : {}), ...(typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? { 待交接: o.待交接 } : {}) }
   } catch {
     // 没有或坏了
   }

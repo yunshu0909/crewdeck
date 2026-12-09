@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { REPO, launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, REPO, launch, tmp, type Launched } from './helpers'
 
 // 第三方接入：配 Key → 自动测通 → 大脑面板出现 → 发话走这家 → 换 Key 自动重测继续用。
 // 全程用假 Claude，不联网、不碰真实 Key。
@@ -43,6 +43,7 @@ test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Ke
   await page.getByRole('button', { name: '建演练员工' }).click()
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await page.getByRole('button', { name: '大脑' }).click()
   const model = page.getByLabel('模型', { exact: true })

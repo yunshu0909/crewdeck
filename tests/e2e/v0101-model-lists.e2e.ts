@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, tmp, type Launched } from './helpers'
 
 // cd-model-lists：Claude Code 的模型列表问它自己要；打开大脑面板时重新问；选的下架了面板标出来、这一句照默认发并说一声
 
@@ -36,6 +36,7 @@ test('L1 出新系列：打开面板重新问就多一项；选的被下架：�
   await page.getByRole('button', { name: '建演练员工' }).click()
   await brain(page).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   // 关上再打开：打开时重新问
   await reopen(page, () => write([item('nova', 'claude-nova-1-0', 'Nova 1', ['low', 'high'])]))

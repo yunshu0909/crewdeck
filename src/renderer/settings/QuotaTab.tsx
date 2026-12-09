@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { DeepSeek的话, 还没报过的话, 显示窗口, 来源行, 更新中文案, 钟点, type 有数卡, type 额度卡, type 额度脑 } from '../../shared/quota'
+import { 还没报过的话, 显示窗口, 来源行, 更新中文案, 钟点, type DeepSeek计费, type 有数卡, type 额度卡, type 额度脑 } from '../../shared/quota'
 
 // 额度分区（问题池 #62，照定稿「额度页-卡片.png」/ 方案A）：一家一张卡，写还剩多少、几点刷新；DeepSeek 一条灰条。
 // 问题池 #66：打开先画上一次查到的数（主进程说不用更新就不发查询），后台更新时卡底写「上次查于 … · 更新中」；
 // 回到窗口只后台更新，不把已有数字撤成「查询中…」。
+// 问题池 #84：几小时前的旧数在后台重查期间不按现状标红/标橙，一直写到这次查询真回来。
 // #66 后续：官方程序后台最多跑 60 秒（主进程），页面上的「查询中…」「更新中」从这次查询开始最多 10 秒：
 // 到点有旧数照旧显示旧数，没有就写「后台还在查」；后到的结果页面还开着就换上。查询时卡片底边一条按 10 秒走的细进度条。
 
@@ -14,6 +15,13 @@ const CARDS: Array<[额度脑, string]> = [
   ['agy', 'Antigravity']
 ]
 const ALL: 额度脑[] = ['claude', 'codex', 'agy', 'dsh']
+const DeepSeek计费文案: Record<DeepSeek计费, { 徽标: string; 说明: string }> = {
+  'Token Plan': { 徽标: '套餐', 说明: '默认走千帆 Token Plan 套餐，额度看千帆控制台' },
+  'Coding Plan': { 徽标: '套餐', 说明: '默认走千帆 Coding Plan 套餐，额度看千帆控制台' },
+  按量: { 徽标: '按量付费', 说明: '默认按量付费，余额看 DeepSeek 控制台' },
+  千帆按量: { 徽标: '按量付费', 说明: '默认按量付费，余额看千帆控制台' },
+  不知道: { 徽标: '这里不查', 说明: '额度看 DeepSeek 或千帆控制台（这里不查）' }
+}
 
 type 查询中 = { 状态: '查询中' }
 type Shown = 额度卡 | 查询中
@@ -36,8 +44,10 @@ function Bar({ w }: { w: number }) {
   )
 }
 
-function Numbers({ c, now }: { c: 有数卡; now: number }) {
+function Numbers({ c, now, 旧数 }: { c: 有数卡; now: number; 旧数?: boolean }) {
   const ws = c.窗口.map((w) => 显示窗口(w, now, c.来源))
+  // 后台还在查：这些数字是上次查的，不当现状标红/橙
+  const lvOf = (lv: '正常' | '快用完' | '用完') => (旧数 ? '正常' : lv)
   if (ws.length === 1) {
     const w = ws[0]!
     return (
@@ -57,7 +67,7 @@ function Numbers({ c, now }: { c: 有数卡; now: number }) {
   return (
     <div className="quota-win-list">
       {ws.map((w, i) => (
-        <div className={`quota-win${lvClass(w.级别)}`} key={`${w.名}-${i}`}>
+        <div className={`quota-win${lvClass(lvOf(w.级别))}`} key={`${w.名}-${i}`}>
           <div className="quota-win-row">
             <span className="quota-win-lab">{w.名}</span>
             <span className="quota-win-val">
@@ -91,9 +101,9 @@ function Card({ name, c, now, 更新中, 起点 }: { name: string; c: Shown; now
   if (c.状态 === '有数') {
     tier = c.档位
     src = 更新中 ? 更新中文案(c.时刻, now) : 来源行(c, now)
-    // 只有一个窗口：整张卡跟着变色（照方案A）；几个窗口：各窗口自己变色
-    if (c.窗口.length === 1) cls += lvClass(显示窗口(c.窗口[0]!, now, c.来源).级别)
-    body = <Numbers c={c} now={now} />
+    // 只有一个窗口：整张卡跟着变色（照方案A）；几个窗口：各窗口自己变色。后台还在查时不按旧数变色
+    if (c.窗口.length === 1 && !更新中) cls += lvClass(显示窗口(c.窗口[0]!, now, c.来源).级别)
+    body = <Numbers c={c} now={now} 旧数={更新中} />
   } else if (c.状态 === '没登录') {
     cls += ' quota-unauth'
     body = <div className="quota-msg-box">{c.怎么登}</div>
@@ -140,7 +150,8 @@ export function QuotaTab() {
     setCards((old) => {
       const c = old[b]
       if (!在查(c) || c.起点 !== 起点) return old
-      return { ...old, [b]: c.显示.状态 === '查询中' ? { 显示: 还在后台查 } : { 显示: c.显示 } }
+      // 有旧数：10 秒只收起进度条，卡底继续写「更新中」到这次查询真回来
+      return { ...old, [b]: c.显示.状态 === '查询中' ? { 显示: 还在后台查 } : { 显示: c.显示, ...(c.更新中 ? { 更新中: true } : {}) } }
     })
   }, [])
 
@@ -168,7 +179,8 @@ export function QuotaTab() {
       // 页头写这一轮查询开始的时刻：回窗口后台重查也要跟着换，不能一直停在第一次打开的时间
       setAskedAt(起点)
       const 有旧数 = 保留?.状态 === '有数'
-      if (Date.now() - 起点 >= 页面等) put(b, 有旧数 ? 保留! : 还在后台查)
+      // 已在查且过了 10 秒：进度条收起；有旧数就继续写「更新中」到这个查询真回来
+      if (Date.now() - 起点 >= 页面等) put(b, 有旧数 ? 保留! : 还在后台查, 有旧数)
       else if (保留 && 保留.状态 !== '查询中') put(b, 保留, 有旧数, 有旧数 ? 起点 : undefined)
       else put(b, { 状态: '查询中' }, false, 起点)
       api
@@ -207,7 +219,7 @@ export function QuotaTab() {
         (p) => {
           if (id !== seq.current || busy.current[b]) return
           const 现在 = cardsRef.current[b]?.显示
-          // 主进程的旧数没有 Antigravity 的模型组名：只有它家、窗口一直开着时，画面上这张完整卡优先；
+          // Antigravity 旧数落盘时已经带着组名；窗口一直开着时仍以画面上这张完整卡优先（时刻更新）；
           // 普通失败/还没拿到新卡时，也留着现有旧数（过期了也留，卡片要继续写「已过刷新时间」）
           let 先画: Shown | undefined = p.卡
           if (
@@ -264,7 +276,8 @@ export function QuotaTab() {
     const c = cards[b]?.显示
     return c && c.状态 !== '没装'
   })
-  const dsh = cards.dsh?.显示.状态 === '按量'
+  const dsh = cards.dsh?.显示
+  const dsh文案 = dsh?.状态 === '不查' ? DeepSeek计费文案[dsh.计费] : undefined
 
   return (
     <>
@@ -284,13 +297,13 @@ export function QuotaTab() {
               ))}
             </div>
           )}
-          {dsh && (
+          {dsh文案 && (
             <div className="quota-payg">
               <span className="quota-payg-left">
                 <span className="quota-payg-name">DeepSeek Harness</span>
-                <span className="quota-tier">按量付费</span>
+                <span className="quota-tier">{dsh文案.徽标}</span>
               </span>
-              <span className="quota-payg-right">{DeepSeek的话}</span>
+              <span className="quota-payg-right">{dsh文案.说明}</span>
             </div>
           )}
         </section>

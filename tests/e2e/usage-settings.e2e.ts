@@ -102,24 +102,23 @@ function person(root: string, id: string, name: string): { 身份: string; 名�
 
 async function openNotify(settings: Page): Promise<void> {
   await settings.getByRole('button', { name: '通知', exact: true }).click()
-  await expect(settings.locator('.sw-main')).toContainText('什么时候叫你')
+  await expect(settings.getByRole('button', { name: '发一条试试' })).toBeVisible()
 }
 
-test('W1 打开：侧栏「设置」出单独窗口、停在用量、四个分区；主窗口没有设置弹层；再点还是同一个窗口', async () => {
+test('W1 打开：侧栏「设置」出单独窗口、停在用量、五个分区；主窗口没有设置弹层；再点还是同一个窗口', async () => {
   const root = tmp('root')
   const state = tmp('state')
   L = await launch({ root, state })
   const s = L
   const settings = await openSettings(s)
   const nav = settings.locator('.sw-nav button')
-  // #62 用量下面多了一项「额度」
-  await expect(nav).toHaveCount(6)
+  // #62 用量下面多了一项「额度」；#87 去掉「键盘」
+  await expect(nav).toHaveCount(5)
   await expect(nav.nth(0)).toHaveText('用量')
   await expect(nav.nth(1)).toHaveText('额度')
   await expect(nav.nth(2)).toHaveText('模型接入')
   await expect(nav.nth(3)).toHaveText('通知')
-  await expect(nav.nth(4)).toHaveText('键盘')
-  await expect(nav.nth(5)).toHaveText('关于')
+  await expect(nav.nth(4)).toHaveText('关于')
   await expect(settings.locator('.sw-main')).toContainText('用量')
   await expect(s.page.locator('.sheet')).toHaveCount(0)
   await settings.getByRole('button', { name: '关于', exact: true }).click()
@@ -244,25 +243,25 @@ test('W4 其余 N 位：40 位用量的员工默认 10 行 +「其余 30 位」�
   await expect(settings.locator('.restline.more')).toHaveText('收起')
 })
 
-test('W5 通知：切过去四个开关默认开；关「员工做完了」存进设置；关窗再开还关着；主窗口没有弹层', async () => {
+test('W5 通知：切过去三个开关默认开；关「员工做完了」存进设置；关窗再开还关着；主窗口没有弹层', async () => {
   const root = tmp('root')
   const state = tmp('state')
   L = await launch({ root, state })
   let settings = await openSettings(L)
   await openNotify(settings)
-  for (const n of ['员工问了你', '员工做完了', '员工出错停住了', '程序坞图标上显示没看的数']) {
+  for (const n of ['要你回的事', '做完与例行汇报', '程序坞数字']) {
     await expect(settings.getByRole('switch', { name: n })).toHaveAttribute('aria-checked', 'true')
   }
-  await settings.getByRole('switch', { name: '员工做完了' }).click()
-  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
+  await settings.getByRole('switch', { name: '做完与例行汇报' }).click()
+  await expect(settings.getByRole('switch', { name: '做完与例行汇报' })).toHaveAttribute('aria-checked', 'false')
   await expect.poll(() => JSON.parse(fs.readFileSync(path.join(state, '设置.json'), 'utf8')).通知.做完了).toBe(false)
   await settings.close()
   await expect(L.page.locator('.sheet')).toHaveCount(0)
 
   settings = await openSettings(L)
   await openNotify(settings)
-  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
-  await expect(settings.getByRole('switch', { name: '员工问了你' })).toHaveAttribute('aria-checked', 'true')
+  await expect(settings.getByRole('switch', { name: '做完与例行汇报' })).toHaveAttribute('aria-checked', 'false')
+  await expect(settings.getByRole('switch', { name: '要你回的事' })).toHaveAttribute('aria-checked', 'true')
 })
 
 test('W6 一起关：主窗口 close 时设置窗口一起关（主窗口还藏着）；再点只把已有的叫到前面', async () => {
@@ -342,7 +341,7 @@ test('W8 状态：没统计到是虚线框、当天没用量贴底、起算前�
   await expect(settings.locator('.vsum .n')).toHaveText('0')
 })
 
-test('W9 键盘：主窗口 ⌘, 打开设置；键盘分区有「⌘, 打开设置」；中文输入法报全角也认', async () => {
+test('W9 快捷键：主窗口 ⌘, 打开设置、默认落在用量；中文输入法报全角也认', async () => {
   const root = tmp('root')
   const state = tmp('state')
   L = await launch({ root, state })
@@ -353,9 +352,9 @@ test('W9 键盘：主窗口 ⌘, 打开设置；键盘分区有「⌘, 打开设
   await s.page.keyboard.up('Meta')
   const settings = await wait
   await settings.waitForSelector('.sw-win')
-  await settings.getByRole('button', { name: '键盘', exact: true }).click()
-  const keysRow = settings.locator('.sw-main .line').filter({ hasText: '打开设置' })
-  await expect(keysRow).toContainText('⌘,')
+  await expect(settings.locator('.sw-main')).toContainText('用量')
+  await expect(settings.locator('.sw-nav button')).toHaveCount(5)
+  await expect(settings.getByRole('button', { name: '键盘', exact: true })).toHaveCount(0)
 
   await settings.close()
   const wait2 = s.app.waitForEvent('window', { predicate: (p) => p.url().includes('settings.html') })

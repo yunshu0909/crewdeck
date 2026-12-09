@@ -32,11 +32,11 @@ if (argv[0] === 'auth' && argv[1] === 'status') {
 const native = process.env.ANTHROPIC_MODEL || 'claude-fake'
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 
-if (argv.includes('--print')) {
+if (argv.includes('--print') || (argv.includes('-p') && argv.includes('json'))) {
   let input = ''
   process.stdin.on('data', (d) => { input += String(d) })
   process.stdin.on('end', () => {
-    out({ type: 'result', subtype: 'success', is_error: false, result: input.includes('CREWDECK_OK') ? 'CREWDECK_OK' : 'OK' })
+    out({ type: 'result', subtype: 'success', is_error: false, result: input.includes('CREWDECK_OK') ? 'CREWDECK_OK' : process.env.FAKE_HANDOFF_BODY ?? 'OK' })
     process.exit(0)
   })
 } else {

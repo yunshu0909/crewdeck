@@ -29,6 +29,10 @@ export function brainLine(
 
 const errText = (e: unknown) => String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
+type ModelList = NonNullable<BrainBadge['可选模型']>
+type Setting = { 模型?: string; 思考?: string }
+const OWN_MODEL = '$default'
+
 export function BrainLine(props: {
   name: string
   badge?: BrainBadge
@@ -39,7 +43,8 @@ export function BrainLine(props: {
   idle: boolean
   /** 还没过目、或者大脑还没查完登录：大脑照显示，但先不让换。 */
   blocked?: boolean
-  onSwitch?: (to: BrainId) => Promise<void>
+  onSwitchOptions?: (to: BrainId) => Promise<{ models: ModelList; setting: Setting }>
+  onSwitch?: (to: BrainId, setting: Setting) => Promise<void>
   picked?: { 模型?: string; 思考?: string }
   /** 现在的大脑起不来的原因（Antigravity 没装时写怎么装）。 */
   startError?: string
@@ -56,6 +61,44 @@ export function BrainLine(props: {
 }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
+  const [target, setTarget] = useState<BrainId>()
+  const [choices, setChoices] = useState<ModelList>()
+  const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('')
+  const request = useRef(0)
+  useEffect(() => {
+    if (!props.open) {
+      request.current++
+      setTarget(undefined)
+      setChoices(undefined)
+      setModel('')
+      setEffort('')
+    }
+  }, [props.open])
+
+  const chooseBrain = (to: BrainId) => {
+    const version = ++request.current
+    setErr(undefined)
+    setTarget(to === props.now ? undefined : to)
+    setChoices(undefined)
+    setModel('')
+    setEffort('')
+    if (to === props.now) return
+    void props.onSwitchOptions?.(to).then(({ models, setting }) => {
+      if (request.current !== version) return
+      setChoices(models)
+      const saved = models.find((m) => m.id === setting.模型)
+      if (saved) {
+        setModel(saved.id)
+        if (setting.思考 && saved.思考.includes(setting.思考)) setEffort(setting.思考)
+      }
+    }, (error: unknown) => {
+      if (request.current === version) setErr(errText(error))
+    })
+  }
+  const candidate = choices?.find((m) => model === OWN_MODEL ? m.默认 : m.id === model)
+  const external = (model === OWN_MODEL ? candidate?.id : model)?.includes('/')
+
   const box = useRef<HTMLDivElement>(null)
   const b = props.badge && props.badge.脑 === props.now ? props.badge : undefined
   const all = props.can ?? (props.now ? [props.now] : [])
@@ -179,18 +222,12 @@ export function BrainLine(props: {
                 <button
                   type="button"
                   key={x}
-                  className={x === props.now ? 'on' : ''}
-                  aria-pressed={x === props.now}
+                  className={x === (target ?? props.now) ? 'on' : ''}
+                  aria-pressed={x === (target ?? props.now)}
                   aria-label={x === props.now ? `现在用 ${BRAIN_NAMES[x]}` : `换成 ${BRAIN_NAMES[x]}`}
                   disabled={busy || (x !== props.now && (!props.idle || notReady || props.blocked))}
                   title={notReady ? '这一版还没接上' : undefined}
-                  onClick={() => {
-                    if (x === props.now) return
-                    void act(async () => {
-                      await props.onSwitch?.(x)
-                      props.onOpen(false)
-                    })
-                  }}
+                  onClick={() => chooseBrain(x)}
                 >
                   {BRAIN_NAMES[x]}
                 </button>
@@ -200,7 +237,34 @@ export function BrainLine(props: {
           {busy && <div className="note">正在换…</div>}
           {!props.idle && all.length > 1 && <div className="note">它在干活或在等你回答，这一轮结束后才能换</div>}
           {props.blocked && <div className="note">看过它的设定、它起来以后才能换</div>}
-          {props.onPick && (props.models?.length || props.efforts?.length || (props.now === 'dsh' && b?.可选模型 !== undefined)) ? (
+          {target ? (
+            <>
+              {choices ? (
+                <>
+                  <label className="field">
+                    <span>模型</span>
+                    <select aria-label="切换模型" value={model} disabled={busy} onChange={(e) => { setModel(e.target.value); setEffort('') }}>
+                      <option value="" disabled>请选择模型</option>
+                      <option value={OWN_MODEL}>照它自己的设置</option>
+                      {choices.map((m) => <option key={m.id} value={m.id}>{m.名字}</option>)}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>思考等级</span>
+                    <select aria-label="切换思考等级" value={effort} disabled={busy} onChange={(e) => setEffort(e.target.value)}>
+                      <option value="">照它自己的设置</option>
+                      {candidate?.思考.map((value) => <option key={value} value={value}>{value}</option>)}
+                    </select>
+                  </label>
+                  {external && <div className="note">切换后，{candidate?.组 ?? '该供应商'}只会收到官方模型写好的交接要点。</div>}
+                  <button type="button" className="btn" disabled={busy || !model || !props.idle || props.blocked} onClick={() => void act(async () => {
+                    await props.onSwitch?.(target, { ...(model === OWN_MODEL ? {} : { 模型: model }), ...(effort ? { 思考: effort } : {}) })
+                    props.onOpen(false)
+                  })}>确认切换</button>
+                </>
+              ) : !err && <div className="note">正在读取可选模型…</div>}
+            </>
+          ) : props.onPick && (props.models?.length || props.efforts?.length || (props.now === 'dsh' && b?.可选模型 !== undefined)) ? (
             <>
               <label className="field">
                 <span>模型</span>

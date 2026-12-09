@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 0.4 第一件：窗口上接 Claude Code（假程序，照它的格式说话）
 
@@ -16,6 +16,7 @@ test('W11 演练员工换成 Claude Code：标签写订阅；说话；越界弹�
   await page.getByRole('button', { name: '建演练员工' }).click()
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
   const say = async (t: string) => {
@@ -45,6 +46,7 @@ test('W14 选择题自己打字：打到和某个选项同名也不会被清空�
   await page.getByRole('button', { name: '建演练员工' }).click()
   await page.getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
   await page.getByLabel('输入框').fill('选择')

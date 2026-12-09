@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.12 #32：大脑是 DeepSeek Harness、模型选第三方供应商时，思考等级下拉要列出这个模型真正支持的档位；
 // 查不到要有中文说明；面板「实际在用」跟着真正用上的模型和档位变。
@@ -29,6 +29,7 @@ async function toDsh(page: Page) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
 }
 

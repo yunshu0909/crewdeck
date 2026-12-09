@@ -82,10 +82,21 @@ describe('额度用完、登录失效：中文说明', () => {
     for (const raw of [
       'You are out of credits.',
       "You've reached your workspace spend cap.",
-      'DeepSeek Messages request failed (402)',
-      'DeepSeek Messages request failed (429)'
+      'DeepSeek Messages request failed (402)'
     ]) {
       expect(friendly(raw), raw).toContain('额度用完了')
+    }
+  })
+
+  it('#83 请求太频繁：429 限流说限流，不说额度用完', () => {
+    for (const raw of [
+      '429 token_plan_person_rate_limit_exceeded — Token Plan Person request rate limit exceeded',
+      'DeepSeek Messages request failed (429)',
+      'Error: Too Many Requests'
+    ]) {
+      const zh = friendly(raw)
+      expect(zh, raw).toContain('请求太频繁，暂时限流，这一轮已停住')
+      expect(zh, raw).not.toContain('额度用完')
     }
   })
 
@@ -317,6 +328,30 @@ describe.each(QUOTA)('额度用完：$脑（替身跑一遍）', (c) => {
     // 通知取的是重读记录后的同一句：时间、换大脑提示都不能在第二次翻译时丢掉。
     expect(turn.结果!.一句).toBe(text.replace(/^这一轮没做成：/, ''))
     expect(turn.结果!.一句).not.toMatch(/hit your|usage limit|insufficient|balance/i)
+  })
+})
+
+const RATE: Case[] = [
+  { 脑: 'dsh', 触发: '报错', 报错: '429 token_plan_person_rate_limit_exceeded — Token Plan Person request rate limit exceeded' }
+]
+
+describe.each(RATE)('#83 请求太频繁：$脑（替身跑一遍）', (c) => {
+  it('对话和通知都说限流、不说额度用完，原文留在原始记录', async () => {
+    const w = setup(c, true)
+    await relay!.send('甲', c.触发).catch(() => undefined)
+    await until(() => !!failureMark(w.dir) && w.emitted.some((x) => x.e.t === 'turn'), 20000)
+
+    const mark = failureMark(w.dir)!
+    const text = String(mark.内容)
+    expect(text).toContain('这一轮没做成：请求太频繁，暂时限流，这一轮已停住')
+    expect(text).not.toContain('额度用完')
+    expect(text).toContain(`可以在输入框下面那行换成 ${w.alt.名字} 接着干`)
+    expect(mark.原文).toBe(c.报错)
+
+    const turn = w.emitted.find((x) => x.e.t === 'turn')!.e
+    expect(turn.结果!.结果).toBe('出错停住')
+    expect(turn.结果!.一句).toBe(text.replace(/^这一轮没做成：/, ''))
+    expect(turn.结果!.一句).not.toContain('额度用完')
   })
 })
 

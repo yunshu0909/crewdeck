@@ -1,10 +1,11 @@
+import { ReleaseUpdateButton } from './components/ReleaseUpdateButton'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type TrayView } from '../shared/types'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
-import { CloneCloseSheet, Finder, HandoffSheet } from './components/Overlays'
+import { CloneCloseSheet, Finder, HandoffSheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
 import { Composer } from './components/Composer'
 import { dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
@@ -61,6 +62,7 @@ export function App() {
   const [boot, setBoot] = useState<{ 根: string; 错误?: string }>()
   const [emps, setEmps] = useState<EmployeeSummary[]>([])
   const [sel, setSel] = useState<string>()
+  const [notice, setNotice] = useState<{ id: string; seq: number }>()
   const chiefId = useRef<string | undefined>(undefined)
   // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
   const [draftList, setDraftList] = useState<DraftSummary[]>([])
@@ -239,12 +241,12 @@ export function App() {
   useEffect(() => {
     if (!sel) return setDetail(undefined)
     // 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢
-    api.detail(sel).then(
+    api.detail(sel, notice?.id === sel ? notice.seq : undefined).then(
       (d) => { if (selNow.current === sel) setDetail((old) => keepEarlier(old, d)) },
       (e) => { if (selNow.current === sel) setError(errText(e)) }
     )
     api.runtime(sel).then((r) => setRuntimes((m) => ({ ...m, [sel]: r })), () => undefined)
-  }, [sel, emps])
+  }, [sel, emps, notice])
 
   // 「手上的活」只在换员工时取一次，之后靠主进程推的变化；不跟着侧栏状态刷新反复读盘。
   // 取回之前先来了推送的，以推送为准（用代数挡住迟到的旧回执）。
@@ -351,7 +353,7 @@ export function App() {
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
       } else if (l.t === 'go') {
-        goTo.current(id) // 点了通知：跳到那位员工
+        goTo.current(id, l.序号)
       } else if (l.t === 'turn') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 结果: l.结果 } : e)))
       } else if (l.t === 'info') {
@@ -382,6 +384,7 @@ export function App() {
   }
   // 选一位员工：侧栏点、⌘1～⌘9、找员工回车都走这一条（重读名册：设定在外面被改了马上看得到）
   const selectEmp = (id: string) => {
+    setNotice(undefined)
     setSel(id)
     void refreshList().catch(() => undefined)
   }
@@ -446,11 +449,20 @@ export function App() {
       setError(errText(err))
     }
   }
-  /** 空闲框点「关掉」不带时机：主进程重新取状态，还空闲就关；这会儿忙了就返回问题，框原地换成三按钮的。 */
+  /**
+   * 点关闭时先重新问一次状态：还空闲、卡住件数也没变就关。
+   * 这会儿忙了，或开着框的这段时间又多了卡住的活（框里没提醒过），原地换成最新的框，让老板再看一眼。
+   */
   const confirmCloseClone = async (mode?: 'later' | 'now') => {
     if (!cloneClose || cloneClose.busy) return
     setCloneClose({ ...cloneClose, busy: true, error: undefined })
     try {
+      const fresh = await api.closeClone(cloneClose.id, 'ask')
+      const seen = cloneClose.question
+      if (isCloseQuestion(fresh) && closeQuestionChanged(fresh, seen)) {
+        setCloneClose({ ...cloneClose, question: fresh, busy: false, error: undefined })
+        return
+      }
       const result = await api.closeClone(cloneClose.id, mode)
       if (result.状态 === '在干活' || result.状态 === '等你回答') {
         setCloneClose({ ...cloneClose, question: result, busy: false, error: undefined })
@@ -486,8 +498,9 @@ export function App() {
     void api.unseen().then(setUnseen, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
+  const shownEmployee = detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined
   useEffect(() => {
-    const report = () => void api.viewing(sel, true).catch(() => undefined)
+    const report = () => void api.viewing(shownEmployee, true).catch(() => undefined)
     report()
     window.addEventListener('focus', report)
     window.addEventListener('blur', report)
@@ -495,12 +508,13 @@ export function App() {
       window.removeEventListener('focus', report)
       window.removeEventListener('blur', report)
     }
-  }, [sel])
-  const goTo = useRef<(id: string) => void>(() => undefined)
-  goTo.current = (id: string) => {
+  }, [shownEmployee])
+  const goTo = useRef<(id: string, seq?: number) => void>(() => undefined)
+  goTo.current = (id: string, seq?: number) => {
     if ((overlay === 'delete' && removing.busy) || (overlay === 'close-clone' && cloneClose?.busy)) return // 正在删：点通知也不去顶掉确认框
     if (!emps.some((e) => e.id === id)) return
     selectEmp(id)
+    if (seq !== undefined) setNotice({ id, seq })
     setOverlay(undefined)
   }
   // 「看一眼」看着的那份被总管挪走、改名了：面板关上，不留着挡住窗口
@@ -543,7 +557,7 @@ export function App() {
     setTimeout(() => (document.querySelector('textarea[aria-label="输入框"]') as HTMLTextAreaElement | null)?.focus(), 50)
   }
   // 点员工话里的链接、交付卡的「打开」、卡里 md 的链接都走这一条：本机的 md/txt/json/log 在右边文件卡里看，
-  // 别的（网页、.html、其它文件）交给主进程（网页和本机网页给系统默认程序，其它在访达里定位）。from 是卡里当前这份（相对链接按它算）；back 是「返回」（不进栈）
+  // 别的（网页、.html、图片、其它文件）交给主进程（网页和本机网页给系统默认浏览器，图片给系统看图程序，其它在访达里定位）。from 是卡里当前这份（相对链接按它算）；back 是「返回」（不进栈）
   const openLinkOrCard = async (href: string, who: string | undefined, from?: string, back?: boolean) => {
     const toOld = (h: string) => api.openLink(h, who).catch(() => undefined)
     if (!who || linkKind(href).种类 === '网页' || (!from && linkKind(href).种类 !== '本机')) return void toOld(href)
@@ -746,9 +760,17 @@ export function App() {
         unseen={unseen}
       />
       <div className="main">
+        <div className="top">
+          {summary && detail?.概要.id === summary.id && (
+            <button type="button" className="pill" onClick={togglePanel} aria-pressed={panel} title="看它的资料  ⌘I">
+              <Avatar e={summary} size="sm" />
+              <span className="pill-name">{summary.名字}</span>
+            </button>
+          )}
+          <ReleaseUpdateButton />
+        </div>
         {!emps.length ? (
           <>
-            <div className="top" />
             {error && <div className="banner bad">{error}</div>}
             <div className="center">
               <div className="card">
@@ -773,12 +795,6 @@ export function App() {
           </>
         ) : summary && detail && detail.概要.id === summary.id ? (
           <>
-            <div className="top">
-              <button type="button" className="pill" onClick={togglePanel} aria-pressed={panel} title="看它的资料  ⌘I">
-                <Avatar e={summary} size="sm" />
-                <span className="pill-name">{summary.名字}</span>
-              </button>
-            </div>
             {error && <div className="banner bad">{error}</div>}
             <div className="body">
               <div className="convo">
@@ -791,6 +807,7 @@ export function App() {
                     answered={rt?.已答 ?? {}}
                     {...(sel && lives[sel] ? { live: lives[sel] } : {})}
                     jump={jumps[summary.id] ?? 0}
+                    notice={notice?.id === summary.id ? notice : undefined}
                     onAnswer={async (card, a) => {
                       jump(summary.id)
                       await api.answer(summary.id, card, a)
@@ -974,6 +991,7 @@ export function App() {
                   tools={
                     summary.主脑 && (
                       <BrainLine
+                        key={summary.id}
                         name={BRAIN_NAMES[rt?.现在 ?? summary.当前大脑 ?? summary.主脑]}
                         {...(rt?.大脑 ? { badge: rt.大脑 } : {})}
                         {...(detail.工作目录 ? { workDir: detail.工作目录 } : {})}
@@ -1012,8 +1030,10 @@ export function App() {
                           const r = await api.runtime(id)
                           setRuntimes((m) => ({ ...m, [summary.id]: r }))
                         }}
-                        onSwitch={async (to) => {
-                          await api.switchBrain(summary.id, to)
+                        onSwitchOptions={(to) => api.switchOptions(summary.id, to)}
+                        onSwitch={async (to, setting) => {
+                          await pendingBrainSettings.current.get(summary.id)
+                          await api.switchBrain(summary.id, to, setting)
                           const [r, d] = await Promise.all([api.runtime(summary.id), api.detail(summary.id)])
                           setRuntimes((m) => ({ ...m, [summary.id]: r }))
                           if (selNow.current === summary.id) setDetail((old) => keepEarlier(old, d)) // 换的时候你切去别的员工了：不把它的对话盖上来
@@ -1027,7 +1047,6 @@ export function App() {
           </>
         ) : (
           <>
-            <div className="top" />
             {error && <div className="banner bad">{error}</div>}
           </>
         )}

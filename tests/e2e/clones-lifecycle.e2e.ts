@@ -61,7 +61,7 @@ test('A2/A3/A5/R7/R8 分身关停、重开、归档和用量走真实 IPC', asyn
   await expect.poll(async () => (await rows(L)).some((row) => row.id === a)).toBe(false)
   expect(L.fake.read().some((event) => event.类 === '一轮' && event.内容 === '排在甲后面的老话')).toBe(true)
   const notices = fs.readFileSync(notificationLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
-  expect(notices.some((event) => event.通知?.标题 === '研发员工 · 2')).toBe(true)
+  expect(notices.some((event) => event.通知?.标题 === '研发员工 · 2 · 做完了')).toBe(true)
   await L.app.evaluate(() => (globalThis as unknown as { __crewdeckClickNotice(): void }).__crewdeckClickNotice())
 
   await L.page.evaluate(([id, data]) => window.crewdeck.submit(id!, '乙关机时还在排队', [{ 名字: '截图.png', 数据: data! }]), [b, PNG])

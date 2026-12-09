@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 0.8.8 DeepSeek Harness 的模型下拉按桌面版接好的供应商分组，并在原会话里切。
 let app: Launched | undefined
@@ -30,6 +30,7 @@ async function toDsh(page: Page, dshHome: string) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
   return desktop
 }

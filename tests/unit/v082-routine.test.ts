@@ -433,10 +433,10 @@ describe('复查后补的', () => {
     appendEntry(t.dir, '你', '到点了：日报。这是例行任务', undefined, { 例行任务: { 事: '日报' } })
     appendEntry(t.dir, '员工', '好')
     const text = buildHandoff({ dir: t.dir, 名字: '甲', 到: 'dsh', 原因: '换大脑' })
-    const early = text.split('## 最近的往来')[0]!
-    expect(early).toContain('老板亲口说的第一句')
-    expect(early).not.toContain('到点了：日报')
-    expect(text).toContain('Crewdeck 例行任务（到点自动发的，不是老板说的）')
+    expect(text).not.toContain('老板早先说的')
+    expect(text).toContain('老板：老板亲口说的第一句')
+    expect(text).not.toContain('老板：到点了：日报')
+    expect(text).toContain('Crewdeck 例行任务（到点自动发的，不是老板说的）：到点了：日报')
   })
 })
 

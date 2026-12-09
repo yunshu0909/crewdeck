@@ -191,7 +191,7 @@ export type Live = { 员工: string } & (
   | { t: 'info'; info: BrainBadge }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | { t: 'unseen'; 名单: string[] }
-  | { t: 'go' }
+  | { t: 'go'; 序号?: number }
   /** Claude Code 简称对应的实际版本更新了（不属于哪个员工，员工 为空）。 */
   | { t: 'model-versions'; 版本: Record<string, string> }
   /** Claude Code 报的能选模型变了（启动、升级后、打开面板时问到的）。 */
@@ -243,6 +243,10 @@ export interface QueuedMessage {
 
 export interface LogEntry {
   分身开场?: true
+  /** 此条对话所在的回合使用了第三方供应商。 */
+  外部模型?: true
+  /** 新会话的交接标记之前，最后一条属于旧会话的对话序号。 */
+  交接起点?: number
   消息ID?: string
   序号: number
   时间: string
@@ -309,18 +313,19 @@ export interface EmployeeDetail {
 }
 
 /** 什么时候叫你（设置里的四个开关，默认全开；存在 Crewdeck 自己的设置里）。 */
+export type NotifyPermission = 'allowed' | 'denied' | 'unknown'
+
 export interface NotifySettings {
   问了你: boolean
   做完了: boolean
-  出错: boolean
   程序坞: boolean
 }
 
 /** 预载脚本给页面开的口，页面只能用这些。 */
 export type CloneCloseResult =
   | { 状态: '已关' | '做完就关' }
-  | { 状态: '空闲'; 名字: string; 本人: string }
-  | { 状态: '在干活' | '等你回答'; 名字: string; 本人: string; 进度?: string; 步数?: number }
+  | { 状态: '空闲'; 名字: string; 本人: string; /** 手上几件卡住的活；关掉后留在记录里，不会再自己接着跑。 */ 卡住?: number }
+  | { 状态: '在干活' | '等你回答'; 名字: string; 本人: string; 进度?: string; 步数?: number; /** 手上几件卡住的活；关掉后留在记录里，不会再自己接着跑。 */ 卡住?: number }
 
 /** 第三方模型接入：一家供应商给界面看的。 */
 export interface ProviderInfo {
@@ -345,7 +350,7 @@ export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
   setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
-  detail(id: string): Promise<EmployeeDetail>
+  detail(id: string, seq?: number): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
   /** 重试最后一句「你」：原话和附件再发一次，多记一条「你」。 */
   submit(id: string, text: string, files?: SendFile[]): Promise<{ 已入队: true } | { 已送: LogEntry }>
@@ -376,7 +381,7 @@ export interface CrewdeckApi {
   acceptGuard(id: string, 凭据: string): Promise<EmployeeSummary[]>
   boot(): Promise<{ 根: string; 错误?: string }>
   openFolder(id: string): Promise<void>
-  /** 点了员工话里的链接：网页用浏览器打开，本机文件在访达里定位，别的不理。 */
+  /** 点了员工话里的链接：网页用浏览器打开，本机图片用系统看图程序打开，其余本机文件在访达里定位，别的不理。 */
   openLink(href: string, id?: string): Promise<void>
   /** 文件卡：读员工话里的 md/txt/json/log（相对路径按 from 这份所在的文件夹算）；不是可读文本的回固定原因，窗口回落到 openLink。 */
   readText(href: string, id?: string, from?: string, exact?: boolean): Promise<TextResult>
@@ -391,7 +396,8 @@ export interface CrewdeckApi {
   /** 点回话里的选择题：answers 是每道题选的那个选项；答案发回提问的那个 Codex 会话。 */
   pickChoice(id: string, 序号: number, answers: string[]): Promise<LogEntry>
   stop(id: string): Promise<void>
-  switchBrain(id: string, to: BrainId): Promise<void>
+  switchOptions(id: string, to: BrainId): Promise<{ models: NonNullable<BrainBadge['可选模型']>; setting: { 模型?: string; 思考?: string } }>
+  switchBrain(id: string, to: BrainId, setting?: { 模型?: string; 思考?: string }): Promise<void>
   /** 给这个员工的某个大脑选模型、思考等级（不写那项就是照它自己的设置）；下一句起生效。 */
   setBrainSetting(id: string, brain: BrainId, s: { 模型?: string; 思考?: string }): Promise<void>
   /** 读员工文件夹里的一份交接要点。 */
@@ -407,6 +413,8 @@ export interface CrewdeckApi {
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>
+  notificationPermission(): Promise<NotifyPermission>
+  notificationAction(action: 'request' | 'settings' | 'test'): Promise<NotifyPermission>
   /** 打开（或把已有的叫到前面）单独的设置窗口；带页签会切到「模型接入」。 */
   openSettings(tab?: 'provider'): Promise<void>
   /** 第三方模型接入：列表、存 Key、加/删模型、测一下。 */
@@ -422,7 +430,7 @@ export interface CrewdeckApi {
   usagePage(查询?: 用量查询): Promise<用量页>
   /** 补扫写入新证据后，通知用量页自动重查当前展开的一行。 */
   onUsageInvalidated(cb: () => void): () => void
-  /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 按量；没装的是「没装」。 */
+  /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 不查（按它配置的套餐或按量）；没装的是「没装」。 */
   quota(脑: 额度脑): Promise<额度卡>
   /** 打开额度页先问一句：先画哪张卡（旧数），要不要后台去问官方程序。 */
   quotaPreview(脑: 额度脑): Promise<额度预览>
@@ -430,6 +438,10 @@ export interface CrewdeckApi {
   onQuotaInvalid(cb: (脑: 额度脑) => void): () => void
   /** 设置「关于」：版本和员工文件夹。 */
   about(): Promise<关于信息>
+  /** 这次运行查到的新版。没有较新版本时为空。 */
+  latestRelease(): Promise<string | undefined>
+  /** 用默认浏览器打开已查到的新版发布页。 */
+  openLatestRelease(): Promise<void>
   /** 订阅实时消息，返回取消订阅的函数。 */
   onLive(cb: (l: Live) => void): () => void
 }
@@ -446,7 +458,7 @@ export interface DraftSummary {
   工作目录?: string
   我是谁: string
   方法: string[]
-  /** 入职时一起认下的设置原文（员工.json、大脑设置.json）。 */
+  /** 入职时一起认下的设置原文（员工.json、可选的大脑设置和派活固定交代）。 */
   设置原文: string
   /** 入职前查出的问题；空的才能入职。 */
   问题: string[]

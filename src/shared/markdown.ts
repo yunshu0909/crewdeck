@@ -315,7 +315,7 @@ export function parseInline(text: string, autolink = true): Inline[] {
   return out
 }
 
-/** 链接是哪种：网页（浏览器打开）、本机文件（在访达里定位）、别的（不理）。 */
+/** 链接是哪种：网页（浏览器打开）、本机文件（图片用系统看图程序打开，其余在访达里定位）、别的（不理）。 */
 export function linkKind(href: string): { 种类: '网页'; url: string } | { 种类: '本机'; 路径: string } | { 种类: '不理' } {
   const h = href.trim()
   if (/^https?:\/\/[^\s]+$/i.test(h)) return { 种类: '网页', url: h }

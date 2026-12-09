@@ -13,7 +13,7 @@ import { redact } from './conversation/redact'
 import { acceptGuard, checkGuard, userOnlyFiles } from './employees/guard'
 import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
 import { readInside } from './employees/writer'
-import { localEntry } from './handoff/build'
+import { forBrain, localEntry } from './handoff/build'
 import { softwareStatus } from './employees/extras'
 import { allowedBrains, currentBrain, employeeIdentity } from './brains/current'
 import { noticeEmployee } from './employees/moved'
@@ -261,7 +261,7 @@ export function openClone(place: Place, id: string): string {
   return createClone(place, assertUsable(place, id)).id
 }
 
-export function detail(place: Place, id: string): EmployeeDetail {
+export function detail(place: Place, id: string, anchor?: number): EmployeeDetail {
   let rec: EmployeeRecord
   try {
     rec = conversationRecord(place, id)
@@ -302,8 +302,15 @@ export function detail(place: Place, id: string): EmployeeDetail {
   if (!rec.problems.some((p) => p.includes('员工文件夹是一个链接'))) {
     try {
       log = readLog(rec.dir, { limit: HISTORY_LIMIT + 1 })
-      更早 = log.entries.length > HISTORY_LIMIT
-      log = { ...log, entries: log.entries.slice(-HISTORY_LIMIT).map((e) => localEntry(e, rec.dir, place.root)) }
+      let from = Math.max(0, log.entries.length - HISTORY_LIMIT)
+      if (anchor !== undefined && anchor < (log.entries[from]?.序号 ?? 0)) {
+        log = readLog(rec.dir)
+        from = Math.max(0, log.entries.length - HISTORY_LIMIT)
+        const hit = log.entries.findIndex((entry) => entry.序号 === anchor)
+        if (hit >= 0) from = Math.min(from, Math.max(0, hit - 50))
+      }
+      更早 = from > 0
+      log = { ...log, entries: log.entries.slice(from).map((e) => localEntry(e, rec.dir, place.root)) }
     } catch (err) {
       log.errors.push(`对话读不出：${(err as Error).message}`)
     }
@@ -384,7 +391,7 @@ export function handoff(place: Place, id: string, file: unknown): string {
   const dir = conversationDirOf(place, id)
   const text = readInside(dir, path.join('交接', file))
   if (text === undefined) throw new Error('没有这份交接要点')
-  return text
+  return forBrain(text, dir, place.root)
 }
 
 /** 读一份技能文件开头的 name、description（去掉行尾注释和引号）；两样都有才算一个技能。 */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// 打一个本机用的 Crewdeck.app：拿 Electron 自带的应用壳，换上 Crewdeck 的名字、图标，把构建好的程序和模板放进去，重新签名（本机自签，不公证）。
-// 用法：node scripts/pack-app.mjs [--out 目录（默认 dist）] [--no-build] [--install（装进「应用程序」）]
+// 从 Electron 应用壳打包，用 Crewdeck 固定的本机签名身份签名。
+// 用法：node scripts/pack-app.mjs [--out 目录（默认 dist）] [--no-build] [--install | --release]
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -12,6 +12,17 @@ const argv = process.argv.slice(2)
 const flag = (n) => argv.includes(n)
 const outIdx = argv.indexOf('--out')
 const outDir = path.resolve(outIdx >= 0 ? argv[outIdx + 1] : path.join(REPO, 'dist'))
+const release = flag('--release')
+const version = fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim()
+const bundleId = 'local.crewdeck.app'
+const signingName = 'Crewdeck Local Signing'
+// 现有安装包指定的公开证书指纹。同名的新证书也会被 macOS 当成不同的签名身份。
+const signingFingerprint = '694CB8BE0F4B90B1CCD8747FD99314619A33EE10'
+
+function fail(message) {
+  console.error(`✗ ${message}`)
+  process.exit(1)
+}
 
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8', ...opts })
@@ -22,13 +33,40 @@ function run(cmd, args, opts = {}) {
   return r.stdout
 }
 
+function requireSigningIdentity() {
+  const r = spawnSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' })
+  if (r.status !== 0) fail(`无法从钥匙串检查「${signingName}」代码签名身份。`)
+  const matching = r.stdout.split('\n').some((line) => {
+    const identity = /^\s*\d+\)\s+([0-9A-F]{40}) "([^"]+)"(?: \(([^)]+)\))?\s*$/i.exec(line)
+    // 自签证书可以给本机应用签名，即使不受系统分发策略信任。
+    return identity?.[1].toUpperCase() === signingFingerprint && identity[2] === signingName &&
+      (!identity[3] || identity[3] === 'CSSMERR_TP_NOT_TRUSTED')
+  })
+  if (!matching) fail(`找不到原来的「${signingName}」代码签名身份。请检查本机钥匙串中的原证书和私钥，同名新证书不能代用。`)
+}
+
+function readReleaseNotes() {
+  if (flag('--install') || flag('--no-build')) fail('发布打包必须重新构建，不能同时指定 --install 或 --no-build。')
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) fail('VERSION 必须是三段数字的定版版本号。')
+  if (run('/usr/bin/git', ['status', '--porcelain']).trim()) fail('请从干净的定版工作目录打包。')
+  const finalized = run('/usr/bin/git', ['log', '-1', '--format=%H', '--', 'VERSION']).trim()
+  const diff = spawnSync('/usr/bin/git', ['diff', '--quiet', finalized, 'HEAD', '--'], { cwd: REPO })
+  if (!finalized || diff.status !== 0) fail(`当前文件和 ${version} 的定版提交不一致，请切到该版定版提交后打包。`)
+  const changelog = fs.readFileSync(path.join(REPO, '更新日志.md'), 'utf8')
+  const section = changelog.split(/^## /m).find((entry) => entry.startsWith(`${version} · `))
+  const notes = section?.slice(section.indexOf('\n') + 1).trim()
+  if (!notes) fail(`更新日志里缺少 ${version} 的定版说明。`)
+  return notes
+}
+
+const releaseNotes = release ? readReleaseNotes() : undefined
+requireSigningIdentity()
 if (!flag('--no-build')) run(process.execPath, [path.join(REPO, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build'])
 if (!fs.existsSync(path.join(REPO, 'out', 'main', 'index.js'))) {
   console.error('✗ 还没构建（out/ 不在）：去掉 --no-build 再跑')
   process.exit(1)
 }
 
-const version = fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim()
 const final = path.join(outDir, 'Crewdeck.app')
 fs.mkdirSync(outDir, { recursive: true })
 // 先在旁边的临时位置打好、签好，最后一步才换上去：中途失败或被打断，原来那份不受影响
@@ -72,41 +110,66 @@ const plist = path.join(app, 'Contents', 'Info.plist')
 const set = (k, v) => run('/usr/bin/plutil', ['-replace', k, '-string', v, plist])
 set('CFBundleName', 'Crewdeck')
 set('CFBundleDisplayName', 'Crewdeck')
-set('CFBundleIdentifier', 'local.crewdeck.app')
+set('CFBundleIdentifier', bundleId)
 set('CFBundleShortVersionString', version)
 set('CFBundleVersion', version)
 set('CFBundleIconFile', 'crewdeck.icns')
 
-// 改了内容要重新签名，不然系统不肯打开。
-// 钥匙串里有「Crewdeck Local Signing」这张本机代码签名证书（或 CREWDECK_SIGN_IDENTITY 指了别的名字）就用它签：
-// 系统按「这个名字 + 这张证书」认 Crewdeck，装新版后完全磁盘访问这些权限还在。没有就照旧临时签名（每次打包系统都当成新应用）。
-function signIdentity() {
-  const want = process.env.CREWDECK_SIGN_IDENTITY || 'Crewdeck Local Signing'
-  const r = spawnSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], { encoding: 'utf8' })
-  return r.status === 0 && r.stdout.includes(`"${want}"`) ? want : '-'
+// 权限查询必须从主应用身份发起。只在打包时用系统 SDK 编译 Node-API 模块。
+const include = process.env.CREWDECK_NODE_INCLUDE
+  || path.resolve(path.dirname(fs.realpathSync(process.execPath)), '../include/node')
+if (!fs.existsSync(path.join(include, 'node_api.h'))) {
+  console.error('✗ 找不到 Node-API 头文件，请把 CREWDECK_NODE_INCLUDE 指向包含 node_api.h 的目录')
+  process.exit(1)
 }
-const identity = signIdentity()
-run('/usr/bin/codesign', ['--force', '--deep', '--sign', identity, app])
-console.log(identity === '-' ? '· 用临时签名（钥匙串里没有「Crewdeck Local Signing」证书；装新版后要重新给磁盘权限）' : `· 用本机证书签名：${identity}`)
+const architectures = run('/usr/bin/lipo', ['-archs', path.join(app, 'Contents', 'MacOS', 'Electron')]).trim().split(/\s+/).sort()
+const addon = path.join(app, 'Contents', 'Frameworks', 'CrewdeckNotifications.node')
+run('/usr/bin/xcrun', ['clang++', '-std=c++17', '-shared', '-fobjc-arc', '-fblocks', '-undefined', 'dynamic_lookup',
+  ...architectures.flatMap((arch) => ['-arch', arch]),
+  '-I', include, '-framework', 'AppKit', '-framework', 'UserNotifications',
+  path.join(REPO, 'src/main/native/notification-permission.mm'), '-o', addon])
+run('/usr/bin/codesign', ['--force', '--deep', '--sign', signingFingerprint, addon, app])
+const requirement = `identifier "${bundleId}" and certificate leaf = H"${signingFingerprint}"`
+run('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${requirement}`, app])
+console.log(`· 用本机证书签名并核验：${signingName}`)
 
 /** 把打好的包换到目标位置：先放到目标旁边，再整个换名字顶替；旧的最后才删。 */
-function swapInto(target) {
+function swapInto(source, target) {
   const dir = path.dirname(target)
   const staged = fs.mkdtempSync(path.join(dir, '.crewdeck-new-'))
   scratch.push(staged)
-  const old = path.join(staged, 'old.app')
+  const old = path.join(staged, 'previous')
+  const next = path.join(staged, path.basename(source))
   try {
     // 同一个文件夹里（打包的临时位置就在输出目录下）直接挪过去，不再复制一份占空间
-    if (path.dirname(path.dirname(app)) === dir) fs.renameSync(app, path.join(staged, 'Crewdeck.app'))
-    else run('/usr/bin/ditto', [app, path.join(staged, 'Crewdeck.app')])
+    if (path.dirname(path.dirname(source)) === dir) fs.renameSync(source, next)
+    else run('/usr/bin/ditto', [source, next])
     if (fs.existsSync(target)) fs.renameSync(target, old)
-    fs.renameSync(path.join(staged, 'Crewdeck.app'), target)
+    fs.renameSync(next, target)
   } catch (err) {
     if (!fs.existsSync(target) && fs.existsSync(old)) fs.renameSync(old, target) // 换的时候出错：把旧的放回去
     throw err
   } finally {
     fs.rmSync(staged, { recursive: true, force: true })
   }
+}
+
+if (releaseNotes) {
+  const arch = { arm64: 'arm64', x86_64: 'x64', 'arm64 x86_64': 'universal' }[architectures.join(' ')]
+  if (!arch) fail(`无法识别打包后的 Mac 架构：${architectures}`)
+  const name = `Crewdeck-${version}-macOS-${arch}`
+  const artifacts = path.join(work, name)
+  fs.mkdirSync(artifacts)
+  run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, path.join(artifacts, `${name}.zip`)])
+  fs.writeFileSync(path.join(artifacts, 'Release.md'), [
+    `# Crewdeck ${version}`, '', '## 这版改了什么', '', releaseNotes, '', '## 安装或更新', '',
+    `- 下载 ${name}.zip（${{ arm64: 'Apple 芯片', x64: 'Intel 芯片', universal: 'Apple 芯片或 Intel 芯片' }[arch]}），双击解压。`,
+    '- 等手头的员工任务结束后退出 Crewdeck，把解出来的 Crewdeck.app 拖进「应用程序」。已有旧版时选「替换」，然后打开新版。',
+    '- 若 macOS 拦住首次打开，确认 ZIP 来自本 Release 后，在「系统设置 → 隐私与安全性」里为 Crewdeck 点「仍要打开」。', ''
+  ].join('\n'))
+  swapInto(artifacts, path.join(outDir, name))
+  console.log(`✓ 发布包和说明已生成：${path.join(outDir, name)}`)
+  process.exit(0)
 }
 
 const target = '/Applications/Crewdeck.app'
@@ -120,9 +183,9 @@ const same = (() => {
 })()
 if (flag('--install') && !same) {
   // 先装进「应用程序」（从打好的那份复制），再把打好的挪到输出目录
-  swapInto(target)
+  swapInto(app, target)
 }
-swapInto(final)
+swapInto(app, final)
 console.log(`✓ 打好了：${final}（Crewdeck ${version}）`)
 
 if (flag('--install')) {

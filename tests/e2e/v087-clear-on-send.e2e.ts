@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, tmp, type Launched } from './helpers'
 
 // 点发送就清空输入框和等着发的附件；没发出去（报错、还没接上就停下）原样放回
 
@@ -21,6 +21,7 @@ async function setup(env: Record<string, string> = {}) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await brain(page).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   return L
 }

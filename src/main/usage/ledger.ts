@@ -25,16 +25,9 @@ function validLine(o: unknown): o is LedgerEntry {
     typeof x.员工身份 === 'string' && typeof x.名字 === 'string'
 }
 
-/** 读会话账；重复写的按「大脑+会话号」只留第一行。坏行跳过，不让一行坏掉整本账。 */
-export function readLedger(place: Place): LedgerEntry[] {
+function ledgerEntries(text: string): LedgerEntry[] {
   const out: LedgerEntry[] = []
   const seen = new Set<string>()
-  let text = ''
-  try {
-    text = fs.readFileSync(ledgerFile(place), 'utf8')
-  } catch {
-    return out
-  }
   for (const line of text.split('\n')) {
     if (!line.trim()) continue
     let parsed: unknown
@@ -52,18 +45,50 @@ export function readLedger(place: Place): LedgerEntry[] {
   return out
 }
 
-function appendEntry(place: Place, entry: LedgerEntry, known?: Set<string>): boolean {
-  const key = `${entry.大脑}:${entry.会话号}`
-  const exists = known ? known.has(key) : readLedger(place).some((x) => x.大脑 === entry.大脑 && x.会话号 === entry.会话号)
-  if (exists) return false
-  ensureUsageDir(place)
-  fs.appendFileSync(ledgerFile(place), JSON.stringify(entry) + '\n', { mode: 0o600 })
-  known?.add(key)
-  return true
+/** 读会话账；重复写的按「大脑+会话号」只留第一行。坏行跳过。 */
+export function readLedger(place: Place): LedgerEntry[] {
+  try {
+    return ledgerEntries(fs.readFileSync(ledgerFile(place), 'utf8'))
+  } catch {
+    return []
+  }
 }
 
-/** 记一个员工的会话；同一大脑同一会话号只写一次。写失败会把错误抛给调用方，由调用方包 try/catch。 */
-export function noteSession(place: Place, note: SessionNote, at: Date = new Date(), known?: Set<string>): void {
+/** 在两个进程间串行去重并追加一批已准备好的会话行。 */
+export function appendSessionEntries(place: Place, entries: LedgerEntry[]): void {
+  if (!entries.length) return
+  ensureUsageDir(place)
+  // Crewdeck 在 macOS 运行。Node 没导出 Darwin 的 O_EXLOCK；内核在 open 时取锁，close 或进程退出时自动释放。
+  const O_EXLOCK = 0x20
+  const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_APPEND | O_EXLOCK
+  const fd = fs.openSync(ledgerFile(place), flags, 0o600)
+  try {
+    const text = fs.readFileSync(fd, 'utf8')
+    const known = new Set(ledgerEntries(text).map((entry) => keyOf(entry.大脑, entry.会话号)))
+    const lines: string[] = []
+    for (const entry of entries) {
+      const key = keyOf(entry.大脑, entry.会话号)
+      if (known.has(key)) continue
+      lines.push(JSON.stringify(entry))
+      known.add(key)
+    }
+    if (lines.length) {
+      // 崩溃留下的半行不能和重试的第一条粘在一起。旧账字节原样保留。
+      const boundary = text && !text.endsWith('\n') ? '\n' : ''
+      fs.appendFileSync(fd, boundary + lines.join('\n') + '\n')
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+/** 同一大脑同一会话只记第一笔。写失败会抛给调用方。 */
+export function noteSession(place: Place, note: SessionNote, at: Date = new Date()): void {
+  appendSessionEntries(place, [sessionEntry(place, note, at)])
+}
+
+/** 准备一行会话账，并先把分身归属写下来以便失败后重收。 */
+export function sessionEntry(place: Place, note: SessionNote, at: Date): LedgerEntry {
   const folder = note.文件夹
   let identity = note.员工身份 ?? note.员工
   let name = note.名字 ?? note.员工
@@ -95,7 +120,7 @@ export function noteSession(place: Place, note: SessionNote, at: Date = new Date
       rememberCloneSessionByIdentity(place, note.员工身份, note.大脑, note.会话号, note.来路, at, note.子代理)
     }
   }
-  appendEntry(place, {
+  return {
     时间: at.toISOString(),
     员工: note.员工,
     员工身份: identity,
@@ -106,7 +131,7 @@ export function noteSession(place: Place, note: SessionNote, at: Date = new Date
     ...(note.记录根目录 ? { 记录根目录: note.记录根目录 } : {}),
     ...(note.活编号 ? { 活编号: note.活编号 } : {}),
     ...(note.子代理 ? { 子代理: true } : {})
-  }, known)
+  }
 }
 
 function sessionStateFile(state: string, dir: string): string {

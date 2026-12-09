@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -27,6 +27,9 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await page.getByRole('button', { name: '建演练员工' }).click()
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await expect(page.getByLabel('切换模型', { exact: true })).toBeVisible()
+  const afterPreview = fake.read().length
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
   await pick(page, '模型', 'deepseek-v4-pro')
   await pick(page, '思考等级', 'off')
@@ -43,7 +46,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await reply(page, '恢复模型')
   await pick(page, '思考等级', '')
   await reply(page, '都恢复')
-  const logs = fake.read()
+  const logs = fake.read().slice(afterPreview)
   const turns = logs.filter((row) => row.类 === '一轮')
   // 一条是这段对话；另一条是问 deepseek-v4-pro 有哪些档位的临时会话（档位不写死，问它）
   expect(logs.filter((row) => row.类 === '开会话')).toHaveLength(2)
@@ -62,6 +65,7 @@ test('DeepSeek 设值等待中停下，失败也保留草稿，改选后还能�
   await page.getByRole('button', { name: '建演练员工' }).click()
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
   await reply(page, '起点')
   await pick(page, '模型', 'deepseek-v4-pro')
@@ -96,6 +100,7 @@ test('重开应用后接回 DeepSeek 会话，清空的选择仍会恢复默认'
   await page.getByRole('button', { name: '建演练员工' }).click()
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
   await pick(page, '模型', 'deepseek-v4-pro')
   await reply(page, '选过')

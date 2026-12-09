@@ -426,7 +426,7 @@ export function DeliveryCards(props: { text: string; onOpen: (href: string) => v
 }
 
 /** 出错块：红底，说清停在哪；只写查得到的（改过几个文件、跑过几条命令）。最后一轮才有按钮。 */
-export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?: () => Promise<void>; onRetry?: () => Promise<void>; onSwitchBrain?: () => void }) {
+export function ErrorBlock(props: { seq?: number; reason: string; steps: LogEntry[]; onResume?: () => Promise<void>; onRetry?: () => Promise<void>; onSwitchBrain?: () => void }) {
   const real = realSteps(props.steps)
   // 只数真发生了的：改文件要改成了；命令要真跑了（做完、失败、没跑完都算跑过；你拒绝了、作废了的没跑）
   const ok = (e: LogEntry) => /^做完了/.test((e.内容 as StepContent).结果 ?? '')
@@ -443,7 +443,7 @@ export function ErrorBlock(props: { reason: string; steps: LogEntry[]; onResume?
   )
   return (
     <>
-      <div className="err" role="group" aria-label="出错停住了">
+      <div className="err" role="group" aria-label="出错停住了" data-seq={props.seq}>
         <b>出错停住了。</b>
         {props.reason}
         {did ? `\n这一轮${did}。` : ''}

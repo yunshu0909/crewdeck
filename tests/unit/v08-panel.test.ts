@@ -15,14 +15,14 @@ let relay: Relay | undefined
 afterEach(() => relay?.shutdown())
 
 describe('0.8 设置和停下', () => {
-  it('U1 通知开关默认全开；写了读得回；坏文件当默认；只认四个开关', () => {
+  it('U1 通知开关默认全开；写了读得回；坏文件当默认；只认三个开关', () => {
     const { state } = tempPlace()
-    expect(readNotify(state)).toEqual({ 问了你: true, 做完了: true, 出错: true, 程序坞: true })
-    expect(writeNotify(state, { 做完了: false, 别的: 1 })).toEqual({ 问了你: true, 做完了: false, 出错: true, 程序坞: true })
+    expect(readNotify(state)).toEqual({ 问了你: true, 做完了: true, 程序坞: true })
+    expect(writeNotify(state, { 做完了: false, 别的: 1 })).toEqual({ 问了你: true, 做完了: false, 程序坞: true })
     expect(readNotify(state).做完了).toBe(false)
-    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(state, '设置.json'), 'utf8')).通知).sort()).toEqual(['做完了', '出错', '程序坞', '问了你'].sort())
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(state, '设置.json'), 'utf8')).通知).sort()).toEqual(['做完了', '程序坞', '问了你'].sort())
     fs.writeFileSync(path.join(state, '设置.json'), '{ 坏了')
-    expect(readNotify(state)).toEqual({ 问了你: true, 做完了: true, 出错: true, 程序坞: true })
+    expect(readNotify(state)).toEqual({ 问了你: true, 做完了: true, 程序坞: true })
   })
 
   it('U2 连按两下停下：到点关掉的计时只有一个、这一轮收尾就清掉，不会误停下一轮', async () => {

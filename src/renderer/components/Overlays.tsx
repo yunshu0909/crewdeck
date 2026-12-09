@@ -2,6 +2,21 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import type { CloneCloseResult, EmployeeSummary } from '../../shared/types'
 import { Avatar } from './Avatar'
 
+type CloseQuestion = Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
+
+/** 关闭询问返回的是不是在等老板决定的框（问的时候不该返回已关，防一手）。 */
+export const isCloseQuestion = (r: CloneCloseResult): r is CloseQuestion =>
+  r.状态 === '空闲' || r.状态 === '在干活' || r.状态 === '等你回答'
+
+const stuckCount = (q: CloseQuestion) => q.卡住 ?? 0
+
+/** 点关闭时重新问过一次：忙闲变了，或开着框这段时间卡住件数变了，就要换成最新的框让老板再看一眼。 */
+export function closeQuestionChanged(fresh: CloseQuestion, seen: CloseQuestion): boolean {
+  const freshBusy = fresh.状态 === '在干活' || fresh.状态 === '等你回答'
+  const seenBusy = seen.状态 === '在干活' || seen.状态 === '等你回答'
+  return (freshBusy && (!seenBusy || fresh.状态 !== seen.状态)) || stuckCount(fresh) !== stuckCount(seen)
+}
+
 // 盖上来的几样：找员工（7.6）、看交接要点。点外面、按 Esc 关上。
 
 export function Sheet(props: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -120,6 +135,7 @@ export function CloneCloseSheet(props: {
         <div className="clone-close-sheet" role="dialog" aria-modal="true" aria-labelledby="clone-close-title" ref={sheet} style={position}>
           <h3 id="clone-close-title">关掉 {q.名字}？</h3>
           <p>{keep}</p>
+          {q.卡住 ? <p>它还有 {q.卡住} 件卡住的活；关掉后这些活留在记录里，不会再自己接着跑。</p> : null}
           {props.error && <p className="bad-text" role="alert">{props.error}</p>}
           <div className="clone-close-actions">
             <button type="button" className="btn pri" disabled={props.busy} onClick={() => props.onConfirm()}>{props.busy ? '正在关…' : '关掉'}</button>
@@ -137,6 +153,7 @@ export function CloneCloseSheet(props: {
       <div className="clone-close-sheet" role="dialog" aria-modal="true" aria-labelledby="clone-close-title" ref={sheet} style={position}>
         <h3 id="clone-close-title">{q.名字} {waiting ? '在等你回答' : '还在干活'}</h3>
         <p>{description}{keep}</p>
+        {q.卡住 ? <p>它还有 {q.卡住} 件卡住的活；关掉后这些活留在记录里，不会再自己接着跑。</p> : null}
         {props.error && <p className="bad-text" role="alert">{props.error}</p>}
         <div className="clone-close-actions">
           <button type="button" className="btn pri" disabled={props.busy} onClick={() => props.onConfirm('later')}>等它做完再关</button>

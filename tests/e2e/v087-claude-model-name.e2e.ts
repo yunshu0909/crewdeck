@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // Claude Code 的模型在输入框那一行和面板里，除了简称也写出它开会话时报的实际版本
 
@@ -17,6 +17,7 @@ async function setup(env: Record<string, string> = {}) {
   await page.getByRole('button', { name: '建演练员工' }).click()
   await brain(page).click()
   await page.getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   return app
 }

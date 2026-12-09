@@ -35,26 +35,52 @@ export interface BrainErrorOptions {
   脑?: 'claude' | 'codex' | 'dsh' | 'agy'
 }
 
-/** 三家大脑报「额度/用量上限」的说法。 */
+/** 千帆 Token Plan 的限流和月额度用尽都报 HTTP 429、`type` 都写 quota_exceeded：
+ *  `type` 只是错误类别，不能当额度用尽的证据，先把它从报文里去掉再认额度。 */
+const stripType = (s: string) => s.replace(/["']?type["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,}\]]+)/gi, ' ')
+
+/** 余额、赠金真没了：这几句没有歧义。 */
+const QUOTA_STRONG = [
+  /insufficient[_ ]?(?:balance|quota|funds|credits?)/i,
+  /\bout of credits?\b/i,
+  /\bcredit balance is too low\b/i,
+  /\bcredits? (?:have )?(?:run out|ran out)\b/i,
+  /\bspend (?:cap|limit)\b/i,
+  /余额不足/
+]
+
+/** 明确写了请求频率的词：同句哪怕带 quota_exceeded 也按限流算。 */
+const RATE_STRONG = [
+  /rate[ _-]?limit/i,
+  /\btoo many requests\b/i,
+  /请求太频繁/
+]
+
+/** 额度/用量真的用尽（先去掉 `type` 类别再看）。 */
 const QUOTA = [
   // 只认「你（确实）撞上了…上限」；「你没有撞上用量上限」这种临时限流报文里的否定句不算。
   /you(?:'ve|’ve| have)\s+hit your[^.\n]{0,40}?limit/i,
   /\busage limit (?:reached|exceeded|exhausted)\b/i,
   /\b(?:5-hour|weekly|daily|monthly)[ _-]?limit\b/i,
-  /insufficient[_ ]?(?:balance|quota|funds|credits?)/i,
+  // 千帆这类业务编码可能拼在长串里：token_plan_person_quota_exceeded。
   /\bquota (?:exceeded|exhausted)\b/i,
-  /\brate[ _-]?limit(?:ed)?\b/i,
-  /\btoo many requests\b/i,
-  // 只认「try again at/after」后面跟着钟点或日期的；「（稍后）再试」是服务临时故障，不算额度。
-  /\btry again (?:at|after)\s+(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|[A-Z][a-z]+\.?\s+\d{1,2})/i,
-  /\bout of credits?\b/i,
-  /\bcredit balance is too low\b/i,
-  /\bcredits? (?:have )?(?:run out|ran out)\b/i,
-  /\bspend (?:cap|limit)\b/i,
-  /余额不足/,
-  // DeepSeek 网关只留 HTTP 状态码时也认；要求前面是「请求失败/HTTP/状态」这类报文位置，路径里的 402/429 不算。
-  /(?:request failed|request rejected|http|status|error|code|failed)\s*[:=(]?\s*\b(?:402|429)\b/i
+  /quota[_ ][^.\n]{0,16}?(?:exceeded|exhausted)/i,
+  // DeepSeek 网关只留 HTTP 状态码时也认 402（要付钱）。
+  /(?:request failed|request rejected|http|status|error|code|failed)\s*[:=(]?\s*\b402\b/i
 ]
+
+/** 只写着恢复时间的（「try again at 2:10」）：最后才认，免得把限流报文里的「过 30 秒再试」当成额度恢复。 */
+const QUOTA_RECOVER = [
+  /\btry again (?:at|after)\s+(?:\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?|[A-Z][a-z]+\.?\s+\d{1,2})/i
+]
+
+/** 只留 HTTP 429 时按请求太频繁算：额度用尽一般另有字样；同句有额度字样时上面的 QUOTA 先认出来。 */
+const RATE_429 = [
+  /(?:request failed|request rejected|http|status|error|code|failed)\s*[:=(]?\s*\b429\b/i
+]
+
+/** 请求太频繁时托盘和员工收到的那一句。 */
+export const 限流的话 = '请求太频繁，暂时限流，这一轮已停住'
 
 /** 三家大脑报「登录失效」的说法（只认英文原文；Crewdeck 自己写好的中文不动）。 */
 const LOGIN = [
@@ -86,7 +112,7 @@ const LOGIN = [
 ]
 
 /** 已经是我们写好的中文说明：不再翻一遍（重开页面、同一句话反复认时要原样）。 */
-const OUR_NOTICE = /^(?:额度用完了|大脑登录失效了|Antigravity 暂时限流)/
+const OUR_NOTICE = /^(?:额度用完了|请求太频繁|大脑登录失效了|Antigravity 暂时限流)/
 
 /** 登录刷新撞上别的进程、磁盘满：这是临时故障，后面哪怕跟着「重新登录」也不能当成登录失效。 */
 const AUTH_TRANSIENT = [
@@ -364,15 +390,31 @@ function agyQuotaNotice(message: string): string {
   return `额度用完了，${m[2]} 刷新（Antigravity 报的）`
 }
 
-/** 只把写锁、额度用完、登录失效这几句换成人话；别的原因原样。 */
+/** 只把写锁、额度用完、请求太频繁、登录失效这几句换成人话；别的原因原样。 */
 export function friendlyBrainError(message: string, opts: BrainErrorOptions = {}): string {
   // 已经是写好的中文（旧记录重读、通知再取一次）：原样，别翻第二遍。
   if (OUR_NOTICE.test(message)) return message
   if (codexWriterLock(message)) return CODEX_WRITER_LOCK_ZH
   if (AUTH_TRANSIENT.some((re) => re.test(message))) return message
   if (LOGIN.some((re) => re.test(message))) return withAlternative(loginNotice(opts), opts)
-  if (opts.脑 === 'agy' && (AGY_QUOTA.test(message) || QUOTA.some((re) => re.test(message)))) return agyQuotaNotice(message)
-  if (QUOTA.some((re) => re.test(message))) return withAlternative(quotaNotice(message), opts)
+  // Antigravity 仍先走它自己的判断：额度词、限流词都算，靠它自己的 `agy usage` 说是用完还是暂时限流
+  if (
+    opts.脑 === 'agy' &&
+    (AGY_QUOTA.test(message) ||
+      QUOTA_STRONG.some((re) => re.test(message)) ||
+      RATE_STRONG.some((re) => re.test(message)) ||
+      RATE_429.some((re) => re.test(message)) ||
+      QUOTA.some((re) => re.test(message)))
+  ) {
+    return agyQuotaNotice(message)
+  }
+  const 去类别 = stripType(message)
+  // 先认「额度真用完」：千帆限流报文里的 quota_exceeded 只在 type 里，已被去掉，不会误判
+  if (QUOTA_STRONG.some((re) => re.test(去类别))) return withAlternative(quotaNotice(message), opts)
+  if (QUOTA.some((re) => re.test(去类别))) return withAlternative(quotaNotice(message), opts)
+  if (RATE_STRONG.some((re) => re.test(message))) return withAlternative(限流的话, opts)
+  if (RATE_429.some((re) => re.test(message))) return withAlternative(限流的话, opts)
+  if (QUOTA_RECOVER.some((re) => re.test(去类别))) return withAlternative(quotaNotice(message), opts)
   return message
 }
 

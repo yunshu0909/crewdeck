@@ -3,11 +3,20 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types'
 import { clearSession } from './sessions'
+import { writeBrainSetting, type BrainSetting } from '../employees/brain-settings'
 
 // 现在用哪个大脑：你在窗口上换的，记在 Crewdeck 本机状态里（不改员工.json：主脑是你定的默认）。
 // 所有大脑对所有员工都开放；用哪一家由用户点选，默认还是员工的主脑。
 
-type SavedBrain = { 脑?: unknown; 待交接?: unknown; 默认入口员工?: unknown; 待说明ZCode?: unknown; 自动回落?: unknown }
+type SavedBrain = {
+  脑?: unknown
+  待交接?: unknown
+  默认入口员工?: unknown
+  待说明ZCode?: unknown
+  自动回落?: unknown
+  切换设置?: BrainSetting
+  外发交接?: { 收件模型: string; 校验: string }
+}
 
 const fileOf = (state: string, dir: string) => {
   let real = dir
@@ -100,6 +109,7 @@ export function currentBrainInfo(state: string, dir: string, cfg: EmployeeConfig
       // 读到了就先用
     }
   }
+  if (o.切换设置) finishSwitchSettings(state, dir, saved)
   return { 脑: saved, 说明ZCode: 说明 }
 }
 
@@ -108,17 +118,42 @@ export function currentBrain(state: string, dir: string, cfg: EmployeeConfig): B
 }
 
 /** 记下现在用的大脑；换大脑时连同「还没交给新大脑的交接要点」文件名一起记（重启后照样交）。 */
-export function setCurrentBrain(state: string, dir: string, b: BrainId, 待交接?: string, 默认入口员工?: string, 待说明ZCode?: boolean, 自动回落?: boolean): void {
-  const f = fileOf(state, dir)
-  fs.mkdirSync(path.dirname(f), { recursive: true })
-  // 先写临时文件再换名：写到一半失败也不会把原来的选择弄坏
-  const tmp = `${f}.${process.pid}.tmp`
+export function setCurrentBrain(
+  state: string, dir: string, b: BrainId, 待交接?: string, 默认入口员工?: string, 待说明ZCode?: boolean, 自动回落?: boolean,
+  transfer?: Pick<SavedBrain, '切换设置' | '外发交接'>
+): void {
+  save(fileOf(state, dir), { 脑: b, 待交接, 默认入口员工, ...(待说明ZCode ? { 待说明ZCode: true } : {}), ...(自动回落 ? { 自动回落: true } : {}), ...transfer })
+}
+
+function save(file: string, state: SavedBrain): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ 脑: b, 待交接, 默认入口员工, ...(待说明ZCode ? { 待说明ZCode: true } : {}), ...(自动回落 ? { 自动回落: true } : {}) }))
-    fs.renameSync(tmp, f)
+    fs.writeFileSync(temp, JSON.stringify(state))
+    fs.renameSync(temp, file)
   } catch (err) {
-    fs.rmSync(tmp, { force: true })
+    fs.rmSync(temp, { force: true })
     throw err
+  }
+}
+
+/** 先提交换脑状态；若在同步便携设置前退出，下次读当前大脑会先补齐设置。 */
+export function finishSwitchSettings(state: string, dir: string, brain: BrainId): void {
+  const file = fileOf(state, dir)
+  const value = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedBrain
+  if (value.脑 !== brain || !value.切换设置) return
+  writeBrainSetting(dir, brain, value.切换设置)
+  delete value.切换设置
+  save(file, value)
+}
+
+export function verifiedExternalHandoff(state: string, dir: string, model: string, body: string): boolean {
+  try {
+    const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as SavedBrain
+    return o.外发交接?.收件模型 === model &&
+      o.外发交接?.校验 === crypto.createHash('sha256').update(body).digest('hex')
+  } catch {
+    return false
   }
 }
 
@@ -129,7 +164,7 @@ export function clearZCodeNotice(state: string, dir: string): void {
     const o = JSON.parse(fs.readFileSync(f, 'utf8')) as SavedBrain
     if (o.待说明ZCode !== true) return
     const tmp = `${f}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ 脑: o.脑, 待交接: o.待交接, 默认入口员工: o.默认入口员工, ...(o.自动回落 === true ? { 自动回落: true } : {}) }))
+    fs.writeFileSync(tmp, JSON.stringify({ ...o, 待说明ZCode: undefined }))
     fs.renameSync(tmp, f)
   } catch {
     // 没记过
@@ -154,7 +189,7 @@ export function clearPendingHandoff(state: string, dir: string): void {
     const o = JSON.parse(fs.readFileSync(f, 'utf8')) as SavedBrain
     if (o.待交接 === undefined) return
     const tmp = `${f}.${process.pid}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify({ 脑: o.脑, 默认入口员工: o.默认入口员工, ...(o.待说明ZCode === true ? { 待说明ZCode: true } : {}), ...(o.自动回落 === true ? { 自动回落: true } : {}) }))
+    fs.writeFileSync(tmp, JSON.stringify({ ...o, 待交接: undefined, 外发交接: undefined }))
     fs.renameSync(tmp, f)
   } catch {
     // 没记过

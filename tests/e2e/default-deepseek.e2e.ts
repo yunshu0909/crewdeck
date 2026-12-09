@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 let instance: Launched | undefined
 test.afterEach(async () => { await instance?.app.close(); instance = undefined })
@@ -40,6 +40,7 @@ test('普通员工大脑菜单默认有 DeepSeek，只有选了才换，并能�
   await expect(panel(page).getByRole('button', { name: '换成 Codex' })).toBeVisible()
   await expect(panel(page).getByRole('button', { name: '换成 DeepSeek Harness' })).toBeVisible()
   await panel(page).getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('DeepSeek Harness')
   await expect(brain(page)).toHaveAttribute('data-bill', '按量扣钱')
   await instance.app.close()
@@ -105,6 +106,7 @@ test('三家大脑所有人都能用：名单里没写 Claude Code 也能点过�
   await expect(panel(page).getByRole('button', { name: '换成 Claude Code' })).toBeVisible()
   await expect(panel(page).getByRole('button', { name: '换成 DeepSeek Harness' })).toBeVisible()
   await panel(page).getByRole('button', { name: '换成 Claude Code' }).click()
+  await confirmBrainSwitch(page)
   await expect(brain(page)).toContainText('Claude Code')
   await expect(brain(page)).toHaveAttribute('data-bill', '订阅')
   expect(JSON.parse(fs.readFileSync(path.join(folder, '员工.json'), 'utf8')).能换成).toEqual([])

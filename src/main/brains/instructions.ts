@@ -2,6 +2,7 @@ import type { BrainId } from '../../shared/types'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { dispatchInstructions } from '../tasks/instructions'
+import { FIXED_BRIEF_FILE } from '../employees/fixed-brief'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
 // 说明按节拆开：接旧会话时只提醒变了的那几节（员工自己写的记忆不算，免得每次记东西都重新念一遍）。
@@ -23,6 +24,7 @@ export function instructionSections(o: {
   方法: string[]
   记忆: string[]
   派活?: boolean
+  总管?: boolean
   /** 派活稿和台账写在哪（分身写自己的文件夹）；没写就用员工文件夹。 */
   台账目录?: string
   分身目录?: string
@@ -45,7 +47,7 @@ export function instructionSections(o: {
       `- 你在 ${o.工作目录} 干活。`,
       o.分身目录
         ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。里面的东西由 Crewdeck 管，你不要改。`
-        : `- 你的员工文件夹是 ${o.文件夹}。里面的东西由 Crewdeck 管，你不要去改它——只有一个例外：「例行任务.md」（见下面「例行任务」）。`,
+        : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
       `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
       o.不读旧对话
         ? '- 这一组会话不读旧对话、旧记忆和交接；只按这次交给你的材料做。'
@@ -68,7 +70,7 @@ export function instructionSections(o: {
     名: '例行任务',
     文: [
       '## 例行任务（老板说「每天几点……」「每周一……」这类要定时做的事）',
-      `- 你自己记下来。整个员工文件夹里，只准写 ${path.join(o.文件夹, '例行任务.md')} 这一份文件（没有就新建）；别的文件还是不要改。`,
+      `- 你自己记下来。例行任务只准写进 ${path.join(o.文件夹, '例行任务.md')}（没有就新建）。`,
       '- 一行一条，以「- 」开头，先写什么时候、再写要干什么，例如：',
       '  - 每天 11:05 把 GitHub 日报发给我',
       '  - 每周一 9:00 整理本周记忆',
@@ -88,7 +90,14 @@ export function instructionSections(o: {
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
     ].join('\n')
   })
-  if (o.派活) sections.push({ 名: '派活', 文: dispatchInstructions(o.台账目录 ?? o.文件夹, o.大脑, o.模型表) })
+  if (o.派活) sections.push({
+    名: '派活',
+    文: [
+      dispatchInstructions(o.台账目录 ?? o.文件夹, o.大脑, o.模型表),
+      ...(o.分身目录 ? ['- 分身派活沿用本人的固定交代。'] : []),
+      ...(o.总管 ? [`- 起草员工时，明确要给它的帮手统一交代做法，才在该员工草稿根目录写「${FIXED_BRIEF_FILE}」。入职时会连同设置一起过目。`] : [])
+    ].join('\n')
+  })
   return sections
 }
 

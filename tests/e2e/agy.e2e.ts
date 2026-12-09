@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 用例 U1～U4、U9（任务材料 cd-antigravity/计划.md）：在窗口里把演练员工换成 Antigravity，选模型和思考等级、对话、确认卡；没登录时说清怎么登。
 // 大脑是照 agy acp 格式说话的假程序（tests/fakes/fake-agy.mjs）。
@@ -29,6 +29,7 @@ async function toAgy(page: Page) {
   await menu(page).click()
   await expect(panel(page).getByRole('group', { name: '用哪个大脑' }).getByRole('button')).toHaveCount(4)
   await panel(page).getByRole('button', { name: '换成 Antigravity' }).click()
+  await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('Antigravity', BRAIN_UP)
 }
 

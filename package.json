@@ -1,7 +1,7 @@
 {
   "name": "crewdeck",
   "productName": "Crewdeck",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "private": true,
   "description": "Crewdeck：AI 员工办公室。在官方命令行外面加模块，不反代任何产品。",
   "license": "MIT",
@@ -23,6 +23,7 @@
     "smoke:claude": "electron-vite build && node scripts/smoke-claude.mjs",
     "smoke:dsh": "electron-vite build && node scripts/smoke-dsh.mjs",
     "pack": "node scripts/pack-app.mjs",
+    "pack:release": "node scripts/pack-app.mjs --release",
     "pack:install": "node scripts/pack-app.mjs --install"
   },
   "devDependencies": {

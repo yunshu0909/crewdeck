@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import type { Place } from '../paths'
 import { BRAIN_NAMES, type BrainId } from '../../shared/types'
-import { cloneAttribution, type CloneAttribution, type CloneSessionEvidence } from '../clones/store'
+import { cloneAttribution, type CloneAttribution } from '../clones/store'
 import type { 名册结果, 大脑总量, 展开信息, 日点, 日详情, 用量查询, 用量页, 自检概要 } from '../../shared/usage'
 import { beijingDay, readDayFile, settingsFile } from './day'
 import { loadSelfCheck } from './selfcheck'
@@ -194,13 +194,13 @@ export function readEmployee(place: Place, identity: string, end: string, now: D
   return employeeFrom(place, identity, 最后, today, readStart(place), day, new Map(), cloneAttribution(place))
 }
 
-export function readUsagePage(place: Place, 查询: 用量查询, opts: { now: Date; 名册?: 名册结果; 证据?: Map<string, CloneSessionEvidence[]> }): 用量页 {
+export function readUsagePage(place: Place, 查询: 用量查询, opts: { now: Date; 名册?: 名册结果 }): 用量页 {
   const today = beijingDay(opts.now)
   const start = readStart(place)
   const end = clampEnd(查询?.范围末, today)
   // 一次请求共用一份日文件缓存和一份分身归属：柱子、选中天、员工展开出自同一份快照
   const cache: DayCache = new Map()
-  const attr = cloneAttribution(place, opts.证据)
+  const attr = cloneAttribution(place)
   const 范围 = rangeFrom(place, end, today, start, cache)
   const 选中日 = 范围.find((p) => p.日期 === 查询?.选中日)?.日期 ?? 范围.at(-1)?.日期 ?? end
   const 选中天 = dayFrom(place, 选中日, today, start, cache, attr, opts.名册)

@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
-// 0.8 第 2 件：输入框里调大脑、资料、设置、找员工、键盘（计划 v08-panel 的 P1～P6）
+// 0.8 第 2 件：输入框里调大脑、资料、设置、找员工（计划 v08-panel 的 P1～P6）
 
 let L: Launched | undefined
 test.afterEach(async () => {
@@ -40,7 +40,7 @@ test('P1 大脑那一行在输入框里；顶上没有大脑标签；面板里�
   await expect(line).toHaveText('Codex · gpt-fake-mini · 思考低 ▾')
 })
 
-test('P2 面板里换大脑：对话里多一行「换成了…」，点它看得到交接要点原文', async () => {
+test('P2 面板里换大脑：对话里显示交接卡，点开能看交接要点原文', async () => {
   const { page } = await setup()
   await page.locator('.row[data-emp="甲"]').click()
   await page.getByLabel('输入框').fill('暗号是蓝鲸')
@@ -48,8 +48,9 @@ test('P2 面板里换大脑：对话里多一行「换成了…」，点它看�
   await expect(page.locator('.say').last()).toHaveText('收到：暗号是蓝鲸')
   await page.locator('.comp').getByRole('button', { name: '大脑' }).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
+  await confirmBrainSwitch(page)
   await expect(page.locator('.comp').getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
-  await page.locator('.log').getByRole('button', { name: /换成了 DeepSeek Harness/ }).click()
+  await page.locator('.log').getByRole('button', { name: '查看交接要点', exact: true }).click()
   const sheet = page.getByRole('dialog', { name: '交接要点' })
   await expect(sheet).toContainText('Codex → DeepSeek Harness')
   await expect(sheet).toContainText('暗号是蓝鲸')
@@ -82,23 +83,21 @@ test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在�
   await expect(panel).toHaveCount(0)
 })
 
-test('P4 设置：侧栏底部打开单独的设置窗口；四个开关默认开；关一个重开还是关；有键盘一览', async () => {
+test('P4 设置：侧栏底部打开单独的设置窗口；三个开关默认开；关一个重开还是关', async () => {
   const s = await setup()
   let settings = await openSettings(s)
   await settings.getByRole('button', { name: '通知', exact: true }).click()
-  for (const n of ['员工问了你', '员工做完了', '员工出错停住了', '程序坞图标上显示没看的数']) await expect(settings.getByRole('switch', { name: n })).toHaveAttribute('aria-checked', 'true')
-  await settings.getByRole('switch', { name: '员工做完了' }).click()
-  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
-  await settings.getByRole('button', { name: '键盘', exact: true }).click()
-  await expect(settings.locator('.sw-main')).toContainText('⌘K')
+  for (const n of ['要你回的事', '做完与例行汇报', '程序坞数字']) await expect(settings.getByRole('switch', { name: n })).toHaveAttribute('aria-checked', 'true')
+  await settings.getByRole('switch', { name: '做完与例行汇报' }).click()
+  await expect(settings.getByRole('switch', { name: '做完与例行汇报' })).toHaveAttribute('aria-checked', 'false')
   await settings.close()
   await s.app.close()
   L = undefined
   const again = await setup({ root: s.root, state: s.state })
   settings = await openSettings(again)
   await settings.getByRole('button', { name: '通知', exact: true }).click()
-  await expect(settings.getByRole('switch', { name: '员工做完了' })).toHaveAttribute('aria-checked', 'false')
-  await expect(settings.getByRole('switch', { name: '员工问了你' })).toHaveAttribute('aria-checked', 'true')
+  await expect(settings.getByRole('switch', { name: '做完与例行汇报' })).toHaveAttribute('aria-checked', 'false')
+  await expect(settings.getByRole('switch', { name: '要你回的事' })).toHaveAttribute('aria-checked', 'true')
 })
 
 test('P5 找员工：⌘K 出输入框，打字过滤，回车跳到第一位；放大镜钮也能开', async () => {

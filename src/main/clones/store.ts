@@ -95,8 +95,7 @@ function evidenceDir(place: Place, identity: string): string {
   return path.join(evidenceRoot(place), hash)
 }
 
-const dirCache = new Map<string, { mtimeMs: number; files: string[] }>()
-const fileCache = new Map<string, { mtimeMs: number; size: number; key: string; entry: CloneSessionEvidence }>()
+const fileCache = new Map<string, { ino: number; mtimeMs: number; size: number; key: string; entry: CloneSessionEvidence }>()
 
 function evidenceFile(place: Place, identity: string, brain: BrainId | undefined, session: string): string {
   const hash = crypto.createHash('sha256').update(`${brain ?? 'archive'}:${session}`).digest('hex').slice(0, 32)
@@ -449,20 +448,11 @@ function writeEvidence(place: Place, identity: string, brain: BrainId | undefine
   try {
     fs.writeFileSync(tmp, JSON.stringify({ 分身身份: identity, ...(brain ? { 大脑: brain } : {}), 会话号: session, 来路: route, ...(at ? { 时间: at.toISOString() } : {}), ...(子代理 ? { 子代理: true } : {}) }) + '\n', { mode: 0o600, flag: 'wx' })
     fs.renameSync(tmp, file)
+    fileCache.delete(file)
     try {
-      // 让这个身份目录的缓存失效；下一次查询只解析新增/变化的文件。
-      const dir = evidenceDir(place, identity)
-      fs.utimesSync(dir, new Date(), new Date())
-      dirCache.delete(dir)
-      fileCache.delete(file)
-      try {
-        fs.mkdirSync(evidenceRoot(place), { recursive: true })
-        fs.appendFileSync(path.join(evidenceRoot(place), '.version'), `${process.pid}:${Date.now()}:${crypto.randomUUID()}\n`, { mode: 0o600 })
-      } catch {
-        // 版本没写下：主进程下一次按文件元数据增量判断
-      }
+      fs.appendFileSync(path.join(evidenceRoot(place), '.version'), `${process.pid}:${Date.now()}:${crypto.randomUUID()}\n`, { mode: 0o600 })
     } catch {
-      // 目录时间改不了：下一次查询按文件时间/大小自己判断
+      // 下一次查询仍会重新列目录、核对文件元数据。
     }
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -474,21 +464,6 @@ export function readCloneSessionEvidence(place: Place): Map<string, CloneSession
   return collectCloneSessionEvidence(place)
 }
 
-/** 证据文件总份数；主进程只用来决定要不要交给独立进程读。 */
-export function evidenceCount(place: Place): number {
-  let count = 0
-  try {
-    for (const dir of fs.readdirSync(evidenceRoot(place), { withFileTypes: true })) {
-      if (dir.name.startsWith('.') || !dir.isDirectory() || dir.isSymbolicLink()) continue
-      try { count += fs.readdirSync(path.join(evidenceRoot(place), dir.name)).length } catch { /* 读不了按 0 份 */ }
-      if (count > 200) break
-    }
-  } catch {
-    return 0
-  }
-  return count
-}
-
 /** 主进程和扫库子进程共享的版本戳；子进程写证据后变化，主进程据此作废旧页。 */
 export function evidenceVersion(place: Place): string {
   try {
@@ -498,53 +473,6 @@ export function evidenceVersion(place: Place): string {
     return 'none'
   }
 }
-
-/** 独立证据进程用：返回可结构化克隆的数组。 */
-export function cloneEvidenceArray(place: Place): Array<{ 身份: string; 证据: CloneSessionEvidence[] }> {
-  return [...collectCloneSessionEvidence(place)].map(([身份, 证据]) => ({ 身份, 证据 }))
-}
-/** 当前所有证据文件路径；主进程用来只读新增的那几份。 */
-export function evidenceFileList(place: Place): string[] {
-  const out: string[] = []
-  try {
-    for (const dir of fs.readdirSync(evidenceRoot(place), { withFileTypes: true })) {
-      if (dir.name.startsWith('.') || !dir.isDirectory() || dir.isSymbolicLink()) continue
-      const sub = path.join(evidenceRoot(place), dir.name)
-      let files: string[]
-      try { files = fs.readdirSync(sub) } catch { continue }
-      for (const name of files) {
-        if (name.startsWith('.') || !name.endsWith('.json')) continue
-        out.push(path.join(sub, name))
-      }
-    }
-  } catch {
-    // 没有证据目录就空
-  }
-  return out
-}
-
-/** 只读新增的证据文件，已有的按路径跳过；用于主进程增量合并，不重读全库。 */
-export function readNewCloneSessionEvidence(place: Place, known: Set<string>): { 证据: Map<string, CloneSessionEvidence[]>; 文件: string[] } {
-  const out = new Map<string, CloneSessionEvidence[]>()
-  const files: string[] = []
-  for (const file of evidenceFileList(place)) {
-    if (known.has(file)) continue
-    try {
-      const st = fs.lstatSync(file)
-      if (!st.isFile() || st.isSymbolicLink()) continue
-      const o = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
-      if (!validEvidence(o)) continue
-      const list = out.get(o.分身身份) ?? []
-      list.push({ ...(o.大脑 ? { 大脑: o.大脑 } : {}), 会话号: o.会话号, ...(o.来路 ? { 来路: o.来路 } : {}), ...(o.时间 ? { 时间: o.时间 } : {}), ...(o.子代理 ? { 子代理: true } : {}) })
-      out.set(o.分身身份, list)
-      files.push(file)
-    } catch {
-      // 这次没读成功的文件不登记为已读，留给下次重试
-    }
-  }
-  return { 证据: out, 文件: files }
-}
-
 
 function collectCloneSessionEvidence(place: Place): Map<string, CloneSessionEvidence[]> {
   const root = evidenceRoot(place)
@@ -561,16 +489,8 @@ function collectCloneSessionEvidence(place: Place): Map<string, CloneSessionEvid
     if (dir.name.startsWith('.') || !dir.isDirectory() || dir.isSymbolicLink()) continue
     const sub = path.join(root, dir.name)
     let files: string[]
-    let dirMtime = 0
     try {
-      dirMtime = fs.statSync(sub).mtimeMs
-      const cachedDir = dirCache.get(sub)
-      if (cachedDir && cachedDir.mtimeMs === dirMtime) {
-        files = cachedDir.files
-      } else {
-        files = fs.readdirSync(sub).sort()
-        dirCache.set(sub, { mtimeMs: dirMtime, files })
-      }
+      files = fs.readdirSync(sub).sort()
     } catch {
       continue
     }
@@ -583,7 +503,7 @@ function collectCloneSessionEvidence(place: Place): Map<string, CloneSessionEvid
         const cached = fileCache.get(file)
         let entry: CloneSessionEvidence
         let key: string
-        if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        if (cached && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
           entry = cached.entry
           key = cached.key
         } else {
@@ -591,7 +511,7 @@ function collectCloneSessionEvidence(place: Place): Map<string, CloneSessionEvid
           if (!validEvidence(o)) continue
           key = o.分身身份
           entry = { ...(o.大脑 ? { 大脑: o.大脑 } : {}), 会话号: o.会话号, ...(o.来路 ? { 来路: o.来路 } : {}), ...(o.时间 ? { 时间: o.时间 } : {}), ...(o.子代理 ? { 子代理: true } : {}) }
-          fileCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, key, entry })
+          fileCache.set(file, { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, key, entry })
         }
         const list = out.get(key) ?? []
         list.push(entry)
@@ -669,7 +589,7 @@ function attachEvidence(records: CloneOwnerRecord[], evidence: Map<string, Clone
 }
 
 /** 只读：归属文件 + 会话证据 + 当前分身名单。当前名单里有的，即使归属文件还没写出来也能认。 */
-export function cloneAttribution(place: Place, 证据?: Map<string, CloneSessionEvidence[]>): CloneAttribution {
+export function cloneAttribution(place: Place): CloneAttribution {
   const byIdentity = new Map<string, CloneOwnerRecord>()
   for (const record of readCloneOwners(place)) byIdentity.set(record.分身身份, record)
   try {
@@ -700,7 +620,7 @@ export function cloneAttribution(place: Place, 证据?: Map<string, CloneSession
   } catch {
     // 名单读不出：照归属文件
   }
-  const records = attachEvidence([...byIdentity.values()], 证据 ?? readCloneSessionEvidence(place))
+  const records = attachEvidence([...byIdentity.values()], readCloneSessionEvidence(place))
   const list = records.sort((a, b) =>
     a.主人.localeCompare(b.主人, 'zh') ||
     (a.编号 ?? Number.MAX_SAFE_INTEGER) - (b.编号 ?? Number.MAX_SAFE_INTEGER) ||

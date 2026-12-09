@@ -108,6 +108,33 @@ describe('旧数落盘：只存数字、刷新时间、查询时间、档位名'
     }
   })
 
+  it('体检意见 13：旧版缓存里窗口名重了（丢过组名）：不当新数，重查把组名补回来', async () => {
+    const dir = tmp('upgrade')
+    setQuotaDir(dir)
+    const future = NOW + 5 * 24 * 60 * 60 * 1000
+    fs.writeFileSync(
+      path.join(dir, 'agy.json'),
+      JSON.stringify({
+        时刻: NOW - 120_000,
+        窗口: [
+          { 名: '每周', 剩: 100, 刷新于: future },
+          { 名: '5 小时', 剩: 100, 刷新于: future },
+          { 名: '每周', 剩: 100, 刷新于: future },
+          { 名: '5 小时', 剩: 100, 刷新于: future }
+        ]
+      })
+    )
+    const f = fake({ FAKE_AGY_FOUR: '1' })
+    const p = quotaPreview('agy', { env: f.env, now: () => NOW })
+    expect(p.卡?.状态).toBe('有数')
+    expect(p.更新).toBe(true)
+
+    const c = await quotaOf('agy', { env: f.env, now: () => NOW })
+    expect(c.状态).toBe('有数')
+    const names = c.状态 === '有数' ? c.窗口.map((w) => w.名) : []
+    expect(names).toEqual(['Gemini 模型 · 5 小时', 'Gemini 模型 · 每周', 'Claude 和 GPT 模型 · 5 小时', 'Claude 和 GPT 模型 · 每周'])
+  })
+
   it('过了刷新时间不显示旧百分比；多窗口只藏过期的那一个', () => {
     const dir = tmp('expired')
     const f = fake()

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { 关于信息 } from '../../shared/usage'
+import { ReleaseUpdateButton } from '../components/ReleaseUpdateButton'
 
-// 关于分区：版本读 app.getVersion()，员工文件夹显示真实路径（家目录缩成 ~），外观跟系统。
+// 关于分区：版本和员工文件夹由主进程提供，外观跟系统。
 
 const api = window.crewdeck
 
@@ -20,6 +21,7 @@ export function AboutTab() {
           <div className="line">
             <span className="grow">版本</span>
             <span className="s">{about?.版本 ?? '…'}</span>
+            <ReleaseUpdateButton />
           </div>
           <div className="line">
             <span className="grow">员工放在</span>

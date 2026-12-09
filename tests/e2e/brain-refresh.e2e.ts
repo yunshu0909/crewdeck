@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { FAKE_CLAUDE, FAKE_CODEX, FAKE_DSH, launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, FAKE_CLAUDE, FAKE_CODEX, FAKE_DSH, launch, tmp, type Launched } from './helpers'
 
 const brains = {
   codex: { name: 'Codex', fake: FAKE_CODEX },
@@ -46,6 +46,7 @@ if (process.argv[2] === '--version') {
     const menu = page.getByRole('button', { name: '大脑', exact: true })
     await menu.click()
     await page.getByRole('button', { name: '换成 ' + brains[kind].name }).click()
+    await confirmBrainSwitch(page)
     await expect(menu).toContainText(brains[kind].name)
     if (await page.getByRole('dialog', { name: '大脑详情' }).isVisible()) await menu.click()
   }

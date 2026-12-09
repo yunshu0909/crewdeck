@@ -49,18 +49,18 @@ describe('交接要点', () => {
     expect(text).toContain('红色')
   })
 
-  it('X1 最早的原话、最近的往来、拒绝过的事、被打断的那一步、记得的事都在；不带命令输出；不超上限；写成文件', () => {
+  it('X1 换大脑的简版保留近期原话与中断，去掉早年的原话、整段记忆和命令输出', () => {
     const dir = convo()
     const text = buildHandoff({ dir, 名字: '演练员工', 从: 'codex', 到: 'dsh', now: new Date('2026-11-28T03:10:00Z'), 原因: '换大脑' })
     expect(text).toContain('Codex → DeepSeek Harness')
-    expect(text).toContain('暗号是蓝鲸，记着') // 最早的原话
-    expect(text).toContain('早先第 4 句')
+    expect(text).not.toContain('暗号是蓝鲸，记着')
+    expect(text).not.toContain('早先第 4 句')
     expect(text).not.toContain('早先第 6 句') // 最早 5 句之外、也不在最近里
     expect(text).toContain('最后一句：把 todo 改了')
     expect(text).toContain('中间回第 30 句')
-    expect(text).toContain('rm -rf build') // 拒绝过的事
+    expect(text).not.toContain('rm -rf build')
     expect(text).toMatch(/被打断/)
-    expect(text).toContain('老板喜欢短句')
+    expect(text).not.toContain('老板喜欢短句')
     expect(text).toContain('{员工文件夹}/对话/')
     expect(text).not.toContain(dir) // 不写死本机路径
     expect(text).not.toContain('SyntheticOutput99')

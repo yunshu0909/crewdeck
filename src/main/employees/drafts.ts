@@ -8,6 +8,7 @@ import { acceptGuard, userOnlyFiles } from './guard'
 import { clearMoved, noticeEmployee } from './moved'
 import { redact } from '../conversation/redact'
 import { listEmployees, readEmployee } from './store'
+import { FIXED_BRIEF_FILE, readFixedBrief } from './fixed-brief'
 import type { BrainId } from '../../shared/types'
 
 // 总管起草的员工：放在数据根下「总管的桌面/草稿/<文件夹>/」。你在窗口里看过、点「入职」，
@@ -23,7 +24,7 @@ export interface DraftSummary {
   我是谁: string
   /** 方法文件夹里的文件（相对员工文件夹）。 */
   方法: string[]
-  /** 入职时一起认下的设置原文：员工.json、大脑设置.json（有的话）。 */
+  /** 入职时一起认下的设置原文：员工.json、可选的大脑设置和派活固定交代。 */
   设置原文: string
   /** 入职前查出的问题；空的才能入职。 */
   问题: string[]
@@ -209,6 +210,20 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
     }
   }
   const files = userOnlyFiles(dir)
+  let fixedBrief: string | undefined
+  try {
+    fixedBrief = readFixedBrief(dir)
+  } catch (error) {
+    problems.push((error as Error).message)
+  }
+  const settings = ['员工.json', '大脑设置.json'].map((file) => {
+    try {
+      return `── ${file} ──\n${redact(fs.readFileSync(path.join(dir, file), 'utf8').trim())}`
+    } catch {
+      return ''
+    }
+  })
+  if (fixedBrief) settings.push(`── ${FIXED_BRIEF_FILE} ──\n${redact(fixedBrief)}`)
   return {
     id,
     名字: redact(name ?? id),
@@ -216,16 +231,7 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
     ...(rec.config ? { 主脑: rec.config.主脑, 能换成: allowedBrains(rec.config).filter((brain) => brain !== rec.config?.主脑), 工作目录: rec.config.工作目录 } : {}),
     我是谁: redact(rec.whoami),
     方法: files.filter((f) => f.startsWith('方法/') && path.basename(f) !== '.keep'),
-    设置原文: ['员工.json', '大脑设置.json']
-      .map((f) => {
-        try {
-          return `── ${f} ──\n${redact(fs.readFileSync(path.join(dir, f), 'utf8').trim())}`
-        } catch {
-          return ''
-        }
-      })
-      .filter(Boolean)
-      .join('\n\n'),
+    设置原文: settings.filter(Boolean).join('\n\n'),
     问题: problems.map(redact),
     凭据: fp.凭据
   }

@@ -1,15 +1,16 @@
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
 import * as service from './service'
-import { evidenceCount, evidenceFileList, evidenceVersion, findClone, isClone, listClones, readNewCloneSessionEvidence, type CloneSessionEvidence } from './clones/store'
+import { evidenceVersion, findClone, isClone, listClones } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
 import { envFor } from './employees/extras'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
-import { imageTarget } from './open-image'
+import { imageTarget, isLinkedImage } from './open-image'
 import { sniffImage } from './brains/attach'
 import { linkKind } from '../shared/markdown'
 import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
@@ -33,13 +34,14 @@ import { locateProgram } from './brains/locate'
 import { BrainRefresh } from './brains/refresh'
 import { ClaudeModels } from './brains/claude-models'
 import type { Brain } from './brains/types'
-import { Relay } from './relay'
+import { Relay, type LiveEvent } from './relay'
 import { readLog, readTail } from './conversation/log'
 import { readEmployee } from './employees/store'
 import { plainLine, turnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { readNotify, writeNotify } from './settings'
-import { Notifier, type Shown } from './notify'
+import { explicitHelp, Notifier } from './notify'
+import { SystemNotify } from './system-notify'
 import { hiredList } from './employees/hired'
 import { Routines, routineEnded } from './routines/scheduler'
 import { deskHasWriter, DraftWatch } from './employees/draft-watch'
@@ -49,7 +51,7 @@ import { TaskScheduler } from './tasks/scheduler'
 import { readTray } from './tasks/progress'
 import { ModelCatalog } from './tasks/models'
 import { createUsageStatistics, type ScanResult } from './usage'
-import { readUsagePage } from './usage/view'
+import { UsagePageReader } from './usage/page-reader'
 import { rosterOf } from './usage/roster'
 import type { 名册结果, 用量查询 } from '../shared/usage'
 import type { WatchProcess } from './tasks/processes'
@@ -58,6 +60,8 @@ import { ModelVersions } from './brains/model-versions'
 import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
+import { version as sourceVersion } from '../../package.json'
+import { createReleaseCheck } from './release-update'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -67,53 +71,6 @@ const RENDERER_DIR = path.join(here, '..', 'renderer')
 const PRELOAD = path.join(here, '..', 'preload', 'index.cjs')
 const TEMPLATES = path.join(here, '..', '..', 'templates')
 const ORIGIN = 'crewdeck://app'
-
-/** 用量页证据交给独立子进程：一次读完完整证据再回 IPC；主进程事件循环不被逐份解析占住。 */
-function spawnUsageEvidence(): Promise<{ 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined> {
-  return new Promise((resolve) => {
-    let child: ReturnType<typeof utilityProcess.fork>
-    let output = ''
-    let done = false
-    const finish = (value: { 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined): void => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      resolve(value)
-    }
-    const timer = setTimeout(() => {
-      try { child.kill() } catch { /* 已经退了 */ }
-      finish(undefined)
-    }, 60_000)
-    timer.unref?.()
-    try {
-      child = utilityProcess.fork(path.join(here, 'usageEvidence.js'), [], { env: process.env, stdio: 'pipe', serviceName: 'Crewdeck Usage Evidence' })
-    } catch (error) {
-      console.error(`[crewdeck] 用量证据子进程没起来：${(error as Error).message}`)
-      finish(undefined)
-      return
-    }
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      output += String(chunk)
-      if (output.length > 4 * 1024 * 1024) output = output.slice(-4 * 1024 * 1024)
-    })
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = String(chunk).trim()
-      if (text) console.error(`[crewdeck] 用量证据子进程：${text}`)
-    })
-    child.on('message', (message: unknown) => {
-      const m = message as { 类型?: unknown; 名单?: unknown; 文件?: unknown; 错误?: unknown }
-      if (m?.类型 === 'usage-evidence' && Array.isArray(m.名单)) {
-        finish({ 名单: m.名单 as Array<{ 身份: string; 证据: CloneSessionEvidence[] }>, 文件: Array.isArray(m.文件) ? m.文件 as string[] : [] })
-      } else if (m?.类型 === 'usage-evidence-error') {
-        console.error(`[crewdeck] 用量证据子进程：${String(m.错误 ?? '未知错误')}`)
-        finish(undefined)
-      }
-    })
-    child.on('exit', () => {
-      if (!done) finish(undefined)
-    })
-  })
-}
 
 /**
  * 扫库交给独立子进程：跑完即退，同时只跑一个；父进程只收摘要和峰值内存。
@@ -129,6 +86,11 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
       done = true
       clearTimeout(timer)
       resolve(value)
+      if (value) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          try { win.webContents.send('crewdeck:usage-invalidated') } catch { /* 窗口已关 */ }
+        }
+      }
     }
     const timer = setTimeout(() => {
       try {
@@ -157,9 +119,6 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
     child.on('message', (message: unknown) => {
       const m = message as { 类型?: unknown; 结果?: unknown; 错误?: unknown }
       if (m?.类型 === 'usage-scan-result' && m.结果 && typeof m.结果 === 'object') {
-        for (const win of BrowserWindow.getAllWindows()) {
-          try { win.webContents.send('crewdeck:usage-invalidated') } catch { /* 窗口已关 */ }
-        }
         finish(m.结果 as ScanResult)
       }
       else if (m?.类型 === 'usage-scan-error') {
@@ -167,7 +126,8 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
         finish(undefined)
       }
     })
-    child.on('exit', () => {
+    const finishFromOutput = () => {
+      if (done) return
       const line = output.split('\n').reverse().find((x) => x.startsWith('USAGE_SCAN_RESULT '))
       if (!line) return finish(undefined)
       try {
@@ -175,6 +135,11 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
       } catch {
         finish(undefined)
       }
+    }
+    child.stdout?.on('end', finishFromOutput)
+    child.stdout?.on('close', finishFromOutput)
+    child.on('exit', () => {
+      if (!child.stdout) finish(undefined)
     })
   })
 }
@@ -220,6 +185,13 @@ function start(): void {
   let mainWindow: BrowserWindow | undefined
   let settingsWindow: BrowserWindow | undefined
   let bootError: string | undefined
+  const currentVersion = app.isPackaged ? app.getVersion() : sourceVersion
+  const latestRelease = createReleaseCheck(currentVersion, TEST ? async () => {
+    const fixture = process.env.CREWDECK_TEST_RELEASE
+    if (!fixture || fixture === '404') return new Response(null, { status: 404 })
+    if (fixture === 'offline') throw new Error('测试网络不可用')
+    return new Response(fixture)
+  } : fetch)
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
   const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
@@ -284,7 +256,7 @@ function start(): void {
     if (TEST && process.env.CREWDECK_NOTIFY_LOG) fs.appendFileSync(process.env.CREWDECK_NOTIFY_LOG, JSON.stringify(o) + '\n')
   }
   let lastNotice: (() => void) | undefined
-  const notices = new Set<Notification>()
+  const systemNotify = new SystemNotify(TEST)
   // 点最近一条通知（测试和演练用：真点系统通知走的是同一个回调）
   ;(globalThis as unknown as { __crewdeckClickNotice: () => void }).__crewdeckClickNotice = () => lastNotice?.()
   // 设置窗口：只在第一次点「设置」（或 ⌘,）时建，之后一直用这一个。
@@ -362,6 +334,9 @@ function start(): void {
       return false
     }
   }
+  const conversationIdentity = (id: string): string | undefined => {
+    try { return employeeIdentity(conversationDirOf(place, id)) } catch { return undefined }
+  }
   const notifier = new Notifier({
     place,
     // 只看文件夹在不在（不读整份名册）；读不出不算它没了
@@ -375,60 +350,46 @@ function start(): void {
     },
     settings: () => readNotify(place.state),
     nameOf,
-    show: (n: Shown, onClick) => {
-      lastNotice = onClick
+    show: (n, onClick) => {
+      const identity = conversationIdentity(n.员工)
+      const click = () => identity && conversationIdentity(n.员工) === identity ? onClick() : showWindow()
+      lastNotice = click
       noteLog({ 通知: n })
-      if (TEST || !Notification.isSupported()) return
-      const note = new Notification({ title: n.标题, body: n.正文, silent: false })
-      // 留着引用：过一会儿从通知中心点它，也收得到（不然会被回收、点了没反应）
-      notices.add(note)
-      if (notices.size > 50) notices.delete(notices.values().next().value!)
-      note.on('click', () => {
-        notices.delete(note)
-        onClick()
-      })
-      note.on('close', () => notices.delete(note))
-      note.show()
+      systemNotify.show(n, identity, click)
     },
     badge: (n) => {
       noteLog({ 程序坞: n })
-      if (!TEST) app.setBadgeCount(n)
+      systemNotify.setDockBadge(n)
     },
     changed: (ids) => send({ 员工: '', t: 'unseen', 名单: ids }),
-    open: (id) => {
+    open: (id, 序号) => {
       if (!conversationExists(id)) return showWindow() // 它已经不在名册里：只把窗口叫回来
-      viewingId = id // 先认成在看它：窗口回到前面那一下不会把别的员工的点清掉
+      if (viewingId !== id) viewingId = undefined // 等对话显示成功后再清掉未看的汇报
       showWindow()
-      send({ 员工: id, t: 'go' })
+      send({ 员工: id, t: 'go', 序号 })
     }
   })
-  /** 它最后说的那句（通知正文用）。 */
-  const lastSaid = (id: string, ask = false): string | undefined => {
-    try {
-      // 只看这一轮（最后一个「开始」之后）它说的、真说了话的那条；「进度：」「记住：」那几行不进正文
-      const tail = readTail(conversationDirOf(place, id))
-      const start = tail.map((x) => x.类 === '标记' && x.内容 === '开始').lastIndexOf(true)
-      const note = /^\s*(记住|进度)[:：]/
-      const body = tail.slice(Math.max(0, start + 1))
-      // 问了你：先找这一轮里还没答的异步题面；它后面常还补一句「已通过…」，别拿那句当问题
-      if (ask) {
-        const state = choiceState(body)
-        const question = [...body].reverse().find((x) => x.类 === '员工' && Array.isArray(x.选择) && x.选择.length > 0 && !state.answered.has(x.序号) && !state.stale.has(x.序号))
-        if (question) return plainLine(question.选择![0]!.标题)
-      }
-      const said = tail
-        .slice(start + 1)
-        .filter((x) => x.类 === '员工' && typeof x.内容 === 'string')
-        .reverse()
-        .find((x) => (x.内容 as string).split('\n').some((l) => l.trim() && !note.test(l)))
-      if (!said) return undefined
-      const lines = (said.内容 as string).split('\n').filter((l) => l.trim() && !note.test(l))
-      // 问了你：正文先给问的那句（前面的背景交代再长也不挤掉它）
-      const q = ask ? lines.filter((l) => /[？?]\s*[*_`」』）)\]]*\s*$/.test(l)).at(-1) : undefined
-      return plainLine(q ?? lines.join('\n'))
-    } catch {
-      return undefined
-    }
+  const roundNotice = (id: string, e: Extract<LiveEvent, { t: 'notice-turn' }>) => {
+    const tail = readTail(conversationDirOf(place, id))
+    const round = tail.filter((entry) => entry.序号 > e.开始)
+    let anchor: number | undefined
+    const outcome = turnOutcome(tail, (seq) => { anchor = seq })
+    if (!outcome || outcome.结果 !== e.结果.结果) return
+    const ask = outcome.结果 === '问了你'
+    const message = ask
+      ? round.find((entry) => entry.序号 === anchor)
+      : round.findLast((entry) => entry.类 === '员工' && typeof entry.内容 === 'string' && entry.内容.split('\n').some((line) => line.trim() && !/^\s*(记住|进度)[:：]/.test(line)))
+    const lines = typeof message?.内容 === 'string'
+      ? message.内容.split('\n').filter((line) => line.trim() && !/^\s*(记住|进度)[:：]/.test(line))
+      : []
+    const q = ask ? lines.findLast((line) => /[？?][*_\s`」』）)\]]*$/.test(line)) : undefined
+    const help = outcome.结果 === '做完了' ? lines.findLast(explicitHelp) : undefined
+    const text = (ask ? message?.选择?.[0]?.标题 : undefined) ?? q ?? help ?? lines.join('\n')
+    const end = round.findLast((entry) => entry.类 === '标记' && entry.内容 === '结束')
+    const seq = outcome.结果 === '出错停住' ? end?.序号 ?? anchor : message?.序号
+    notifier.turnEnded(id, help ? { 结果: '问了你' } : outcome, outcome.结果 === '出错停住' ? undefined : plainLine(text) || undefined, {
+      seq, choice: ask && !!message?.选择?.length, routine: e.例行, reports: e.汇报
+    })
   }
 
   // 删除员工：真运行放进系统废纸篓；测试模式放进 CREWDECK_TRASH_DIR 指的临时文件夹（绝不碰真的废纸篓）
@@ -449,6 +410,7 @@ function start(): void {
     nowOverride = iso ? new Date(iso).getTime() : undefined
   }
   const usage = createUsageStatistics({ place, now: clock, spawnScan: spawnUsageScan })
+  const usagePage = new UsagePageReader(path.join(here, 'usagePage.js'))
   // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新（问到列表后以列表报的为准）
   const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本: { ...版本, ...claudeModels.get().版本 } }))
   // 每家大脑程序升级没有：比程序文件的指纹
@@ -522,7 +484,7 @@ function start(): void {
     }
   })
   const relay = new Relay(place, makeBrain, (employee, e) => {
-    send({ 员工: employee, ...e })
+    if (e.t !== 'notice-reply' && e.t !== 'notice-turn') send({ 员工: employee, ...e })
     if (e.t === 'info') modelCatalog.noteInfo(e.info)
     if (e.t === 'clone-closed') notifier.forget(employee)
     if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型 && !relay.providerOf(employee)) modelVersions.report(e.info.模型)
@@ -530,14 +492,43 @@ function start(): void {
     if (e.t === 'info' && e.info.脑 === 'claude' && !relay.providerOf(employee)) void claudeModels.refresh(true).catch(() => undefined)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
     try {
-      if (e.t === 'turn' && !e.不通知) notifier.turnEnded(employee, e.结果, e.结果.结果 === '问了你' || e.结果.结果 === '做完了' ? lastSaid(employee, e.结果.结果 === '问了你') : undefined)
-      // 每挂出一张要你确认的卡弹一次（答掉、作废不弹）
-      else if (e.t === 'entry' && e.entry.类 === '确认' && (e.entry.内容 as { 状态?: string })?.状态 === '等你') notifier.asked(employee, '有一件事要你确认')
-      else if (e.t === 'entry' && e.entry.类 === '员工') notifier.touched(employee)
+      if (e.t === 'notice-reply') notifier.recovered(employee, e.序号)
+      if (e.t === 'notice-reply' && !e.只清停住) {
+        const entries = readTail(conversationDirOf(place, employee))
+        const user = entries.findIndex((entry) => entry.序号 === e.序号)
+        const before = choiceState(user >= 0 ? entries.slice(0, user) : entries)
+        const answered = [...choiceState(entries).answered].find((seq) => !before.answered.has(seq))
+        const through = Math.min(e.截至 ?? Infinity, e.序号 - 1)
+        if (answered === undefined || answered <= through) notifier.replied(employee, answered, through)
+      }
+      if (e.t === 'notice-turn') {
+        if (e.结果.结果 === '做完了' || e.结果.结果 === '问了你') notifier.recovered(employee, e.开始)
+        if (!e.只清停住) roundNotice(employee, e)
+      }
+      if (e.t === 'entry') {
+        const entry = e.entry
+        if (entry.类 === '确认') {
+          const card = entry.内容 as { 状态?: string; 卡?: string; 问题?: Array<{ 标题: string }> }
+          if (card.卡 && card.状态 === '等你') {
+            notifier.asked(employee, card.问题?.[0]?.标题 ?? '有一件事要你确认', entry.序号, card.卡)
+          } else if (card.卡) {
+            notifier.cardClosed(employee, card.卡)
+          }
+        }
+        if (entry.类 === '员工') {
+          notifier.touched(employee)
+          if (entry.选择?.length) notifier.question(employee, plainLine(entry.选择[0]!.标题), entry.序号)
+        }
+        if (entry.类 === '标记' && typeof entry.内容 === 'string') {
+          const answer = /^(?:答了题|答题没确认) #(\d+)$/.exec(entry.内容)
+          if (answer) notifier.replied(employee, Number(answer[1]))
+          if (entry.内容.startsWith('换成了')) notifier.closeChoices(employee)
+        }
+      }
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash, refresh: brainRefresh, tasks, usage, claudeModels: () => claudeModels.get() })
+  }, { trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
   scrubHooks.f = (employee, text) => relay.scrubFor(employee, text)
 
@@ -725,6 +716,7 @@ function start(): void {
     tasks.stopTaking()
     relay.shutdown()
     usage.stop()
+    usagePage.stop()
     stopQuotaChildren()
     // 上一次异常退出留下的帮手还在收：等收完再走，别刚重开就退出、把孤儿留在机器上
     if (childBusy.length || cleaning) {
@@ -819,7 +811,7 @@ function start(): void {
     syncChief(list)
     return list
   })
-  handle('crewdeck:detail', (id) => service.detail(place, String(id)))
+  handle('crewdeck:detail', (id, seq) => service.detail(place, String(id), typeof seq === 'number' && Number.isSafeInteger(seq) ? seq : undefined))
   handle('crewdeck:open-clone', (owner) => {
     const id = relay.openClone(String(owner))
     return { id, 员工: withTaskCounts(service.list(place)) }
@@ -943,9 +935,16 @@ function start(): void {
     else if (brain) await relay.refreshModels(String(id))
     return runtimeOf(id)
   })
-  handle('crewdeck:switch', async (id, to) => {
+  handle('crewdeck:switch-options', (id, to) => {
+    if (!isBrain(to)) throw new Error('不认识这个大脑')
+    return relay.switchOptions(String(id), to)
+  })
+  handle('crewdeck:switch', async (id, to, draft) => {
     const employee = String(id)
-    await relay.switchBrain(employee, to)
+    if (draft !== undefined && (!draft || typeof draft !== 'object' || Array.isArray(draft))) throw new Error('请先选好模型')
+    const selected = draft as Record<string, unknown> | undefined
+    if (selected && (['模型', '思考'].some((key) => selected[key] !== undefined && typeof selected[key] !== 'string'))) throw new Error('模型或思考等级格式不对')
+    await relay.switchBrain(employee, to, selected as BrainSetting | undefined)
     if (!isClone(employee) && tasksOn() && isBrain(to)) {
       const sum = tasksEnabled(to) ? tasks.summary(employee) : undefined
       send({ t: 'tasks', 员工: employee, 后台活: sum?.件数, 后台在做: sum?.在做 })
@@ -957,6 +956,7 @@ function start(): void {
     const o = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>
     const pick = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
     const 模型 = pick(o.模型)
+    if (relay.isSwitching(String(id))) throw new Error('正在换大脑，换好后再改模型')
     writeBrainSetting(service.assertUsable(place, String(id)).dir, brain, { 模型, 思考: pick(o.思考) })
     // 换了模型（改回照它自己的就是它的默认）：不等发话，后台问一次它支持哪些思考档位；问到的信息经 info 事件当场刷到面板
     const target = brain === 'dsh' ? 模型 ?? relay.info(String(id))?.可选模型?.find((m) => m.默认)?.id : undefined
@@ -1075,6 +1075,8 @@ function start(): void {
   })
   handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
   handle('crewdeck:settings', () => readNotify(place.state))
+  handle('crewdeck:notification-permission', () => systemNotify.permission())
+  handle('crewdeck:notification-action', (action) => systemNotify.action(action))
   handle('crewdeck:open-settings', (tab) => openSettings(tab))
   // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
   // 读不出来（不是「名册是空的」）时窗口不标已离职。
@@ -1087,59 +1089,32 @@ function start(): void {
     }
     return usageRoster
   })
-  let usageEvidence: { stamp: string; 证据: Map<string, CloneSessionEvidence[]>; 文件: Set<string> } | undefined
-  let usageInflight: { stamp: string; promise: Promise<{ 名单: Array<{ 身份: string; 证据: CloneSessionEvidence[] }>; 文件: string[] } | undefined> } | undefined
-  const mergeNewEvidence = (base: Map<string, CloneSessionEvidence[]>, fresh: Map<string, CloneSessionEvidence[]>, files: Set<string>, readFiles: string[]): void => {
-    for (const [身份, list] of fresh) {
-      const target = base.get(身份) ?? []
-      target.push(...list)
-      base.set(身份, target)
-    }
-    for (const file of readFiles) files.add(file)
-  }
   handle('crewdeck:usage-page', async (查询) => {
     const q = (查询 && typeof 查询 === 'object' ? 查询 : {}) as 用量查询
-    for (let tries = 0; tries < 3; tries++) {
-      const stamp = evidenceVersion(place)
-      if (usageEvidence && usageEvidence.stamp === stamp) {
-        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据: usageEvidence.证据 }
-        return readUsagePage(place, q, opts)
-      }
-      if (usageEvidence) {
-        // 先按旧快照 + 新增文件增量合并；不再为新增一条启动子进程重读全库。
-        const fresh = readNewCloneSessionEvidence(place, usageEvidence.文件)
-        // 读期间有新写入：结果照返回，但版本号仍记起点；下次一定再增量补读。
-        mergeNewEvidence(usageEvidence.证据, fresh.证据, usageEvidence.文件, fresh.文件)
-        usageEvidence.stamp = stamp
-        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据: usageEvidence.证据 }
-        return readUsagePage(place, q, opts)
-      }
-      if (evidenceCount(place) <= 200) {
-        const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}) }
-        return readUsagePage(place, q, opts)
-      }
-      if (!usageInflight || usageInflight.stamp !== stamp) {
-        const promise = spawnUsageEvidence()
-        usageInflight = { stamp, promise }
-      }
-      const got = await usageInflight.promise
-      if (!got) continue
-      const 证据 = new Map(got.名单.map((item) => [item.身份, item.证据]))
-      const 文件 = new Set(got.文件)
-      // 子进程读的全量可能比文件清单旧：把这时才出现的证据补进来，版本号用补完后的。
-      const fresh = readNewCloneSessionEvidence(place, 文件)
-      mergeNewEvidence(证据, fresh.证据, 文件, fresh.文件)
-      usageEvidence = { stamp, 证据, 文件 }
-      const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), 证据 }
-      return readUsagePage(place, q, opts)
+    const roster = usageRoster
+    // 发布碰上查询时丢弃旧结果。连续补写时稍等再重试，让扫库先往前走。
+    for (const wait of [0, 50, 150, 350, 750]) {
+      if (wait) await delay(wait)
+      if (quitting) throw new Error('Crewdeck 正在退出')
+      const reply = await usagePage.read(q, roster)
+      if ('error' in reply) throw new Error(reply.error)
+      if (reply.version === evidenceVersion(place)) return reply.page
     }
-    // 重试耗尽时返回上一份完整结果，不当成功返回空表；下次查询再重读。
-    const opts = { now: new Date(), ...(usageRoster ? { 名册: usageRoster } : {}), ...(usageEvidence ? { 证据: usageEvidence.证据 } : evidenceCount(place) > 200 ? { 证据: new Map<string, CloneSessionEvidence[]>() } : {}) }
-    return readUsagePage(place, q, opts)
+    throw new Error('用量正在补读，请稍后再试')
   })
   handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))
-  handle('crewdeck:about', () => ({ 版本: app.getVersion(), 员工文件夹: shortHome(rootDirs(place.root).employees) }))
+  handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees) }))
+  handle('crewdeck:latest-release', async () => (await latestRelease())?.version)
+  handle('crewdeck:open-latest-release', async () => {
+    const latest = await latestRelease()
+    if (!latest) return
+    if (TEST) {
+      logOpen({ 种类: '网页', 目标: latest.page })
+      return
+    }
+    await shell.openExternal(latest.page)
+  })
   // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
   // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）
   handle('crewdeck:viewing', (id) => {
@@ -1227,7 +1202,7 @@ function start(): void {
     }
     return shell.openPath(file)
   }
-  // 员工话里的链接：网页用系统浏览器打开；本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
+  // 员工话里的链接：网页用系统浏览器打开；本机图片用系统默认程序打开看图；其余本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
   // 测试模式下不真开，记进 CREWDECK_OPEN_LOG 指的文件，测试读它核对。
   handle('crewdeck:open-link', async (href, who) => {
     if (typeof href !== 'string' || href.length > 4000) return
@@ -1239,7 +1214,8 @@ function start(): void {
       // 带行号的（文件:12、文件:12:3、文件#L12）：文件本身不叫这个名字时，去掉行号再找
       const bare = p.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
       const found = fs.existsSync(p) ? p : bare !== p && fs.existsSync(bare) ? bare : undefined
-      if (found) target = { 种类: '本机', 目标: found }
+      // 本机图片（扩展名和内容都像图）：点开直接用系统默认程序看，不再到访达里选中
+      if (found) target = { 种类: isLinkedImage(found) ? '图片' : '本机', 目标: found }
     }
     if (!target) return
     // 本机网页（验收页）：交给系统默认浏览器，脚本照常能跑；对话里记一笔看的是哪一版
@@ -1262,6 +1238,7 @@ function start(): void {
       return
     }
     if (target.种类 === '网页') await shell.openExternal(target.目标)
+    else if (target.种类 === '图片') await shell.openPath(target.目标)
     else shell.showItemInFolder(target.目标)
   })
 
@@ -1338,6 +1315,7 @@ function start(): void {
   if (TEST) app.setActivationPolicy('accessory')
 
   app.whenReady().then(() => {
+    void latestRelease()
     protocol.handle('crewdeck', (req) => {
       const url = new URL(req.url)
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html'

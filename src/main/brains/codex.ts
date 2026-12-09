@@ -1,9 +1,10 @@
+import { officialDraft, type HandoffRequest } from '../handoff/official'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { version as crewdeckVersion } from '../../../package.json'
-import { SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
+import { freshHandoff, SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import type { WatchProcess } from '../tasks/processes'
@@ -249,7 +250,14 @@ export class CodexBrain implements Brain {
       }
     }
     if (!r && o.requireResume) throw new Error('原来的会话接不上了')
-    if (!r) r = await this.call<ThreadOpened>('thread/start', { ...common, ...(!o.handoffPending && o.handoffIfNew ? { developerInstructions: `${o.instructions}\n\n${o.handoffIfNew}` } : {}), ephemeral: false })
+    if (!r) {
+      const handoff = await freshHandoff(o)
+      r = await this.call<ThreadOpened>('thread/start', {
+        ...common,
+        ...(handoff ? { developerInstructions: `${o.instructions}\n\n${handoff}` } : {}),
+        ephemeral: false
+      })
+    }
     this.threadId = r.thread.id
     this.cwd = o.cwd
     this.pick = o
@@ -309,6 +317,10 @@ export class CodexBrain implements Brain {
       ...(this.pick.模型 || (model && model !== this.applied.model) ? { model } : {}),
       ...(this.pick.思考 || (effort && effort !== this.applied.effort) ? { effort } : {})
     }
+  }
+
+  draftHandoff(prompt: string, request: HandoffRequest): Promise<string | undefined> {
+    return officialDraft('codex', this.program, this.env, prompt, request)
   }
 
   async send(text: string, files?: AttachFile[]): Promise<{ turnId: string }> {

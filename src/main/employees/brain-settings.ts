@@ -124,13 +124,17 @@ export function brainSettingsProblem(dir: string): string | undefined {
   }
 }
 
-/** 记下这个员工给某个大脑选的模型、思考等级（undefined 是「照它自己的设置」）。认不得的名字不收。 */
-export function writeBrainSetting(dir: string, brain: BrainId, s: BrainSetting): void {
+export function validateBrainSetting(brain: BrainId, s: BrainSetting): void {
   if (!PICKABLE.includes(brain) && (s.模型 || s.思考)) throw new Error('这一版还不能给这个大脑选模型和思考等级')
   for (const key of ['模型', '思考'] as const) {
     const v = s[key]
     if (v !== undefined && !ok(brain, key, v)) throw new Error(`${key}「${v}」这个大脑不认`)
   }
+}
+
+/** 记下这个员工给某个大脑选的模型、思考等级（undefined 是「照它自己的设置」）。认不得的名字不收。 */
+export function writeBrainSetting(dir: string, brain: BrainId, s: BrainSetting): void {
+  validateBrainSetting(brain, s)
   const problem = brainSettingsProblem(dir)
   if (problem) throw new Error(`${problem}；先修好再改`)
   const all = readBrainSettings(dir)

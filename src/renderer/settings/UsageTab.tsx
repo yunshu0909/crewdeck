@@ -199,8 +199,7 @@ export function UsageTab() {
           <EmployeeRows
             detail={sel}
             {...(roster ? { roster } : {})}
-            {...(page.展开 ? { expanded: page.展开 } : {})}
-            {...(cursor.current.open ? { open: cursor.current.open } : {})}
+            {...(page.展开 ? { expanded: page.展开, open: page.展开.身份 } : {})}
             allExpanded={allExpanded}
             onOpen={openPerson}
             onAll={setAllExpanded}

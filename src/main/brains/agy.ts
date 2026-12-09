@@ -9,6 +9,7 @@ import { appendAgyUsage } from '../usage/agy'
 import { brainEnv } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
+import { freshHandoff } from './types'
 import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, StartOptions, StepKind } from './types'
 import type { WatchProcess } from '../tasks/processes'
 
@@ -286,7 +287,8 @@ export class AgyBrain implements Brain {
         this.resuming = false
       }
     }
-    const prefix = withNote(o.handoffPending ?? o.handoffIfNew) // 它没有会话级说明参数：放在第一句前面
+    if (o.requireResume) throw new Error('原来的会话接不上了')
+    const prefix = withNote(await freshHandoff(o)) // 它没有会话级说明参数：放在第一句前面
     if (this.probeSessionId && this.probeCwd === o.cwd) {
       this.sessionId = this.probeSessionId
       this.probeSessionId = undefined

@@ -287,6 +287,29 @@ function historyOf(task: TaskRecord): TrayRecord[] {
   return out
 }
 
+function mergeProgress(task: TaskRecord, entries: ReturnType<typeof readTail>): TrayRecord[] {
+  const mine = recordsOf(entries)
+  const saved = (task.进度记录 ?? []).map((row) => ({ 时间: row.时间, 一句: row.一句 }))
+  const seen = new Set<string>()
+  return [...saved, ...mine]
+    .filter((row) => {
+      const key = row.时间 + '\0' + row.一句
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .sort((a, b) => new Date(a.时间).getTime() - new Date(b.时间).getTime())
+}
+
+/** 交接和托盘使用同一份已报告的进度证据。 */
+export function handoffProgress(dir: string, task: TaskRecord): TrayRecord[] {
+  try {
+    return mergeProgress(task, readTail(helperDir(dir, task)))
+  } catch {
+    return mergeProgress(task, [])
+  }
+}
+
 function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: string | undefined, work: string | undefined, live?: LiveProgress): TrayTask | undefined {
   if (task.状态 === '不做了') return undefined
   let entries: ReturnType<typeof readTail> = []
@@ -303,17 +326,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
     if (reportAt && bossAt && bossAt >= reportAt) return undefined
     if (!reportAt && task.未交代 !== true && bossAt && doneAt && bossAt >= doneAt) return undefined
   }
-  const mine = recordsOf(entries)
-  const saved = (task.进度记录 ?? []).map((row) => ({ 时间: row.时间, 一句: row.一句 }))
-  const seen = new Set<string>()
-  const 进度 = [...saved, ...mine]
-    .filter((row) => {
-      const key = row.时间 + '\0' + row.一句
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .sort((a, b) => new Date(a.时间).getTime() - new Date(b.时间).getTime())
+  const 进度 = mergeProgress(task, entries)
   const latest = 进度.at(-1)
   const 状态 = statusOf(task)
   const automatic = 状态 === '在做' && live && (!latest || live.now - Date.parse(latest.时间) >= KEEP_REPORTED_PROGRESS_MS)

@@ -2,7 +2,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Place } from '../paths'
-import { noteSession, readLedger } from './ledger'
+import { appendSessionEntries, sessionEntry } from './ledger'
+import type { LedgerEntry } from './types'
 
 // 回执（#54）：员工通过包装脚本另起审核员（claude -p、codex exec）时，脚本把会话号写进这位员工的回执目录。
 // 本机的 claude 是包装器，员工 Bash 起的东西不在大脑的进程树下，按进程认不到人；回执不靠进程树。
@@ -70,8 +71,7 @@ export function ingestReceipts(place: Place, employee: { 员工: string; 名字:
   } catch {
     return
   }
-  // 整批回执共用一次会话账去重集合，不每份回执重读整账。
-  const known = new Set(readLedger(place).map((entry) => `${entry.大脑}:${entry.会话号}`))
+  const batch: Array<{ file: string; entry: LedgerEntry }> = []
   let handled = 0
   for (const name of names) {
     if (handled >= MAX_PER_ROUND) break
@@ -95,22 +95,31 @@ export function ingestReceipts(place: Place, employee: { 员工: string; 名字:
     const t = got.时间?.getTime()
     const when = t !== undefined && t <= at.getTime() + LATE_MS && t >= at.getTime() - OLD_MS ? got.时间! : at
     try {
-      noteSession(place, {
+      const entry = sessionEntry(place, {
         员工: employee.员工,
         员工身份: employee.员工身份,
         名字: employee.名字,
         大脑: got.大脑,
         会话号: got.会话号,
         来路: '另起命令行'
-      }, when, known)
+      }, when)
+      batch.push({ file, entry })
     } catch {
-      // 写不进会话账：回执留着，下一轮再试
-      continue
+      // 这份证据写不进，留给下一轮；其余回执照收。
     }
+  }
+  if (!batch.length) return
+  try {
+    appendSessionEntries(place, batch.map(({ entry }) => entry))
+  } catch {
+    // 未确认整批入账前保留回执。已有账行会在下一轮重收时去重。
+    return
+  }
+  for (const { file } of batch) {
     try {
       fs.rmSync(file, { force: true })
     } catch {
-      // 删不掉下一轮再删；会话账本来就不重复记
+      // 删不掉下一轮再收；已入账的行不会重复写
     }
   }
 }

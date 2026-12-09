@@ -258,7 +258,11 @@ describe('Claude Code 体检补的', () => {
       const starts = f.read().filter((l) => l.类 === '起').map((l) => l.参数 as string[])
       expect(starts.at(-1)).toContain('--session-id')
       expect(starts.at(-1)).not.toContain('--resume')
-      expect(String(f.read().filter((l) => l.类 === '一轮').at(-1)!.说明)).toContain('暗号是蓝鲸')
+      const newTurn = f.read().filter((l) => l.类 === '一轮').at(-1)!
+      expect(String(newTurn.说明)).toContain('## 最近几轮原话')
+      expect(String(newTurn.说明)).toContain('暗号是蓝鲸')
+      expect(String(newTurn.说明)).not.toContain('接着来')
+      expect(newTurn.内容).toBe('再来')
     } finally {
       relay.shutdown()
     }

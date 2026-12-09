@@ -30,6 +30,7 @@ if (process.argv[2] === 'usage') {
   // 照真机不在终端里跑 `agy usage` 的样子（2026-12-06 实测）：制表符分隔、刷新时间是 UTC；FAKE_AGY_LEFT 改剩余百分比、FAKE_AGY_RESET 改刷新时间
   // FAKE_AGY_NO_LOGIN=1：报要登录、退出码 1（真机没登录时怎么说没测过，照 acp 那句）；FAKE_AGY_NO_LOGIN_FILE：每次现看这个文件在不在，用来中途变成没登录
   // FAKE_AGY_USAGE_EMPTY=1 / EMPTY_FILE：什么都不报；FAKE_AGY_MULTI=1：报两组模型额度（窗口名带组名）
+  // FAKE_AGY_FOUR=1：照真机四行的形状（两组 × 每周 / 5 小时），最后一组 5 小时报 1970（还没开始计时）
   // FAKE_AGY_USAGE_HANG=1：永远不回、也不理 SIGTERM；FAKE_AGY_USAGE_DELAY：过多少毫秒才报
   const noLogin = process.env.FAKE_AGY_NO_LOGIN === '1' || (process.env.FAKE_AGY_NO_LOGIN_FILE && fs.existsSync(process.env.FAKE_AGY_NO_LOGIN_FILE))
   if (process.env.FAKE_AGY_USAGE_HANG === '1') {
@@ -49,6 +50,18 @@ if (process.argv[2] === 'usage') {
   if (process.env.FAKE_AGY_USAGE_STDERR) {
     process.stderr.write(process.env.FAKE_AGY_USAGE_STDERR + '\n')
     process.exit(1)
+  }
+  if (process.env.FAKE_AGY_FOUR === '1') {
+    // 真机 2026-12-08 的 `agy usage` 形状：两组各每周 / 5 小时；没用过的那组 5 小时报 1970（还没开始计时）
+    const reset = process.env.FAKE_AGY_RESET ?? '2026-12-15T00:00:00Z'
+    process.stdout.write(
+      'Quota:\n' +
+        `Gemini Models\tWeekly Limit Remaining\t100%\t${reset}\n` +
+        `Gemini Models\tFive Hour Limit Remaining\t100%\t${reset}\n` +
+        `Claude and GPT models\tWeekly Limit Remaining\t100%\t${reset}\n` +
+        'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n'
+    )
+    process.exit(0)
   }
   if (process.env.FAKE_AGY_MULTI === '1') {
     const reset = process.env.FAKE_AGY_RESET ?? '2026-12-13T08:29:06Z'

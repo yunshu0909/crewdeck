@@ -48,6 +48,14 @@ const MARK = process.env.FAKE_MARK_DIR
 const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 
+if (process.argv[2] === 'exec' && process.env.FAKE_HANDOFF_BODY) {
+  process.stdin.resume()
+  for await (const chunk of process.stdin) void chunk
+  out({ type: 'item.completed', item: { type: 'agent_message', text: process.env.FAKE_HANDOFF_BODY } })
+  out({ type: 'turn.completed' })
+  process.exit(0)
+}
+
 log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2) })
 if (process.env.FAKE_CLONE_ENV === '1' && process.argv[2] === 'app-server') {
   log({ 类: '分身环境', 设置: process.env.SHIPWRIGHT_HOME, 回执: process.env.CREWDECK_USAGE_RECEIPTS })
@@ -307,12 +315,17 @@ function runTurn(turnId, text) {
     })
     return
   }
-  if (text.includes('异步问再补')) {
+  if (text.includes('异步问再补') || text.includes('异步问后停住')) {
     // 和真 Codex 一样：先提问，再补一句「已通过指定工具发出问题」
     const itemId = `msg-ask-${turnId}`
     const body = '船帆选猫还是狗？\n- 猫\n- 狗'
     note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
     note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+    if (text.includes('异步问后停住')) {
+      if (current?.turnId === turnId) current = null
+      note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: '找不到「笔记」文件夹' } } })
+      return
+    }
     say(turnId, '已通过指定工具发出问题。')
     endTurn(turnId)
     return
@@ -546,6 +559,9 @@ rl.on('line', (line) => {
       const turnId = `turn-${++turnN}`
       lastTurnId = turnId
       const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
+      if (text.includes('通知接不上')) {
+        return out({ id: m.id, error: { code: -32000, message: '假 Codex：这一句没接上' } })
+      }
       // 测「点完还没被接受就强退」：不回答这一句，让请求一直挂着
       if (process.env.FAKE_CODEX_HOLD_CHOICE === '1' && text.includes('红色')) {
         log({ 类: '挂住', 内容: text })

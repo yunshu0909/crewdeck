@@ -6,6 +6,7 @@ import { readLog } from '../conversation/log'
 import { redact } from '../conversation/redact'
 import { createInside } from '../employees/writer'
 import { listMemory } from '../memory/store'
+import { prepareSwitchHandoff } from './switch'
 
 // 交接要点：换大脑、接不上旧会话、搬家后新开会话时，交给新大脑的一页。
 // 由壳从落盘的记录按规则摘，不靠旧大脑写；不带命令输出；完整对话在员工文件夹里，要细节让它自己去翻。
@@ -56,8 +57,12 @@ interface Card {
 }
 
 export function buildHandoff(o: HandoffOptions): string {
+  if (o.原因 === '换大脑') {
+    const handoff = prepareSwitchHandoff(o)
+    return handoff.fallback(handoff.simple)
+  }
   const all = readLog(o.dir).entries
-  const entries = o.upTo === undefined ? all : all.slice(0, o.upTo)
+  const entries = (o.upTo === undefined ? all : all.slice(0, o.upTo)).filter((e) => !e.外部模型)
   // 点选项但还没被确认收下的那句不算老板说过的话：别让下一段会话把它当指令。
   // 看它后面到下一句「你」之前：先出现「答了题」才算收下，先出现「大脑没接上」「还没发」就不算。
   const delivered = (i: number) => {
@@ -138,12 +143,9 @@ export function buildHandoff(o: HandoffOptions): string {
   const memory = listMemory(o.memoryDir ?? o.dir, 20)
   const from = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : undefined)
   const head = `# 交接要点（${from ? `${from} → ` : ''}${BRAIN_NAMES[o.到]}，${when((o.now ?? new Date()).toISOString())}）`
-  const why =
-    o.原因 === '换大脑'
-      ? `你是接手的：上一段是 ${from ?? '另一个大脑'} 在干，老板把大脑换成了你。`
-      : o.原因 === '搬家'
-        ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
-        : '之前的会话接不上了，你新开了一段，从这里接着干。'
+  const why = o.原因 === '搬家'
+    ? '这个员工是从别处搬来的，之前的会话接不上，你从这里接着干。'
+    : '之前的会话接不上了，你新开了一段，从这里接着干。'
   const fixed = [
     head,
     '',

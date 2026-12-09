@@ -19,7 +19,7 @@ export interface CardContent {
 
 const TITLE: Record<string, string> = { 命令: '跑一条命令', 改文件: '改文件', 读文件: '读文件', 选择题: '问你一个问题', 看不清: '看不到要做什么' }
 
-export function ApprovalCard(props: { c: CardContent; who: string; time: string; onAnswer: (a: CardAnswer) => Promise<void> }) {
+export function ApprovalCard(props: { seq?: number; c: CardContent; who: string; time: string; onAnswer: (a: CardAnswer) => Promise<void> }) {
   const { c } = props
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
@@ -40,7 +40,7 @@ export function ApprovalCard(props: { c: CardContent; who: string; time: string;
   const questions = c.问题 ?? []
   const allPicked = questions.length > 0 && questions.every((q) => (picks[q.id] ?? '').trim())
   return (
-    <div className="card-ask" role="group" aria-label="要你确认" data-card={c.卡}>
+    <div className="card-ask" role="group" aria-label="要你确认" data-card={c.卡} data-seq={props.seq}>
       <div className="h">
         <span>⚠ 要你确认 · {TITLE[c.种类 ?? '看不清'] ?? '看不到要做什么'}</span>
         <span className="meta">

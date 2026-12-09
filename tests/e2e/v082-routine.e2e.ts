@@ -87,7 +87,7 @@ test('T2 到点（窗口已关、员工不在眼前）：对话里出现带「�
   expect(runs[0]!.内容).toBe('到点了：把日报发给我。这是例行任务，做完直接告诉老板结果')
   expect(runs[0]!.例行任务).toMatchObject({ 事: '把日报发给我', 补跑: false })
   await expect.poll(() => notes(s.log).filter((x) => x.通知)).toHaveLength(1)
-  expect(notes(s.log).find((x) => x.通知)).toMatchObject({ 通知: { 种类: '做完了', 标题: '甲员工' } })
+  expect(notes(s.log).find((x) => x.通知)).toMatchObject({ 通知: { 种类: '例行', 标题: '甲员工 · 例行', 静音: true } })
   await setNowAndTick(l, '2026-11-29T11:06:00')
   await setNowAndTick(l, '2026-11-29T11:30:00')
   expect(routineRuns(s.dirs['甲']!)).toHaveLength(1)

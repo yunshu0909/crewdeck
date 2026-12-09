@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { AboutTab } from './AboutTab'
-import { KeysTab } from './KeysTab'
 import { ProviderTab } from './ProviderTab'
 import { NotifyTab } from './NotifyTab'
 import { QuotaTab } from './QuotaTab'
@@ -11,14 +10,13 @@ import { UsageTab } from './UsageTab'
 
 const api = window.crewdeck
 
-type Tab = 'usage' | 'quota' | 'provider' | 'notify' | 'keys' | 'about'
+type Tab = 'usage' | 'quota' | 'provider' | 'notify' | 'about'
 
 const TABS: Array<[Tab, string]> = [
   ['usage', '用量'],
   ['quota', '额度'],
   ['provider', '模型接入'],
   ['notify', '通知'],
-  ['keys', '键盘'],
   ['about', '关于']
 ]
 
@@ -56,7 +54,6 @@ export function SettingsWindow() {
         {tab === 'quota' && <QuotaTab />}
         {tab === 'provider' && <ProviderTab />}
         {tab === 'notify' && <NotifyTab />}
-        {tab === 'keys' && <KeysTab />}
         {tab === 'about' && <AboutTab />}
       </section>
     </div>

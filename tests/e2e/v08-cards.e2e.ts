@@ -204,7 +204,13 @@ test('K9 首审后补的：只有进度没有步骤写「记了 N 句进度」�
   const { page } = await setup(lines)
   await expect(page.locator('.err')).toContainText('连接断了')
   await expect(page.getByRole('button', { name: '接着做' })).toHaveCount(1)
-  await page.getByRole('button', { name: '往上翻看更早的对话' }).click()
+  // 首屏只放最后 200 条：第一轮的进度和被拒绝的命令都还不在页面上
+  const log = page.locator('.log')
+  await expect(log.locator('.steps')).toHaveCount(0)
+  // 滚到顶：自动加载更早的记录，不再点会消失的按钮
+  await log.evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await log.evaluate((el) => { el.scrollTop = 0 })
+  await expect(log.locator('.steps')).toHaveCount(1, { timeout: 10000 })
   await expect(page.locator('.steps')).toHaveCount(1)
   await expect(page.locator('.steps summary')).toContainText('跑了 1 条命令')
   await expect(page.locator('.err')).toHaveCount(1)
