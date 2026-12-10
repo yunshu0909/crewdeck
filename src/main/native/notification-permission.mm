@@ -41,11 +41,24 @@ static napi_value status(napi_env env, napi_callback_info info) {
   return nullptr;
 }
 
+// 系统设置里 Crewdeck 的「标记应用图标」：通知允许了，这个开关也可能默认关着，程序坞就看不到数字。
+static napi_value badgeSetting(napi_env env, napi_callback_info info) {
+  auto fn = callbackFor(env, info, callStatus);
+  if (!fn) return nullptr;
+  [UNUserNotificationCenter.currentNotificationCenter
+    getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
+      napi_call_threadsafe_function(fn, reinterpret_cast<void*>(static_cast<intptr_t>(settings.badgeSetting)), napi_tsfn_nonblocking);
+      napi_release_threadsafe_function(fn, napi_tsfn_release);
+    }];
+  return nullptr;
+}
+
 static napi_value request(napi_env env, napi_callback_info info) {
   auto fn = callbackFor(env, info, callJS);
   if (!fn) return nullptr;
+  // 角标是单独的授权项：只申请横幅和声音的话，系统角标可能一直被隐藏。
   [UNUserNotificationCenter.currentNotificationCenter
-    requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+    requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
     completionHandler:^(BOOL, NSError* error) {
       void* data = (__bridge_retained void*)error;
       if (napi_call_threadsafe_function(fn, data, napi_tsfn_nonblocking) != napi_ok && data) CFRelease(data);
@@ -54,32 +67,7 @@ static napi_value request(napi_env env, napi_callback_info info) {
   return nullptr;
 }
 
-// 数字是 Crewdeck 自己的待办状态。把它画进图标视图，避免系统按通知权限隐藏 badgeLabel。
-@interface CrewdeckDockTileView : NSView
-@property(nonatomic, copy) NSString* countLabel;
-@end
-
-@implementation CrewdeckDockTileView
-- (void)drawRect:(NSRect)dirtyRect {
-  const NSRect bounds = self.bounds;
-  [NSApp.applicationIconImage drawInRect:bounds];
-  const CGFloat scale = MIN(NSWidth(bounds), NSHeight(bounds)) / 128;
-  NSDictionary* style = @{
-    NSFontAttributeName: [NSFont boldSystemFontOfSize:20 * scale],
-    NSForegroundColorAttributeName: NSColor.whiteColor,
-  };
-  const NSSize text = [self.countLabel sizeWithAttributes:style];
-  const CGFloat height = 29 * scale;
-  const CGFloat width = MAX(height, text.width + 12 * scale);
-  const CGFloat inset = 3 * scale;
-  const NSRect badge = NSMakeRect(NSMaxX(bounds) - width - inset, NSMaxY(bounds) - height - inset, width, height);
-  [NSColor.systemRedColor setFill];
-  [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:height / 2 yRadius:height / 2] fill];
-  [self.countLabel drawAtPoint:NSMakePoint(NSMidX(badge) - text.width / 2, NSMidY(badge) - text.height / 2)
-                 withAttributes:style];
-}
-@end
-
+// 用 macOS 自己的程序坞角标：大小、位置和别的软件一致。是否显示由调用方按通知权限决定。
 static napi_value setDockBadge(napi_env env, napi_callback_info info) {
   size_t argc = 1;
   napi_value value;
@@ -88,25 +76,7 @@ static napi_value setDockBadge(napi_env env, napi_callback_info info) {
   if (!argc || napi_get_value_int64(env, value, &count) != napi_ok) return nullptr;
 
   NSDockTile* tile = NSApp.dockTile;
-  NSView* old = tile.contentView;
-  if (count <= 0) {
-    if ([old isKindOfClass:CrewdeckDockTileView.class]) {
-      tile.contentView = nil;
-      [tile display];
-    }
-    return nullptr;
-  }
-
-  CrewdeckDockTileView* view;
-  if ([old isKindOfClass:CrewdeckDockTileView.class]) {
-    view = (CrewdeckDockTileView*)old;
-  } else {
-    const NSSize size = tile.size;
-    view = [[CrewdeckDockTileView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
-    tile.contentView = view;
-  }
-  view.countLabel = @(count).stringValue;
-  [view setNeedsDisplay:YES];
+  tile.badgeLabel = count > 0 ? @(count).stringValue : nil;
   [tile display];
   return nullptr;
 }
@@ -114,6 +84,7 @@ static napi_value setDockBadge(napi_env env, napi_callback_info info) {
 NAPI_MODULE_INIT() {
   const napi_property_descriptor methods[] = {
     {"status", nullptr, status, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"badgeSetting", nullptr, badgeSetting, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"request", nullptr, request, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setDockBadge", nullptr, setDockBadge, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

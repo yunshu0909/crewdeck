@@ -24,6 +24,13 @@ function took(start: string | undefined, end: string | undefined, now: number): 
   return `${Math.floor(m / 60)} 小时 ${m % 60} 分`
 }
 
+function taskTime(task: TrayTask, now: number): string {
+  if (task.状态 !== '卡住') return took(task.开始, task.结束, now)
+  if (!task.卡住于) return '—'
+  const days = Math.floor((now - Date.parse(task.卡住于)) / (24 * 60 * 60 * 1000))
+  return days >= 1 ? `卡了 ${days} 天` : `卡了 ${took(task.卡住于, undefined, now)}`
+}
+
 const clock = (iso: string): string => {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
@@ -88,7 +95,7 @@ export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (hr
                   <span className="t-prog" title={task.进度}>{task.进度}</span>
                   <span className="t-meta">
                     <span className="t-helper">{task.大脑}</span>
-                    <span>{took(task.开始, task.结束, now)}</span>
+                    <span>{taskTime(task, now)}</span>
                   </span>
                   <span className="t-side">
                     {task.验收页 && (

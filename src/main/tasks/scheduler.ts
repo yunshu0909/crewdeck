@@ -8,7 +8,7 @@ import { FixedBriefError, readFixedBrief } from '../employees/fixed-brief'
 import { tasksEnabled } from './enabled'
 import { childInstructions } from './instructions'
 import {
-  applyDraft, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, writeBook, type TaskBook, type TaskRecord
+  applyDraft, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, stuckSince, writeBook, type TaskBook, type TaskRecord
 } from './ledger'
 import { clearPosts, clearVerdict, POSTS, readPosts, readVerdict } from './protocol'
 import type { TaskRunner } from './runner'
@@ -73,6 +73,32 @@ const lostSession = (text: string | undefined) => !!text && /会话/.test(text) 
 
 /** 台账里给总管看的大脑名：旧记录里的 zcode 显示成 ZCode，不出现空白。 */
 const brainName = (brain: string): string => BRAIN_NAMES[brain as BrainId] ?? LEGACY_BRAIN_NAMES[brain] ?? brain
+
+const STUCK_REMINDER_DELAY_MS = 30 * 60_000
+const STUCK_REMINDER_RETRY_DELAYS_MS = [10 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000]
+
+export interface StuckReminder {
+  attemptAt: string
+  cards: Set<string>
+}
+
+function dueStuckCards(book: TaskBook, now: number): TaskRecord[] {
+  return book.活.filter((task) => {
+    if (task.状态 !== '卡住' || task.停止) return false
+    const since = stuckSince(task) ?? task.卡住初见于
+    if (!since || !(now - Date.parse(since) >= STUCK_REMINDER_DELAY_MS)) return false
+    const attempt = task.卡住复查
+    if (!attempt) return true
+    const retryDelay = STUCK_REMINDER_RETRY_DELAYS_MS[attempt.次数 - 1]
+    return !attempt.已发起 && retryDelay !== undefined && now - Date.parse(attempt.尝试于) >= retryDelay
+  })
+}
+
+function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRecord['卡住复查'] {
+  if (task.状态 !== '卡住' || task.停止 || !reminder.cards.has(task.UUID)) return undefined
+  const attempt = task.卡住复查
+  return attempt?.尝试于 === reminder.attemptAt ? attempt : undefined
+}
 
 interface Hooks {
   wake: (target: TaskTarget) => void
@@ -473,6 +499,84 @@ export class TaskScheduler {
       } catch {
         this.hooks.mark(target, '后台活的重启记录暂时读不了')
       }
+    }
+  }
+
+  /** 老账可能没有卡住时刻，记首次看到它卡住的时间，只用于安排复查。 */
+  stuckReminderEmployees(now: number): string[] {
+    if (this.closing || !Number.isFinite(now)) return []
+    const employees: string[] = []
+    const needsObservation = (task: TaskRecord) => task.状态 === '卡住' && !task.停止 &&
+      !stuckSince(task) && !Number.isFinite(Date.parse(task.卡住初见于 ?? ''))
+    for (const ref of this.employees.values()) {
+      if (ref.recoveryPending || !this.usable(ref)) continue
+      if (ref.book.活.some(needsObservation)) {
+        try {
+          this.edit(ref, (book) => {
+            const at = new Date(now).toISOString()
+            for (const task of book.活.filter(needsObservation)) task.卡住初见于 = at
+          })
+        } catch {
+          console.error('[crewdeck] 卡住的活首次观察时间暂时存不下')
+        }
+      }
+      if (dueStuckCards(ref.book, now).length) employees.push(ref.target.employee)
+    }
+    return employees
+  }
+
+  prepareStuckReminder(employee: string, now: number): StuckReminder | undefined {
+    const ref = this.employees.get(employee)
+    if (this.closing || !ref || ref.turn || ref.recoveryPending || !this.usable(ref)) return undefined
+    if (!dueStuckCards(ref.book, now).length) return undefined
+    const attemptAt = new Date(now).toISOString()
+    return this.edit(ref, (book) => {
+      const cards = new Set<string>()
+      for (const task of dueStuckCards(book, now)) {
+        task.卡住复查 = { 尝试于: attemptAt, 次数: (task.卡住复查?.次数 ?? 0) + 1 }
+        cards.add(task.UUID)
+      }
+      return { attemptAt, cards }
+    })
+  }
+
+  /** 临发前从最新台账生成内容。已发起但不确定有没有送达的也去重。 */
+  stuckReminderInput(turn: TaskTurn, reminder: StuckReminder): string | undefined {
+    const { ref } = turn
+    if (ref.turn !== turn || !turn.writable || turn.origin !== 'internal' || !this.usable(ref)) return undefined
+    const current = (task: TaskRecord) => {
+      const attempt = matchingStuckAttempt(task, reminder)
+      return attempt && !attempt.已发起
+    }
+    if (!ref.book.活.some(current)) return undefined
+    return this.edit(ref, (book) => {
+      const lines = book.活.filter(current).map((task) => {
+        task.卡住复查!.已发起 = true
+        const completion = book.活.findLast((other) => other.状态 === '做完' && other.结果 && !other.推断 &&
+          other.接替?.编号 === task.编号 && other.接替.子轮 === task.子轮)
+        const evidence = completion ? `；接替它的编号 ${completion.编号} 已做完` : ''
+        return `- 「${task.标题}」（编号 ${task.编号}）${evidence}`
+      })
+      return redact([
+        '下面的后台活卡住超过半小时，仍未收尾。请逐件核对是否已在别处做完。确认做完就给原卡投「做完」，向老板汇报并标「已交代」。如果还要做，用「接着说」；确认无需再做，用「撤掉」。已有待老板回答的问题沿用原题面。只有核对到新结果或需要老板决定时才汇报，其余回「无需打扰」。',
+        ...lines
+      ].join('\n'))
+    })
+  }
+
+  /** 大脑明确以失败收轮时才放回补试。进程掉线或送达不确定时保留去重。 */
+  retryStuckReminder(turn: TaskTurn, reminder: StuckReminder): void {
+    const { ref } = turn
+    if (ref.turn !== turn || turn.origin !== 'internal' || !this.usable(ref)) return
+    try {
+      this.edit(ref, (book) => {
+        for (const task of book.活) {
+          const attempt = matchingStuckAttempt(task, reminder)
+          if (attempt?.已发起 && attempt.次数 <= STUCK_REMINDER_RETRY_DELAYS_MS.length) delete attempt.已发起
+        }
+      })
+    } catch {
+      console.error('[crewdeck] 卡住的活补试状态暂时存不下')
     }
   }
 

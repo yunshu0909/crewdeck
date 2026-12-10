@@ -25,6 +25,12 @@ export interface TaskRecord {
   实际大脑?: TaskSession['brain']
   /** 做完、卡住、不做了的时间（ISO）；接着说重新排队时清掉。旧台账没有。 */
   结束?: string
+  /** 没有可靠卡住时间的旧卡，从第一次观察它卡住起计算提醒期限。 */
+  卡住初见于?: string
+  /** 每次卡住的补叫次数和发起状态，避免重启后重复送出。 */
+  卡住复查?: { 尝试于: string; 次数: number; 已发起?: boolean }
+  /** 员工明确指定的新卡接替关系，按原卡当时的子轮识别。 */
+  接替?: { 编号: number; 子轮: number }
   /** 员工替这件活向老板提了问，等老板回话；值是员工实际问老板的那句话。老板回话后自动清掉。 */
   等老板定?: string
   /** 这件活已经向老板汇报过的时间（ISO）；老板在这之后发话，做完的才收起。 */
@@ -67,6 +73,15 @@ export const isOpen = (task: TaskRecord) => ['排队', '在做', '等员工回�
 export const needsEmployee = (task: TaskRecord) => !['排队', '在做'].includes(task.状态)
 export const isTerminal = (task: TaskRecord) => task.状态 !== '等员工回答' && needsEmployee(task)
 
+/** 旧账没有结束时间时，只从明确的卡住记录还原，不拿开工或最后发话时间代替。 */
+export function stuckSince(task: TaskRecord): string | undefined {
+  if (task.状态 !== '卡住') return undefined
+  if (task.结束 && Number.isFinite(Date.parse(task.结束))) return task.结束
+  const lastState = task.经过?.findLast((row) => row.状态 !== '等老板定' && row.状态 !== '老板回答')
+  if (lastState?.状态 === '卡住' && Number.isFinite(Date.parse(lastState.时间))) return lastState.时间
+  return undefined
+}
+
 function valid(x: TaskRecord): boolean {
   return Number.isSafeInteger(x?.编号) && x.编号 > 0 &&
     typeof x.UUID === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x.UUID) &&
@@ -79,6 +94,11 @@ function valid(x: TaskRecord): boolean {
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
     (x.实际大脑 === undefined || KNOWN_BRAINS.includes(x.实际大脑)) &&
     (x.结束 === undefined || typeof x.结束 === 'string') &&
+    (x.卡住初见于 === undefined || typeof x.卡住初见于 === 'string') &&
+    (x.卡住复查 === undefined || (x.卡住复查 && typeof x.卡住复查.尝试于 === 'string' &&
+      Number.isSafeInteger(x.卡住复查.次数) && x.卡住复查.次数 > 0 &&
+      (x.卡住复查.已发起 === undefined || typeof x.卡住复查.已发起 === 'boolean'))) &&
+    (x.接替 === undefined || (x.接替 && Number.isSafeInteger(x.接替.编号) && Number.isSafeInteger(x.接替.子轮))) &&
     (x.等老板定 === undefined || (typeof x.等老板定 === 'string' && x.等老板定.trim().length > 0)) &&
     (x.交代于 === undefined || typeof x.交代于 === 'string') &&
     (x.结果 === undefined || typeof x.结果 === 'string') &&
@@ -148,6 +168,8 @@ export function finishRecord(
   extra: { 结果?: string; 验收页?: string } = {}
 ): void {
   task.状态 = status
+  delete task.卡住初见于
+  delete task.卡住复查
   if (status === '做完' || status === '被打断' || status === '卡住' || status === '不做了') task.结束 = at
   task.内容 = redact(text).slice(0, 4000)
   if (extra.结果) task.结果 = redact(extra.结果).slice(0, 400)
@@ -269,10 +291,13 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
     return found
   }
   if (draft.操作 === '派出') {
+    const original = draft.接替编号 === undefined ? undefined : book.活.find((row) =>
+      row.编号 === draft.接替编号 && row.状态 === '卡住' && !row.停止)
     task = {
       编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),
+      ...(original ? { 接替: { 编号: original.编号, 子轮: original.子轮 } } : {}),
       ...(draft.大脑 ? { 大脑: draft.大脑 } : {}),
       ...(draft.模型 ? { 模型: draft.模型 } : {}),
       ...(draft.思考 ? { 思考: draft.思考 } : {}),
@@ -321,6 +346,8 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
       delete task.结果
       delete task.验收页
       delete task.结束
+      delete task.卡住初见于
+      delete task.卡住复查
       delete task.交代于
       delete task.等老板定
       noteStage(task, '排队')

@@ -207,3 +207,13 @@ test('N12 普通问题的回复首次没接上，重发成功同时解决原问�
   await expect(s.page.locator('.say').last()).toHaveText('收到：请用绿色')
   await expect.poll(() => badge(s)).toBe(0)
 })
+
+test('N13 通知允许但系统「标记应用图标」关着：程序坞卡显示提示，点按钮走系统设置跳转', async () => {
+  const s = await setup({ env: { CREWDECK_TEST_BADGE_SETTING: 'off' } })
+  const settings = await openSettings(s)
+  await settings.getByRole('button', { name: '通知', exact: true }).click()
+  const card = settings.locator('.notify-card').filter({ hasText: '程序坞数字' })
+  await expect(card).toContainText('系统设置里 Crewdeck 的『标记应用图标』关着，打开后才会显示数字')
+  await card.getByRole('button', { name: '去系统设置打开' }).click()
+  await expect.poll(() => s.read().filter((x) => x.打开通知设置)).toHaveLength(1)
+})

@@ -130,6 +130,25 @@ it('不设名额：几个员工的活、同一员工的几件会改活一起开�
   expect(ledger(a)[0].状态).toBe('不做了')
 })
 
+it('记录仍卡住的接替关系，同轮先撤原卡也照样派出新活', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, runs, scheduler } = await setup()
+  expect(scheduler).toBeDefined()
+  if (!scheduler) return
+  submit(scheduler, a, [draft('先核对导出')])
+  await until(() => runs.length === 1)
+  end(runs[0]!, '卡住', '原文件读不出')
+  await until(() => ledger(a)[0]?.状态 === '卡住')
+
+  submit(scheduler, a, [{ ...draft('接替核对导出'), 接替编号: 1 }])
+  expect(ledger(a)[1].接替).toEqual({ 编号: 1, 子轮: 1 })
+
+  submit(scheduler, a, [cancel(1), { ...draft('用另一份文件核对'), 接替编号: 1 }], 'internal')
+  expect(ledger(a)[0].状态).toBe('不做了')
+  expect(ledger(a)[2]).toMatchObject({ 标题: '用另一份文件核对' })
+  expect(ledger(a)[2]).not.toHaveProperty('接替')
+})
+
 it('题面只交员工，原会话续做；失败、只开口没投标记都保留待交代，投了「已交代」才清除', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { a, runs, scheduler, wake } = await setup()

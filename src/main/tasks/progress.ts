@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId, type TrayRecord, type TrayStatus, type TrayTask, type TrayView } from '../../shared/types'
 import { readLog, readTail } from '../conversation/log'
-import { readBook, type TaskBook, type TaskRecord } from './ledger'
+import { readBook, stuckSince, type TaskBook, type TaskRecord } from './ledger'
 import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
@@ -352,6 +352,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
             ? resultLine(task.内容)
             : automatic ?? latest?.一句 ?? (task.状态 === '排队' ? '等开工' : task.状态 === '在做' ? '在干活（没报进度）' : '')
   const 开始 = firstTime(dir, task)
+  const 卡住于 = 状态 === '卡住' ? stuckSince(task) : undefined
   const 结束 = task.状态 === '做完' || task.状态 === '被打断' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)
   const records = history.length
@@ -383,6 +384,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
     大脑: 大脑 ? brainName(大脑) : BRAIN_NAMES[ownBrain],
     ...(开始 ? { 开始 } : {}),
     ...(结束 ? { 结束 } : {}),
+    ...(卡住于 ? { 卡住于 } : {}),
     ...(task.状态 === '做完'
       ? { 验收页: 有页字段 ? 明写页 : (task.内容 ? verdictPage(task.内容, task.目录 ?? work) : undefined) }
       : {}),

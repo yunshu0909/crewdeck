@@ -49,7 +49,7 @@ import type { UsageHooks } from './usage/types'
 import { messageText, SendQueue, type QueueItem } from './send-queue'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { hasPublic, isSilence, publicText, saidSilence } from './tasks/silence'
-import type { TaskReport, TaskScheduler, TaskTurn } from './tasks/scheduler'
+import type { StuckReminder, TaskReport, TaskScheduler, TaskTurn } from './tasks/scheduler'
 import { MODELS_FILE } from './tasks/models'
 
 // 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
@@ -94,6 +94,7 @@ interface TaskNotices {
 interface InternalTurn {
   words: string[]
   public: boolean
+  stuckReminder?: StuckReminder
 }
 
 interface Runtime {
@@ -566,20 +567,33 @@ export class Relay {
     return !!this.rt.get(id)?.removing
   }
 
-  /** 由后台调度提交给这位员工。取得主轮发话权时再取这一批资料。 */
-  notifyTask(id: string, text: string): void {
-    if (!tasksOn() || !text.trim()) return
+  private taskRuntime(id: string): Runtime | undefined {
+    if (this.shuttingDown || !tasksOn()) return
     const rec = assertUsable(this.place, id)
     const kind = this.effective(rec).脑
     if (!tasksEnabled(kind)) return
     // 第三方模型一期不接后台活：后台结果不唤醒、不塞进第三方会话。
     if (externalModel(kind, readBrainSettings(rec.dir)[kind] ?? {}, this.rt.get(id)?.info)) return
     const r = this.runtime(id, rec.dir)
-    if (r.removing) return
+    return r.removing ? undefined : r
+  }
+
+  /** 由后台调度提交给这位员工。取得主轮发话权时再取这一批资料。 */
+  notifyTask(id: string, text: string): void {
+    if (!text.trim()) return
+    const r = this.taskRuntime(id)
+    if (!r) return
     const notices = r.notices ??= { pending: [], wake: false }
     notices.pending.push(text)
     notices.wake = true
     this.releaseQueue(id, r)
+  }
+
+  remindStuckTasks(id: string, now: number): void {
+    const r = this.taskRuntime(id)
+    if (!r || this.status(id) !== '空闲' || r.deferredClose || r.queue?.next() || r.notices?.wake) return
+    const reminder = this.tasks?.prepareStuckReminder(id, now)
+    if (reminder) void this.sendInternal(id, r, reminder)
   }
 
   private armInternal(id: string, r: Runtime): void {
@@ -594,8 +608,8 @@ export class Relay {
     }, INTERNAL_WAIT_MS)
   }
 
-  private async sendInternal(id: string, r: Runtime): Promise<void> {
-    r.internal = { words: [], public: false }
+  private async sendInternal(id: string, r: Runtime, stuckReminder?: StuckReminder): Promise<void> {
+    r.internal = { words: [], public: false, stuckReminder }
     r.sending = true
     try {
       const rec = assertUsable(this.place, id)
@@ -618,7 +632,7 @@ export class Relay {
     }
   }
 
-  private taskInput(r: Runtime, internal: boolean): string {
+  private taskInput(r: Runtime, internal: boolean, reminder?: string): string {
     const notices = r.notices
     if (notices?.pending.length && !notices.input) {
       clearTimeout(notices.timer)
@@ -629,7 +643,8 @@ export class Relay {
     }
     const label = internal ? '内部轮' : '后台资料'
     const context = r.taskTurn && this.tasks?.context(r.taskTurn)
-    const data = context || (notices?.input?.length ? JSON.stringify(notices.input) : '')
+    const current = context || (notices?.input?.length ? JSON.stringify(notices.input) : '')
+    const data = [current, reminder].filter(Boolean).join('\n')
     return data ? `【Crewdeck ${label}】以下是后台资料，由员工判断和转达。\n${data}` : ''
   }
 
@@ -1175,7 +1190,11 @@ export class Relay {
             ...(rec.clone ? { methodDir: rec.clone.ownerDir, ownerId: rec.clone.ownerId } : {})
           }, origin)
         }
-        const material = tasksEnabled(kind) && !privateContext && (internal || (!meta && !mark && clean.trim())) ? this.taskInput(r, !!internal) : ''
+        const reminder = r.internal?.stuckReminder
+        const reminderText = reminder && r.taskTurn && this.tasks?.stuckReminderInput(r.taskTurn, reminder)
+        if (reminder && !reminderText) return undefined
+        const material = tasksEnabled(kind) && !privateContext && (internal || (!meta && !mark && clean.trim()))
+          ? this.taskInput(r, !!internal, reminderText) : ''
         if (internal) this.archiveInternal(r, '输入', material)
         const withMaterial = material ? (internal ? material : `${body}\n\n${material}`) : body
         const toSend = !privateContext && r.说明更新 ? `${withMaterial}\n\n${r.说明更新}` : withMaterial
@@ -1789,6 +1808,10 @@ export class Relay {
           const raw = e.错误 ?? '大脑报错'
           const text = this.friendly(r, raw)
           this.turnMark(id, r, `这一轮没做成：${text}`, text !== raw ? { 原文: raw } : undefined)
+          const reminder = r.internal?.stuckReminder
+          if (reminder && r.taskTurn && !r.internal?.public && !r.stopping && !r.queueUncertain) {
+            this.tasks?.retryStuckReminder(r.taskTurn, reminder)
+          }
         }
         this.endTurn(id, r, true, false, false, e.状态 === '完成')
         return

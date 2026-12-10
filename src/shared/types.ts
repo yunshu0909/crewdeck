@@ -157,6 +157,8 @@ export interface TrayTask {
   /** 开工、结束时间（ISO）；排着、旧账没有开工时间的不带。 */
   开始?: string
   结束?: string
+  /** 卡住状态的起点（ISO）；旧账没记下时不带。 */
+  卡住于?: string
   /** 做完的验收页：从结案内容里认出来的本机路径或网址。 */
   验收页?: string
   /** 展开时看的进度记录：开工、进度句、最后的等/卡/做完。 */
@@ -315,6 +317,15 @@ export interface EmployeeDetail {
 /** 什么时候叫你（设置里的四个开关，默认全开；存在 Crewdeck 自己的设置里）。 */
 export type NotifyPermission = 'allowed' | 'denied' | 'unknown' | 'unavailable'
 
+/** 系统通知设置里的「标记应用图标」开关；读不到时是 unknown。 */
+export type NotifyBadgeSetting = 'on' | 'off' | 'unknown'
+
+/** 设置页要的两件事放在一次查询里，避免权限和标记开关读到不同时候的状态。 */
+export interface NotifyStatus {
+  permission: NotifyPermission
+  badgeSetting: NotifyBadgeSetting
+}
+
 export interface NotifySettings {
   问了你: boolean
   做完了: boolean
@@ -413,8 +424,8 @@ export interface CrewdeckApi {
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>
-  notificationPermission(): Promise<NotifyPermission>
-  notificationAction(action: 'request' | 'settings' | 'test'): Promise<NotifyPermission>
+  notificationPermission(): Promise<NotifyStatus>
+  notificationAction(action: 'request' | 'settings' | 'test'): Promise<NotifyStatus>
   /** 打开（或把已有的叫到前面）单独的设置窗口；带页签会切到「模型接入」。 */
   openSettings(tab?: 'provider'): Promise<void>
   /** 第三方模型接入：列表、存 Key、加/删模型、测一下。 */

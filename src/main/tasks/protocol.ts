@@ -13,7 +13,7 @@ export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
 
 export type TaskMode = '只读' | '会改'
 export type Draft =
-  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 大脑?: BrainId; 模型?: string; 思考?: string }
+  | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 接替编号?: number; 大脑?: BrainId; 模型?: string; 思考?: string }
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '等老板定'; 编号: number; 内容?: string }
   | { 操作: '撤掉'; 编号: number }
@@ -87,6 +87,11 @@ function draftOf(x: Record<string, unknown>): Draft {
       const dir = text(x.目录, '目录', 1000)
       if (!path.isAbsolute(dir)) throw new Error('目录须为绝对路径')
       draft.目录 = path.normalize(dir)
+    }
+    if (x.接替编号 !== undefined) {
+      const n = x.接替编号
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('接替编号须为正整数')
+      draft.接替编号 = n
     }
     if (x.大脑 !== undefined) {
       if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh、agy')

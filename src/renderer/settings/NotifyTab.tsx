@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { NotifyPermission, NotifySettings } from '../../shared/types'
+import type { NotifyPermission, NotifySettings, NotifyStatus } from '../../shared/types'
+import { NotifyCards } from './NotifyCards'
 
 const api = window.crewdeck
-
-const CARDS = [
-  { key: '问了你', title: '要你回的事', description: '员工问你、要你拍板，以及员工自己处理不了来找你的卡住。', foot: '响一声 · 算数字' },
-  { key: '做完了', title: '做完与例行汇报', description: '员工向你汇报做完结果，或例行任务跑完给你结果时弹出。', foot: '静音 · 做完未看算数字' },
-  { key: '程序坞', title: '程序坞数字', description: '等你定的，加上做完了你还没看的', foot: '不用系统权限' }
-] as const
 
 const PERMISSION = {
   allowed: {
@@ -32,29 +27,6 @@ const PERMISSION = {
   }
 } as const
 
-function AppIcon({ badge }: { badge?: boolean }) {
-  return <span className="notify-icon"><i /><i />{badge && <b>2</b>}</span>
-}
-
-function Preview({ kind }: { kind: keyof NotifySettings }) {
-  if (kind === '程序坞') {
-    return <div className="notify-preview" aria-hidden="true"><div className="notify-dock"><span /><AppIcon badge /><span /></div></div>
-  }
-  const ask = kind === '问了你'
-  return (
-    <div className="notify-preview" aria-hidden="true">
-      <span className={`notify-sound${ask ? ' accent' : ''}`}>{ask && <StatusIcon status="unknown" />}{ask ? '响一声' : '静音'}</span>
-      <div className="notify-example">
-        <AppIcon />
-        <div>
-          <strong>研发员工 · {ask ? '等你定' : '做完了'}</strong>
-          <span>{ask ? '用量页分身：现在合并吗？' : '0.9.19 已定版并更新到最新'}</span>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function StatusIcon({ status }: { status: NotifyPermission }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -69,7 +41,7 @@ const errorText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^E
 
 export function NotifyTab() {
   const [value, setValue] = useState<NotifySettings>()
-  const [permission, setPermission] = useState<NotifyPermission>()
+  const [notifyStatus, setNotifyStatus] = useState<NotifyStatus>()
   const [settingsError, setSettingsError] = useState<string>()
   const [permissionError, setPermissionError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -89,7 +61,7 @@ export function NotifyTab() {
       const current = ++revision
       void api.notificationPermission().then(
         (status) => {
-          if (live && revision === current) setPermission(status)
+          if (live && revision === current) setNotifyStatus(status)
         },
         (e) => {
           if (live && revision === current) setPermissionError(errorText(e))
@@ -123,9 +95,21 @@ export function NotifyTab() {
     }
   }
 
+  const run = async (action: 'request' | 'settings' | 'test') => {
+    setBusy(true)
+    setPermissionError(undefined)
+    try {
+      setNotifyStatus(await api.notificationAction(action))
+    } catch (error) {
+      setPermissionError(errorText(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const permission = notifyStatus?.permission
   const status = permission && PERMISSION[permission]
   const action = status && status.action
-  const unavailable = permission === 'unavailable'
   return (
     <>
       <div className="sw-head"><h2>通知</h2></div>
@@ -137,43 +121,18 @@ export function NotifyTab() {
               <strong>{status.title}</strong>
               <span>{status.detail}</span>
             </div>
-            {action && <button className={`btn${permission === 'unknown' ? ' primary' : ''}`} disabled={busy} onClick={async () => {
-              setBusy(true)
-              setPermissionError(undefined)
-              try {
-                setPermission(await api.notificationAction(action))
-              } catch (error) {
-                setPermissionError(errorText(error))
-              } finally {
-                setBusy(false)
-              }
-            }}>{status.label}</button>}
+            {action && <button className={`btn${permission === 'unknown' ? ' primary' : ''}`} disabled={busy} onClick={() => void run(action)}>{status.label}</button>}
           </div>
         )}
         {permissionError && <div className="bad-text" role="status">{permissionError}</div>}
-        <section className="quota-cards" aria-labelledby="notify-when">
-          <h3 className="quota-cards-title" id="notify-when">什么时候叫你</h3>
-          <div className="quota-cards-grid">
-            {CARDS.map(({ key, title, description, foot }) => {
-              const enabled = !unavailable && !!value?.[key]
-              return (
-                <section className={`quota-card notify-card${enabled ? ' enabled' : ''}`} key={key}>
-                  <div className="notify-card-top">
-                    <h4>{title}</h4>
-                    <button type="button" role="switch" aria-checked={enabled} aria-label={title}
-                      className={`sw${enabled ? ' on' : ''}`} disabled={!value || unavailable} onClick={() => void change(key)} />
-                  </div>
-                  <Preview kind={key} />
-                  <p>{description}</p>
-                  <div className="notify-card-foot">
-                    <span className={`notify-chip${key === '问了你' ? ' accent' : ''}`}>{foot}</span>
-                    {(unavailable || value) && <span>{unavailable ? '不可用' : enabled ? '已开启' : '已关闭'}</span>}
-                  </div>
-                </section>
-              )
-            })}
-          </div>
-        </section>
+        <NotifyCards
+          value={value}
+          permission={permission}
+          badgeSetting={notifyStatus?.badgeSetting}
+          busy={busy}
+          onChange={(key) => void change(key)}
+          onOpenSettings={() => void run('settings')}
+        />
         {settingsError && <div className="bad-text" role="status">{settingsError}</div>}
         <div className="notify-quiet">
           <b>默认防打扰</b>

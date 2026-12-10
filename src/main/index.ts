@@ -686,6 +686,18 @@ function start(): void {
   const checkBrainVersions = () => {
     if (!quitting) relay.checkBrainVersions()
   }
+  let stuckReminderTimer: NodeJS.Timeout | undefined
+  const checkStuckTasks = (): void => {
+    const now = clock().getTime()
+    for (const employee of tasks.stuckReminderEmployees(now)) {
+      try {
+        relay.remindStuckTasks(employee, now)
+      } catch (error) {
+        console.error(`[crewdeck] 卡住的活暂时不能复查：${(error as Error).message}`)
+      }
+    }
+  }
+  if (TEST) Object.assign(globalThis, { __crewdeckTickStuckTasks: checkStuckTasks })
   const versionTimer = setInterval(checkBrainVersions, 10 * 60 * 1000)
   versionTimer.unref()
   app.on('before-quit', (ev) => {
@@ -713,6 +725,7 @@ function start(): void {
     }
     quitting = true
     clearInterval(versionTimer)
+    clearInterval(stuckReminderTimer)
     tasks.stopTaking()
     relay.shutdown()
     usage.stop()
@@ -729,6 +742,8 @@ function start(): void {
     }
   })
   app.on('activate', () => showWindow())
+  // 在系统设置里改了通知权限，回到 Crewdeck 时让程序坞角标跟着出现或消失，不用重开。
+  app.on('browser-window-focus', () => { void systemNotify.permission() })
 
   app.on('second-instance', () => {
     if (mainWindow && !TEST) {
@@ -1075,8 +1090,12 @@ function start(): void {
   })
   handle('crewdeck:handoff', (id, file) => service.handoff(place, String(id), file))
   handle('crewdeck:settings', () => readNotify(place.state))
-  handle('crewdeck:notification-permission', () => systemNotify.permission())
-  handle('crewdeck:notification-action', (action) => systemNotify.action(action))
+  handle('crewdeck:notification-permission', () => systemNotify.notifyStatus())
+  handle('crewdeck:notification-action', async (action) => {
+    if (action === 'settings') noteLog({ 打开通知设置: true })
+    await systemNotify.action(action)
+    return systemNotify.notifyStatus()
+  })
   handle('crewdeck:open-settings', (tab) => openSettings(tab))
   // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
   // 读不出来（不是「名册是空的」）时窗口不标已离职。
@@ -1364,6 +1383,11 @@ function start(): void {
           }
         }
         tasks.recover(targets)
+        if (!TEST) {
+          checkStuckTasks()
+          stuckReminderTimer = setInterval(checkStuckTasks, 60_000)
+          powerMonitor.on('resume', checkStuckTasks)
+        }
       }
       routines.start()
       void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次
