@@ -652,6 +652,18 @@ export class TaskScheduler {
     return [...this.employees.keys()].filter((id) => this.occupied(id))
   }
 
+  /** Count individual queued and running tasks, including a running task whose employee folder was moved. */
+  pendingCount(): number {
+    const pending = new Set(this.active.keys())
+    for (const ref of this.employees.values()) {
+      if (!this.usable(ref)) continue
+      for (const task of ref.book.活) {
+        if (task.状态 === '排队' || task.状态 === '在做') pending.add(task.UUID)
+      }
+    }
+    return pending.size
+  }
+
   stopTaking(): void { this.closing = true }
 
   private pump(): void {

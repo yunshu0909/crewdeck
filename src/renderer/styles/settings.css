@@ -34,6 +34,10 @@
   display: flex; flex-direction: column; gap: 14px;
 }
 .sw-plain { padding: 4px 22px 18px; display: flex; flex-direction: column; gap: 16px; }
+.about-release-action { color: var(--accent); margin-left: 14px; font-weight: 600; }
+.about-release-action:hover { text-decoration: underline; }
+.about-release-failure { margin-left: 14px; color: var(--text2); }
+.about-release-note { margin: 0; padding: 0 4px; color: var(--text3); font-size: 12px; }
 .sw-empty { padding: 24px 22px; color: var(--text3); font-size: 13px; }
 /* ───── 用量：柱子 ───── */
 .chart { position: relative; padding: 0 0 0 46px; }

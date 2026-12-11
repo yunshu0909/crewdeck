@@ -61,7 +61,8 @@ import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
 import { version as sourceVersion } from '../../package.json'
-import { createReleaseCheck } from './release-update'
+import { createAutoUpdate, createReleaseCheck } from './release-update'
+import { createMacInstaller } from './mac-app-update'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -192,6 +193,40 @@ function start(): void {
     if (fixture === 'offline') throw new Error('测试网络不可用')
     return new Response(fixture)
   } : fetch)
+  const localFixture = TEST ? process.env.CREWDECK_TEST_UPDATE_ASSET : undefined
+  const macInstaller = app.isPackaged && process.platform === 'darwin' &&
+    (!TEST || (localFixture && process.execPath.startsWith('/private/tmp/')))
+    ? createMacInstaller({
+      executable: process.execPath, resources: process.resourcesPath, state: place.state,
+      version: currentVersion, arch: process.arch, system: process.getSystemVersion(),
+      localFixture
+    }) : undefined
+  const updater = createAutoUpdate({
+    lookup: latestRelease,
+    ...macInstaller,
+    count: () => tasks.pendingCount() + relay.busy().length,
+    confirmRestart: () => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+      showWindow()
+      mainWindow.webContents.send('crewdeck:confirm-update-restart')
+    },
+    quit: () => app.quit(),
+    relaunch: () => app.relaunch(),
+    openPage: (page) => {
+      if (TEST) return logOpen({ 种类: '网页', 目标: page })
+      return shell.openExternal(page)
+    },
+    changed: broadcastUpdate
+  })
+
+  function broadcastUpdate() {
+    const status = updater.status()
+    for (const win of [mainWindow, settingsWindow]) {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('crewdeck:release-status', status)
+      }
+    }
+  }
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
   const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
@@ -481,10 +516,12 @@ function start(): void {
         send({ t: 'tasks', 员工: employee, 后台活: 件数, 后台在做: 在做 })
         sendTraySoon(employee)
       }
+      if (updater.status()?.phase === 'ready') broadcastUpdate()
     }
   })
   const relay = new Relay(place, makeBrain, (employee, e) => {
     if (e.t !== 'notice-reply' && e.t !== 'notice-turn') send({ 员工: employee, ...e })
+    if (e.t === 'status' && updater.status()?.phase === 'ready') broadcastUpdate()
     if (e.t === 'info') modelCatalog.noteInfo(e.info)
     if (e.t === 'clone-closed') notifier.forget(employee)
     if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型 && !relay.providerOf(employee)) modelVersions.report(e.info.模型)
@@ -711,7 +748,8 @@ function start(): void {
     const childBusy = tasks.busy()
     const cleaning = taskRunner.cleaning()
     const busy = [...new Set([...relay.busy(), ...childBusy])]
-    if (busy.length) {
+    // Update restart has already checked the same live work and obtained confirmation if needed.
+    if (busy.length && !updater.isRestarting()) {
       const names = busy.map(nameOf)
       const msg = `还有 ${busy.length} 个员工在干活（${names.join('、')}），退出会打断它们。`
       noteLog({ 退出前问: msg })
@@ -719,6 +757,7 @@ function start(): void {
         ? process.env.CREWDECK_QUIT_ANSWER === '先不退'
         : dialog.showMessageBoxSync({ type: 'warning', message: '要退出 Crewdeck 吗？', detail: msg, buttons: ['退出', '先不退'], defaultId: 1, cancelId: 1 }) === 1
       if (stay) {
+        updater.cancelRestart()
         ev.preventDefault()
         return
       }
@@ -741,6 +780,7 @@ function start(): void {
       })
     }
   })
+  app.on('will-quit', () => updater.installOnQuit())
   app.on('activate', () => showWindow())
   // 在系统设置里改了通知权限，回到 Crewdeck 时让程序坞角标跟着出现或消失，不用重开。
   app.on('browser-window-focus', () => { void systemNotify.permission() })
@@ -1124,15 +1164,10 @@ function start(): void {
   handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))
   handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees) }))
-  handle('crewdeck:latest-release', async () => (await latestRelease())?.version)
-  handle('crewdeck:open-latest-release', async () => {
-    const latest = await latestRelease()
-    if (!latest) return
-    if (TEST) {
-      logOpen({ 种类: '网页', 目标: latest.page })
-      return
-    }
-    await shell.openExternal(latest.page)
+  handle('crewdeck:latest-release', () => updater.status())
+  handle('crewdeck:open-latest-release', () => updater.openPage())
+  handle('crewdeck:restart-for-update', (count) => {
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) updater.restart(count)
   })
   // 测试模式窗口一直不显示、也拿不到焦点：照「窗口没被你关掉」算在前面
   // 页面只报选中的是谁；窗口在不在前面由主进程自己看（窗口显示着、是当前窗口）
@@ -1334,7 +1369,7 @@ function start(): void {
   if (TEST) app.setActivationPolicy('accessory')
 
   app.whenReady().then(() => {
-    void latestRelease()
+    void updater.start()
     protocol.handle('crewdeck', (req) => {
       const url = new URL(req.url)
       const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html'

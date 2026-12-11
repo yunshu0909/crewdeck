@@ -357,6 +357,11 @@ export interface ProviderList {
   retesting: string[]
 }
 
+export type ReleaseUpdateStatus =
+  | { version: string; phase: 'downloading' | 'retrying' }
+  | { version: string; phase: 'ready'; count: number }
+  | { version: string; phase: 'manual'; reason?: string }
+
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
@@ -450,7 +455,10 @@ export interface CrewdeckApi {
   /** 设置「关于」：版本和员工文件夹。 */
   about(): Promise<关于信息>
   /** 这次运行查到的新版。没有较新版本时为空。 */
-  latestRelease(): Promise<string | undefined>
+  latestRelease(): Promise<ReleaseUpdateStatus | undefined>
+  onReleaseStatus(cb: (status: ReleaseUpdateStatus | undefined) => void): () => void
+  onUpdateRestartConfirmation(cb: () => void): () => void
+  restartForUpdate(visibleCount: number): Promise<void>
   /** 用默认浏览器打开已查到的新版发布页。 */
   openLatestRelease(): Promise<void>
   /** 订阅实时消息，返回取消订阅的函数。 */

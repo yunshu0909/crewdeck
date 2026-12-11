@@ -12,6 +12,9 @@ describe('不开端口', () => {
     const bad: string[] = []
     for (const f of files) {
       const text = fs.readFileSync(path.join(REPO, 'src', f), 'utf8')
+        // These imports expose only the outbound download client.
+        .replace(/^import \{ get as getHttp, type IncomingMessage \} from 'node:http'$/m, '')
+        .replace(/^import \{ get as getHttps \} from 'node:https'$/m, '')
       if (/createServer|\.listen\(|from ['"]node:(net|http|https|dgram)['"]|require\(['"](net|http|https)['"]\)/.test(text)) bad.push(f)
     }
     expect(bad).toEqual([])

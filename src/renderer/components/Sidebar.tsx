@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import type { DraftSummary, EmployeeSummary } from '../../shared/types'
 import type { DoingParts } from './Timeline'
 import { Avatar, type AvState } from './Avatar'
+import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
 
 // 侧栏（设计规范 7.1）：直接坐在窗口底色上。顶上右边加号；总管在最上（大头像居中）；
 // 员工照入职先后排，每行头像 + 名字 + 一句话，有状态先写加粗的状态词。
@@ -298,6 +299,7 @@ export function Sidebar(props: {
           )
         })}
       </div>
+      <SidebarReleaseUpdate />
       <div className="side-foot">
         <span className="foot-left">
           {!chief && props.onAddChief && (

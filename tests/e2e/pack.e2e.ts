@@ -115,11 +115,11 @@ test('A4 发布 ZIP 和同版说明可用，解压后签名仍可验证', async 
     env: { CREWDECK_TEST_RELEASE: JSON.stringify({ tag_name: 'v' + next }) }
   })
   await expect(L.page.getByRole('button', { name: '建演练员工' })).toBeVisible()
-  await expect(L.page.getByRole('button', { name: '有新版 ' + next })).toBeVisible()
+  await expect(L.page.getByRole('button', { name: '去下载' })).toBeVisible()
   const settings = await openSettings(L)
   await settings.getByRole('button', { name: '关于', exact: true }).click()
   await expect(settings.getByText(version, { exact: true })).toBeVisible()
-  await expect(settings.getByRole('button', { name: '有新版 ' + next })).toBeVisible()
+  await expect(settings.getByRole('button', { name: '去下载' })).toBeVisible()
 })
 
 test('A5 发布模式拒绝未定版代码，不产出旧版 ZIP', () => {

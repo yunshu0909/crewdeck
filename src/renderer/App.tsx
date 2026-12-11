@@ -1,4 +1,3 @@
-import { ReleaseUpdateButton } from './components/ReleaseUpdateButton'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type TrayView } from '../shared/types'
 import { BrainLine } from './components/BrainLine'
@@ -767,7 +766,6 @@ export function App() {
               <span className="pill-name">{summary.名字}</span>
             </button>
           )}
-          <ReleaseUpdateButton />
         </div>
         {!emps.length ? (
           <>

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { 关于信息 } from '../../shared/usage'
-import { ReleaseUpdateButton } from '../components/ReleaseUpdateButton'
+import { useAboutReleaseUpdate } from '../components/ReleaseUpdateButton'
 
 // 关于分区：版本和员工文件夹由主进程提供，外观跟系统。
 
 const api = window.crewdeck
 
 export function AboutTab() {
+  const update = useAboutReleaseUpdate()
   const [about, setAbout] = useState<关于信息>()
   useEffect(() => {
     void api.about().then(setAbout, () => undefined)
@@ -21,7 +22,7 @@ export function AboutTab() {
           <div className="line">
             <span className="grow">版本</span>
             <span className="s">{about?.版本 ?? '…'}</span>
-            <ReleaseUpdateButton />
+            {update.action}
           </div>
           <div className="line">
             <span className="grow">员工放在</span>
@@ -32,6 +33,7 @@ export function AboutTab() {
             <span className="s">跟着系统的浅色、深色走</span>
           </div>
         </div>
+        {update.isReady && <p className="about-release-note">新版在后台自动下载，下次退出 Crewdeck 时自动换上。</p>}
       </div>
     </>
   )

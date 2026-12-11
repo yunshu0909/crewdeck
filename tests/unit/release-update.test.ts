@@ -37,3 +37,15 @@ test('超时或响应无法解析时仍可使用 Crewdeck', async () => {
   await expect(timeout()).resolves.toBeUndefined()
   await expect(malformed()).resolves.toBeUndefined()
 })
+
+test('主动刷新读取新的 Release，并且多个入口同时刷新只请求一次', async () => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ tag_name: 'v0.9.23' }))
+    .mockResolvedValueOnce(Response.json({ tag_name: 'v0.9.24' }))
+  const check = createReleaseCheck('0.9.22', request)
+  expect(await check()).toMatchObject({ version: '0.9.23' })
+  const both = await Promise.all([check(true), check(true)])
+  expect(both).toEqual(Array(2).fill({ version: '0.9.24', page: 'https://github.com/yunshu0909/crewdeck/releases/tag/v0.9.24' }))
+  expect(await check()).toEqual(both[0])
+  expect(request).toHaveBeenCalledTimes(2)
+})

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { CrewdeckApi, Live } from '../shared/types'
+import type { CrewdeckApi, Live, ReleaseUpdateStatus } from '../shared/types'
 import type { 额度脑 } from '../shared/quota'
 
 // 页面能用的只有这几个口，全部转给主进程；主进程再核对来源。
@@ -70,6 +70,17 @@ const api: CrewdeckApi = {
   },
   about: () => ipcRenderer.invoke('crewdeck:about'),
   latestRelease: () => ipcRenderer.invoke('crewdeck:latest-release'),
+  onReleaseStatus: (cb) => {
+    const listener = (_event: unknown, status: ReleaseUpdateStatus | undefined) => cb(status)
+    ipcRenderer.on('crewdeck:release-status', listener)
+    return () => ipcRenderer.removeListener('crewdeck:release-status', listener)
+  },
+  onUpdateRestartConfirmation: (cb) => {
+    const listener = () => cb()
+    ipcRenderer.on('crewdeck:confirm-update-restart', listener)
+    return () => ipcRenderer.removeListener('crewdeck:confirm-update-restart', listener)
+  },
+  restartForUpdate: (count) => ipcRenderer.invoke('crewdeck:restart-for-update', count),
   openLatestRelease: () => ipcRenderer.invoke('crewdeck:open-latest-release'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),

@@ -62,6 +62,29 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .textbtn { color: var(--text2); padding: 4px 8px; border-radius: 8px; transition: background var(--fast); }
 .textbtn:hover { background: var(--hover); }
 
+.release-strip { position: relative; flex: none; margin: 0 10px 2px; }
+.release-strip-button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  text-align: left; border-radius: 12px; font-size: 12.5px; background: var(--accent-soft);
+}
+.release-strip-button.failed { background: var(--bubble); }
+.release-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.failed .release-dot { background: var(--text3); }
+.release-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.failed .release-label { color: var(--text2); font-weight: 500; }
+.release-action { flex: none; color: var(--accent); font-weight: 600; padding: 2px 8px; border-radius: 8px; }
+.release-strip-button:hover .release-action { background: var(--hover); }
+.release-tooltip {
+  position: absolute; bottom: calc(100% + 6px); left: 30px; z-index: 21;
+  padding: 6px 9px; border-radius: 8px; background: #1a2233; color: #fff;
+  font-size: 12px; white-space: nowrap; pointer-events: none; visibility: hidden;
+}
+.release-strip-button:hover + .release-tooltip, .release-strip-button:focus-visible + .release-tooltip { visibility: visible; }
+.pop.release-confirm { top: auto; right: auto; left: 0; bottom: calc(100% + 6px); width: 300px; padding: 16px; }
+.release-confirm h3 { margin: 0 0 4px; font-size: 14px; }
+.release-confirm p { margin: 0 0 12px; color: var(--text2); font-size: 12.5px; }
+.release-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* ───── 头像：一个色块，两只眼睛（规范 4.1、9 节） ───── */
 .av { width: 42px; height: 42px; flex: none; display: block; }
 .av.sm { width: 22px; height: 22px; }
@@ -96,10 +119,6 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   position: relative; padding: 0 16px; -webkit-app-region: drag;
 }
 .top button { -webkit-app-region: no-drag; }
-.release-update { color: var(--accent); white-space: nowrap; }
-.top:has(.release-update) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-.top:has(.release-update) .pill { grid-column: 2; justify-self: center; max-width: 100%; }
-.top .release-update { grid-column: 3; justify-self: end; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 /* 窄窗口时文件卡、资料盖在对话上、盖住了上面这条拖动区：macOS 按拖动区算点击，不看谁盖在上面，所以盖上来的卡要声明不是拖动区，关闭钮才点得动 */
 .panel, .filecard { -webkit-app-region: no-drag; }
 .pill {

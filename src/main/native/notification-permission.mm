@@ -1,6 +1,10 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 #include <node_api.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <string>
 
 static void callJS(napi_env env, napi_value callback, void*, void* data) {
   NSError* error = CFBridgingRelease(data);
@@ -81,12 +85,38 @@ static napi_value setDockBadge(napi_env env, napi_callback_info info) {
   return nullptr;
 }
 
+// Exchange both directories in one filesystem operation. If it fails, both names still point at their old bundles.
+static napi_value swapAppBundles(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc != 2) {
+    napi_throw_type_error(env, nullptr, "Expected two application paths");
+    return nullptr;
+  }
+  std::string paths[2];
+  for (size_t i = 0; i < 2; i++) {
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, args[i], nullptr, 0, &length) != napi_ok || length == 0) {
+      napi_throw_type_error(env, nullptr, "Expected an application path");
+      return nullptr;
+    }
+    paths[i].resize(length + 1);
+    napi_get_value_string_utf8(env, args[i], paths[i].data(), paths[i].size(), &length);
+  }
+  if (renamex_np(paths[0].c_str(), paths[1].c_str(), RENAME_SWAP) != 0) {
+    napi_throw_error(env, nullptr, std::strerror(errno));
+  }
+  return nullptr;
+}
+
 NAPI_MODULE_INIT() {
   const napi_property_descriptor methods[] = {
     {"status", nullptr, status, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"badgeSetting", nullptr, badgeSetting, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"request", nullptr, request, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"setDockBadge", nullptr, setDockBadge, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"swapAppBundles", nullptr, swapAppBundles, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
   return exports;

@@ -20,11 +20,9 @@ const outIdx = argv.indexOf('--out')
 const outDir = path.resolve(outIdx >= 0 ? argv[outIdx + 1] : path.join(REPO, 'dist'))
 const release = flag('--release')
 const version = fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim()
-const bundleId = 'local.crewdeck.app'
-const signingName = 'Crewdeck Local Signing'
+// 同名的新证书也会被 macOS 当成不同的签名身份。
+const { bundleId, signingName, signingFingerprint } = JSON.parse(fs.readFileSync(path.join(REPO, 'src/shared/mac-signing.json'), 'utf8'))
 const executableName = 'Crewdeck'
-// 现有安装包指定的公开证书指纹。同名的新证书也会被 macOS 当成不同的签名身份。
-const signingFingerprint = '694CB8BE0F4B90B1CCD8747FD99314619A33EE10'
 
 function fail(message) {
   console.error(`✗ ${message}`)
