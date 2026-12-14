@@ -155,10 +155,8 @@ export function discoverCodex(root: string, ledger: LedgerEntry[], state: UsageS
         continue
       }
       // 文件名提示父会话，但 meta.id 可能等于父（续写副本）：按续写算同一个会话。
-      if (item.meta.父 && resolved.has(item.meta.父) && item.meta.id === item.meta.父) {
-        changed = false
-        continue
-      }
+      // 这里不认新会话，别碰 changed：清成 false 会盖掉本轮前面认下的，不动点提前停。
+      if (item.meta.父 && resolved.has(item.meta.父) && item.meta.id === item.meta.父) continue
       if (item.meta.父 && resolved.has(item.meta.父)) {
         const parent = resolved.get(item.meta.父)!
         resolved.set(id, { id, entry: parent.entry, level: parent.level + 1, parent: item.meta.父 })
