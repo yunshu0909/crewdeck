@@ -43,6 +43,10 @@ test('N1 没在看它时它做完了：弹「做完了」（标题员工名、�
   await expect.poll(() => s.read().filter((x) => x.通知), { timeout: 30000 }).toHaveLength(1)
   expect(s.read().find((x) => x.通知)).toMatchObject({ 通知: { 种类: '做完了', 标题: '甲员工 · 做完了', 静音: true, 正文: '慢慢说完了' } })
   await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
+  // #104：未读是名字后面的红色数字（新来几轮），不是小圆点
+  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveText('1')
+  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCSS('background-color', 'rgb(229, 72, 77)')
+  if (process.env.SIDEBAR_EVIDENCE) await s.page.screenshot({ path: path.join(process.env.SIDEBAR_EVIDENCE, '未读红色数字.png'), animations: 'disabled' })
   expect(s.read().filter((x) => x.程序坞 !== undefined).at(-1)).toMatchObject({ 程序坞: 1 })
   await s.page.locator('.row[data-emp="甲"]').click()
   await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(0)

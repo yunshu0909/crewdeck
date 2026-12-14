@@ -289,6 +289,11 @@ export class ClaudeBrain implements Brain {
     })
   }
 
+  get appliedSetting(): BrainSetting {
+    const 模型 = this.effectiveModel
+    return { 模型, 思考: this.applied?.effort ?? (模型 && this.nativeEfforts.get(模型)) ?? undefined }
+  }
+
   private publishModel(model?: string): void {
     // 第三方会话报的是那家的原生模型名，不写进 Claude 官方的模型/版本面板。
     if (this.providerId) return

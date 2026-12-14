@@ -44,7 +44,7 @@ async function start() {
   acceptGuard(place, '研发')
   run = await launch({ ...place, env: ENV })
   const { page } = run
-  await row(page, '研发员工').click()
+  await row(page, '研发员工').locator('.name').click()
   await page.locator('.pill').click()
   await page.getByRole('complementary', { name: '员工资料' }).getByRole('region', { name: '分身' })
     .getByRole('button', { name: '开分身' }).click()

@@ -42,7 +42,8 @@ function deliveries(root: string, who: string, titles: string[]) {
 }
 
 async function say(page: Page, who: string, text: string) {
-  await page.locator(`.row[data-emp="${who}"]`).click()
+  // 折叠钮跟在名字后面，可能正好在行中间：点名字选人（#104）
+  await page.locator(`.row[data-emp="${who}"] .name`).click()
   await expect(page.locator('.pill')).toContainText(who)
   const input = page.getByLabel('输入框')
   await input.fill(text)
@@ -61,6 +62,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   run = await launch(place)
   const { page } = run
   await expect(page.locator('.row')).toHaveCount(4)
+  await page.clock.install()
   await capture(page, '打开窗口')
   await say(page, '视频讲解员', '选择')
   await expect(page.locator('.card-ask')).toBeVisible({ timeout: 20_000 })
@@ -72,12 +74,22 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(side.locator('.side-foot')).not.toContainText('Crewdeck')
   await expect(side.locator('h2')).toHaveText(['要你做的2', '在忙1', '待命2'])
   await expect(side.locator('.todo-kind')).toHaveText(['验收', '回答'])
-  await expect(side.locator('.busy-meta')).toHaveText(/1 件 · .*秒/)
+  await expect(side.locator('.todo-row .av').first()).toHaveCSS('width', '28px')
+  await expect(side.locator('.clone-row .av')).toHaveCSS('width', '22px')
+  await expect(side.locator('.clone-row')).toHaveCSS('height', '30px')
+  await expect(side.locator('.busy-meta')).toHaveText('刚开始')
   await capture(page, '主窗口')
-  await page.clock.setFixedTime(new Date(Date.now() + 3 * 3600_000))
-  await expect(side.locator('.busy-meta.long')).toHaveText(/1 件 · 3 小时/)
+  await page.clock.fastForward(59 * 60000)
+  await expect(side.locator('.busy-meta')).toHaveText('59 分')
+  await page.clock.fastForward(60000)
+  await expect(side.locator('.busy-meta')).toHaveText('1 小时')
+  await expect(side.locator('.busy-meta.long')).toHaveCount(0)
+  await page.clock.fastForward(2 * 3600000)
+  await expect(side.locator('.busy-meta.long')).toHaveText('3 小时')
   await capture(page, '超过两小时')
   const fold = side.getByRole('button', { name: '收起分身' })
+  const nameBox = (await side.locator('[data-emp="研发员工"] .name').boundingBox())!
+  expect((await fold.boundingBox())!.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width)
   await fold.click()
   await expect(side.locator('.clone-row')).toHaveCount(0)
   await side.getByRole('button', { name: '展开分身' }).click()
@@ -87,7 +99,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(page.locator('.card-ask')).toBeInViewport()
   await page.locator('.choice').getByText('白色').click()
   await expect(side.locator('.todo-kind')).toHaveText(['验收'])
-  await page.locator('.row[data-emp="研发员工"]').click()
+  await page.locator('.row[data-emp="研发员工"] .name').click()
   await page.getByRole('button', { name: '停下' }).click()
   await expect(side.locator('h2')).toHaveText(['要你做的1', '待命3'])
 })
@@ -119,7 +131,7 @@ test('打开一张只收这一张，重开仍记得，分身发话收起本人�
   await run.page.getByLabel('输入框').fill('收到')
   await run.page.getByLabel('输入框').press('Enter')
   await expect(run.page.locator('.say').last()).toContainText('收到')
-  await expect(run.page.locator('.todo-empty')).toHaveText('现在没有要你做的')
+  await expect(run.page.locator('.todo-empty')).toHaveText('要你做的没有')
   await run.app.close()
   run = await launch(place)
   await expect(run.page.locator('.row')).toHaveCount(4)
@@ -158,20 +170,60 @@ test('同一对话里侧栏和右侧进度面板互相同步，托盘只收看�
 test('窄窗口与长名单，长名字和长事名不会挤掉标签，深色可滚动', async () => {
   const name = '负责全部项目进度核对的研发员工'
   const place = setup([name, ...Array.from({ length: 30 }, (_, i) => '员工' + i)])
+  const clone = openClone(place, name)
   deliveries(place.root, name, ['核对新版本的安装步骤和更新记录'.repeat(6)])
   run = await launch({ ...place, theme: 'dark' })
   const { page, app } = run
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(860, 640))
   await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('.row')).toHaveCount(31)
+  await expect(page.locator('.row')).toHaveCount(32)
   await capture(page, '深色窄窗口')
   const row = page.locator('.todo-row')
   await expect(row.locator('.todo-kind')).toBeInViewport()
   expect(await row.locator('.todo-name').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  // 事名最多两行，多出来的截掉（#104）
   expect(await row.locator('.todo-what').evaluate(el =>
     el.scrollHeight > el.clientHeight && el.clientHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight) + 1)).toBe(true)
+  await page.clock.install()
+  await say(page, name, '进度慢')
+  const busy = page.locator(`.row[data-emp="${name}"] .busy-meta`)
+  await expect(busy).toHaveText('刚开始', { useInnerText: true })
+  await page.clock.fastForward(52 * 3600000)
+  await expect(busy).toHaveText('2 天', { useInnerText: true })
+  const suffix = page.locator(`[data-emp="${clone}"]`).getByText('· 2', { exact: true })
+  await expect(suffix).toBeInViewport()
+  // 悬停分身出「×」：让出位置，不盖住「· 2」；鼠标点过再移开，「×」收起
+  const cloneRow = page.locator(`.clone-row[data-emp="${clone}"]`)
+  await cloneRow.hover()
+  const x = cloneRow.locator('xpath=following-sibling::button[contains(@class, "clone-x")]')
+  await expect(x).toHaveCSS('opacity', '1')
+  const tail = (await cloneRow.locator('.name-tail').boundingBox())!
+  expect(tail.x + tail.width).toBeLessThanOrEqual((await x.boundingBox())!.x)
+  await capture(page, '分身悬停')
+  await cloneRow.click()
+  await page.mouse.move(700, 300)
+  await expect(x).toHaveCSS('opacity', '0')
   await page.locator('.row').last().scrollIntoViewIfNeeded()
   await expect(row).not.toBeInViewport()
+})
+
+test('从折叠钮按下、挪出一点在员工行上松手：不选这个员工，也不折叠', async () => {
+  const place = setup()
+  openClone(place, '研发员工')
+  run = await launch(place)
+  const { page } = run
+  await page.locator('.row[data-emp="记录员"] .name').click()
+  await expect(page.locator('.pill')).toContainText('记录员')
+  const box = (await page.getByRole('button', { name: '收起分身' }).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 1)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 1)
+  await page.mouse.up()
+  await expect(page.locator('.pill')).toContainText('记录员')
+  await expect(page.locator('.clone-row')).toHaveCount(1)
+  // 正常点员工行还是能选
+  await page.locator('.row[data-emp="研发员工"] .name').click()
+  await expect(page.locator('.pill')).toContainText('研发员工')
 })
 
 test('两组各拖一次，停手后合在一起仍按原位置排序，重启也一样', async () => {
@@ -220,7 +272,7 @@ test('选择题不用点选项，打字答完员工接话，侧栏不再显示�
   await input.press('Enter')
   await expect(page.locator('.say').last()).toHaveText('收到：都不要，用绿色')
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible()
-  await expect(page.locator('.todo-empty')).toHaveText('现在没有要你做的')
+  await expect(page.locator('.todo-empty')).toHaveText('要你做的没有')
   await capture(page, '打字答完')
   await run.app.close()
   run = await launch(place)

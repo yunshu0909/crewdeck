@@ -31,6 +31,9 @@ export interface TaskRecord {
   状态: TaskStatus
   /** 最近一次开工实际用的大脑（没写「大脑」时就是员工当时的大脑）；旧台账没有。 */
   实际大脑?: TaskSession['brain']
+  /** 最近一次开工的记录，只供显示，续做时不当成派活点名。 */
+  实际模型?: string
+  实际思考?: string
   /** 做完、卡住、不做了的时间（ISO）；接着说重新排队时清掉。旧台账没有。 */
   结束?: string
   /** 没有可靠卡住时间的旧卡，从第一次观察它卡住起计算提醒期限。 */
@@ -100,6 +103,7 @@ function valid(x: TaskRecord): boolean {
     (x.大脑 === undefined || KNOWN_BRAINS.includes(x.大脑)) &&
     (x.模型 === undefined || typeof x.模型 === 'string') && (x.思考 === undefined || typeof x.思考 === 'string') &&
     (x.内容 === undefined || typeof x.内容 === 'string') && (x.待续 === undefined || typeof x.待续 === 'string') &&
+    (x.实际模型 === undefined || typeof x.实际模型 === 'string') && (x.实际思考 === undefined || typeof x.实际思考 === 'string') &&
     (x.实际大脑 === undefined || KNOWN_BRAINS.includes(x.实际大脑)) &&
     (x.结束 === undefined || typeof x.结束 === 'string') &&
     (x.卡住初见于 === undefined || typeof x.卡住初见于 === 'string') &&

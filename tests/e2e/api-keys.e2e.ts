@@ -12,13 +12,17 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 async function shot(page: Page, name: string) {
   if (process.env.KEY_SHOTS) await page.screenshot({ path: path.join(process.env.KEY_SHOTS, name + '.png') })
 }
-async function setup(brain = 'codex', denied = false) {
+async function setup(brain = 'codex', denied = false, colleague = false) {
   const root = tmp('keys')
   const state = tmp('state')
   if (denied) fs.writeFileSync(path.join(state, 'API密钥.json'), JSON.stringify([{ name: '语音服务', variable, time: Date.now(), tail: '' }]))
   fs.mkdirSync(path.join(root, '演练项目'))
   seedEmployee(root, '小林', config({ 名字: '小林', 主脑: brain, 能换成: [] }), '我是小林')
   acceptGuard({ root, state }, '小林')
+  if (colleague) {
+    seedEmployee(root, '同事', config({ 名字: '同事' }), '我是同事')
+    acceptGuard({ root, state }, '同事')
+  }
   L = await launch({ root, state })
   await L.page.locator('[data-emp="小林"]').first().click()
   await expect(L.page.getByLabel('输入框')).toBeVisible()
@@ -97,15 +101,23 @@ test('设置校验、忙时换密钥、打码和确认删除', async () => {
 })
 
 test('员工请存、替换提醒、不存和关窗续话', async () => {
-  const page = await setup()
+  const page = await setup('codex', false, true)
   await send(page, '演练请存')
   const field = page.locator('input[type=password]')
   await expect(field).toBeVisible()
+  const todo = page.locator('.todo-row', { hasText: '存密钥' })
+  await expect(todo.locator('.todo-what')).toHaveText('语音服务 · VOICE_API_KEY')
+  await page.locator('[data-emp="同事"]').click()
+  await expect(field).toHaveCount(0)
+  await todo.click()
+  await expect(page.locator('.pill')).toHaveText('小林')
+  await expect(field).toBeInViewport()
   await shot(page, '改后-请存')
   await field.fill(randomUUID().slice(0, 4))
   await button(page, '存好').click()
   await expect(page.getByText('已存：语音服务 · VOICE_API_KEY · •••• · 所有员工可用', { exact: true })).toBeVisible()
   await expect(page.locator('.say').last()).toHaveText('变量已接上')
+  await expect(todo).toHaveCount(0)
   await shot(page, '改后-回执')
   const s = await tab()
   await expect(s.getByText('小林请你存的')).toBeVisible()
@@ -113,12 +125,16 @@ test('员工请存、替换提醒、不存和关窗续话', async () => {
   await s.close()
   await send(page, '演练请存')
   await expect(page.getByText('已有一把 语音服务，存好会替换')).toBeVisible()
+  await expect(todo).toHaveCount(1)
   await button(page, '不存').click()
+  await expect(todo).toHaveCount(0)
   await expect(page.locator('.say').last()).toHaveText('收到：老板没存')
   await send(page, '演练请存')
   await expect(field).toBeVisible()
+  await expect(todo).toHaveCount(1)
   await L.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('index.html'))!.close())
   await expect(field).toHaveCount(0)
+  await expect(todo).toHaveCount(0)
   await expect(page.locator('.say').filter({ hasText: '收到：老板没存' })).toHaveCount(2)
 })
 

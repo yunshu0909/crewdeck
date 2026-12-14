@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AskAnswer, Brain, BrainEvent, BrainInfo, StartOptions } from '../../src/main/brains/types'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { readBrainSettings, writeBrainSetting } from '../../src/main/employees/brain-settings'
+import { readBook } from '../../src/main/tasks/ledger'
+import { readTray } from '../../src/main/tasks/progress'
 import { POSTS, readPosts } from '../../src/main/tasks/protocol'
 import { dispatchInstructions } from '../../src/main/tasks/instructions'
 import type { TaskRequest, TaskRunResult, TaskRunner as Runner } from '../../src/main/tasks/runner'
@@ -55,7 +57,7 @@ async function schedulerSetup() {
   return { target, runs, scheduler: new TaskScheduler(runner, { wake: vi.fn(), mark: vi.fn() }) }
 }
 
-function submit(s: Awaited<ReturnType<typeof schedulerSetup>>, drafts: unknown[]) {
+function submit(s: Pick<Awaited<ReturnType<typeof schedulerSetup>>, 'scheduler' | 'target'>, drafts: unknown[]) {
   const turn = s.scheduler.begin(s.target, 'user')!
   s.scheduler.sent(turn)
   const dir = path.join(s.target.dir, '活', '投稿')
@@ -166,6 +168,51 @@ function runnerSetup() {
 }
 
 describe('帮手接头', () => {
+  it.each(['面板', '默认', '点名'] as const)('托盘记录发话时的%s模型，之后改设置不变，也不把面板选择变成点名', async (source) => {
+    const { place, dir } = runnerSetup()
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const { TaskScheduler } = await import('../../src/main/tasks/scheduler')
+    const brain = new FakeBrain()
+    const chosen = { 模型: 'opus', 思考: 'high' }
+    const other = { 模型: 'sonnet', 思考: 'low' }
+    if (source !== '默认') writeBrainSetting(dir, 'claude', other)
+    const start = brain.start.bind(brain)
+    brain.start = async options => {
+      if (source === '面板') writeBrainSetting(dir, 'claude', chosen)
+      if (source === '默认') brain.emit({ t: 'info', info: { ...await brain.open(), ...chosen } })
+      return start(options)
+    }
+    const lane = new TaskRunner(place, () => brain, { snapshot: () => [] })
+    lanes.push(lane)
+    const scheduler = new TaskScheduler(lane, { wake: vi.fn(), mark: vi.fn() })
+    submit({ scheduler, target: { employee: '甲', dir, brain: 'claude' } }, [post(source === '点名' ? chosen : {})])
+    await until(() => brain.sent)
+    writeBrainSetting(dir, 'claude', other)
+    const task = readBook(dir).活[0]!
+    expect(task.模型).toBe(source === '点名' ? 'opus' : undefined)
+    if (source !== '点名') expect(task).toMatchObject({ 实际模型: 'opus', 实际思考: 'high' })
+    expect(readTray(dir, 'claude').任务[0]).toMatchObject(chosen)
+    brain.finish()
+    await until(() => readBook(dir).活[0]?.状态 !== '在做')
+    expect(readTray(dir, 'claude').任务[0]).toMatchObject(chosen)
+  })
+
+  it('默认型号晚到时补记在这件活上，没问到档位不猜', async () => {
+    const { place, request } = runnerSetup()
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const brain = new FakeBrain()
+    const lane = new TaskRunner(place, () => brain, { snapshot: () => [] })
+    lanes.push(lane)
+    const onModel = vi.fn()
+    const run = lane.run(request('查', { onModel }))
+    await until(() => brain.sent)
+    expect(onModel).not.toHaveBeenCalled()
+    brain.emit({ t: 'info', info: { ...await brain.open(), 模型: 'claude-opus-5-5' } })
+    expect(onModel).toHaveBeenCalledWith('claude-opus-5-5', undefined)
+    brain.finish()
+    await run
+  })
+
   it('R1 面板给 Claude 选了 opus/high，派活点名 fable：设给大脑的是 fable，不带面板的等级', async () => {
     const { place, dir, request } = runnerSetup()
     writeBrainSetting(dir, 'claude', { 模型: 'opus', 思考: 'high' })

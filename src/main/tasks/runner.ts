@@ -72,6 +72,7 @@ export interface TaskRequest {
   /** 派活点名的模型、思考等级；没写跟员工在大脑面板给这家选的。 */
   模型?: string
   思考?: string
+  onModel?: (model: string, effort?: string) => void
   remind?: () => void
 }
 
@@ -383,7 +384,28 @@ export class TaskRunner {
     let gone: { 模型?: string; 思考?: string } = {}
     // 这家这次报的可选模型（开接头时和之后的 info）：记进模型表，点名错了列给员工
     let listed: BrainInfo['可选模型']
+    let settings = pick
+    let versions: ClaudeChoices['版本'] | undefined
+    let reported: BrainInfo | undefined
+    let recorded = false
+    // 开会话时的设置可能在发话前被换掉。等发出后再记，Claude 的默认型号可能要等首条回复才知道。
+    const recordModel = () => {
+      if (recorded || !input.onModel) return
+      const applied = brain?.appliedSetting
+      // DeepSeek 供应商的目录 id 还带路由，不能只存它报的裸型号。
+      const route = kind === 'dsh' ? listed?.find(m => m.确认)?.id : undefined
+      const model = applied?.模型 ?? settings.模型 ?? route ?? reported?.模型 ?? reported?.默认模型
+      if (typeof model !== 'string' || !model) return
+      const item = listed?.find(m => m.id === model)
+      const unknown = item?.档位 === '无' || item?.档位 === '没问到' || (item?.确认 === false && !item.档位)
+      const actual = reported?.模型 === model || route === model ? reported?.思考 : undefined
+      const effort = settings.思考 ?? applied?.思考 ?? actual
+      const version = versions?.[model]
+      input.onModel(typeof version === 'string' ? version : model, unknown || typeof effort !== 'string' ? undefined : effort)
+      recorded = true
+    }
     const noteInfo = (info: BrainInfo) => {
+      reported = info
       if (info.可选模型?.length && info.目录已加载 !== false) listed = info.可选模型
       try {
         this.catalog?.noteInfo(info)
@@ -403,6 +425,9 @@ export class TaskRunner {
       lane.warned = false
       try {
         switch (event.t) {
+          case 'info':
+            if (sent) recordModel()
+            break
           case 'ask':
             brain!.answer(event.key, { 允许: false })
             log('过程', { 种类: '其他', 标题: '需要确认，已经拒绝' })
@@ -518,9 +543,11 @@ export class TaskRunner {
         // 点名的一定按这家报的列表核过才发：Claude 没问到列表时按兜底那几个核；Codex 这次没列出来就不开工
         if (named && kind === 'codex' && !listed?.length) throw noList()
         const fit = claude ? fitClaudePick(latest, named ? { ...claude, 问到: true } : claude) : { pick: latest, gone: {} }
+        versions = claude?.版本
         gone = fit.gone
         try {
           await brain.setTurnSettings(fit.pick, () => !!result)
+          settings = fit.pick
         } catch (error) {
           if (named && /没有(?:返回|报)可用的模型/.test((error as Error).message)) throw noList()
           throw error
@@ -537,6 +564,7 @@ export class TaskRunner {
       log('标记', '开始')
       sent = true
       const receipt = await brain.send(redact(input.prompt))
+      recordModel()
       turn ??= receipt.turnId
       if (receipt.送达未确认) throw new Error('子活送达未确认')
     }

@@ -47,7 +47,7 @@ async function fixture(tasks: ReturnType<typeof task>[]) {
     fs.mkdirSync(log, { recursive: true })
     fs.writeFileSync(path.join(log, '0001.jsonl'), JSON.stringify({ 序号: 1, 时间: time, 类: '用户', 内容: '临时交代' }) + '\n')
   }
-  return { open, inputs, completions, startFailures, failures, notifications, ledger, helperStarted }
+  return { state: place.state, open, inputs, completions, startFailures, failures, notifications, ledger, helperStarted }
 }
 
 async function tick(app: Launched['app'], time: string) {
@@ -155,10 +155,14 @@ test('旧卡缺少卡住时间，重启后仍可按首次观察时间补叫', as
 // 计划用例 3：直接验证真实托盘上的时间，每个窗口使用临时员工。
 test('卡住行的时间随时钟走，做完行仍显示耗时', async () => {
   const data = await fixture([
-    task(1, { 标题: '检查报表导出' }),
-    task(2, { 标题: '核对附件预览', 结束: undefined, 经过: [{ 状态: '卡住', 时间: at(-1440) }] }),
-    task(3, { 标题: '整理测试记录', 状态: '做完', 结果: '已核对', 结束: at(-10), 经过: [{ 状态: '在做', 时间: at(-15) }] })
+    task(1, { 标题: '检查报表导出', 模型: 'claude-opus-5-5', 思考: 'xhigh' }),
+    task(2, { 标题: '核对附件预览', 实际大脑: 'dsh', 实际模型: 'deepseek-flash', 结束: undefined, 经过: [{ 状态: '卡住', 时间: at(-1440) }] }),
+    task(3, { 标题: '整理测试记录', 大脑: 'codex', 模型: 'gpt-6.3-astra', 思考: 'high', 状态: '做完', 结果: '已核对', 结束: at(-10), 经过: [{ 状态: '在做', 时间: at(-15) }] }),
+    task(4, { 标题: '核对上周报告', 大脑: 'codex', 状态: '做完', 结果: '报告已核对', 结束: at(-10), 经过: [{ 状态: '在做', 时间: at(-11) }] })
   ])
+  fs.writeFileSync(path.join(data.state, '大脑可选模型.json'), JSON.stringify({
+    codex: { 模型: [{ id: 'gpt-6.3-astra', 名字: 'GPT-6.3-Astra', 思考: ['high'] }] }
+  }))
   data.helperStarted(1, at(-1))
   data.helperStarted(3, at(-15))
   const { page } = await data.open()
@@ -169,10 +173,32 @@ test('卡住行的时间随时钟走，做完行仍显示耗时', async () => {
   const duration = (title: string) => tray.locator('.t-row', { hasText: title }).locator('.t-meta span').last()
   await expect(duration('检查报表导出')).toHaveText('卡了 5 分钟')
   await expect(duration('整理测试记录')).toHaveText('5 分钟')
+  const panel = page.getByRole('complementary', { name: '进度记录' })
+  const meta = panel.locator('.progress-meta')
+  const show = (title: string) => tray.getByRole('button', { name: new RegExp(title) }).click()
+  await show('检查报表导出')
+  await expect(meta).toHaveText('Claude Code · Opus 5.5 · 思考 很高 · 卡了 5 分钟')
   await page.clock.fastForward(2 * 24 * 60 * 60 * 1000)
   await expect(duration('检查报表导出')).toHaveText('卡了 2 天')
   await expect(duration('核对附件预览')).toHaveText('卡了 3 天')
   await expect(duration('整理测试记录')).toHaveText('5 分钟')
+  await expect(meta).toHaveText('Claude Code · Opus 5.5 · 思考 很高 · 卡了 2 天')
+  await expect(tray).not.toContainText(/Opus|Astra|思考/)
+  const shots = process.env.CREWDECK_MODEL_EVIDENCE
+  await show('核对附件预览')
+  await expect(meta).toHaveText('DeepSeek Harness · deepseek-flash · 卡了 3 天')
+  await show('整理测试记录')
+  await expect(meta).toHaveText('Codex · GPT-6.3-Astra · 思考 高 · 5 分钟')
+  if (shots) await panel.screenshot({ path: path.join(shots, '模型和档位.png'), animations: 'disabled' })
+  const light = await meta.evaluate(el => getComputedStyle(el).color)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(meta).not.toHaveCSS('color', light)
+  if (shots) await panel.screenshot({ path: path.join(shots, '模型和档位-深色.png'), animations: 'disabled' })
+  await show('核对上周报告')
+  await expect(meta).toHaveText('Codex · 1 分钟')
+  if (shots) await panel.screenshot({ path: path.join(shots, '旧活.png'), animations: 'disabled' })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await show('核对上周报告')
   const evidence = process.env.CREWDECK_STUCK_EVIDENCE
   if (evidence) await tray.screenshot({ path: path.join(evidence, '改后-托盘.png'), animations: 'disabled' })
 })

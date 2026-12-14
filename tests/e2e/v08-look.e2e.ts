@@ -19,16 +19,21 @@ async function withEmployee(opts: { theme?: 'light' | 'dark' } = {}) {
   return L
 }
 
-test('V1 主窗口：总管在最上大头像；员工一行头像 + 名字；顶上胶囊；我说的是右边气泡，员工的话不加气泡、一串话前面一行小头像 + 名字', async () => {
+test('V1 主窗口：总管在第一行；员工一行头像 + 名字；顶上胶囊；我说的是右边气泡，员工的话不加气泡、一串话前面一行小头像 + 名字', async () => {
   const { page } = await withEmployee()
   const side = page.getByRole('navigation', { name: '员工' })
   const chief = side.locator('.chief')
   await expect(chief).toContainText('总管')
   await expect(chief.locator('.av svg')).toHaveCount(1)
-  expect(await chief.locator('.av').evaluate((el) => el.getBoundingClientRect().width)).toBe(72)
+  expect(await chief.locator('.av').evaluate((el) => el.getBoundingClientRect().width)).toBe(28)
   const row = side.locator('.row[data-emp="甲"]')
   await expect(row.locator('.av svg')).toHaveCount(1)
-  expect(await row.locator('.av').evaluate((el) => el.getBoundingClientRect().width)).toBe(42)
+  expect(await row.locator('.av').evaluate((el) => el.getBoundingClientRect().width)).toBe(28)
+  // 带签名（头衔）的两行：44px（#104）
+  await expect(row).toHaveCSS('height', '44px')
+  for (const part of ['.name', '.av']) {
+    expect((await chief.locator(part).boundingBox())!.x).toBe((await row.locator(part).boundingBox())!.x)
+  }
   await expect(row.locator('.name')).toHaveText('甲员工')
   await row.click()
   await expect(page.locator('.pill')).toContainText('甲员工')
@@ -64,16 +69,17 @@ test('V2 忙时有时长，出错看头像，回问句和确认卡放进要你�
   const box = page.getByLabel('输入框')
   await box.fill('慢慢说')
   await box.press('Enter')
-  await expect(row.locator('.busy-meta')).toContainText('1 件 ·')
+  await expect(row.locator('.busy-meta')).toBeVisible()
+  await expect(row.locator('.doing')).toContainText('在做')
   await expect(row.locator('.av')).toHaveClass(/working/)
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
   await expect(row.locator('.busy-meta')).toHaveCount(0)
 
-  // 一步跑得久：侧栏只写件数和时长
+  // 一步跑得久：侧栏右边只写时长
   await box.fill('长命令')
   await box.press('Enter')
-  await expect(row.locator('.busy-meta')).toHaveText(/1 件 · .*秒/)
+  await expect(row.locator('.busy-meta')).toHaveText('刚开始')
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible({ timeout: 15000 })
 
@@ -81,6 +87,9 @@ test('V2 忙时有时长，出错看头像，回问句和确认卡放进要你�
   await box.press('Enter')
   await expect(row).not.toContainText('找不到「笔记」文件夹')
   await expect(row.locator('.av')).toHaveClass(/error/)
+  // #104：出错停住用浅红底「出错」标签，不是未读的红色数字
+  await expect(row.locator('.row-err')).toHaveText('出错')
+  await expect(row.locator('.dot')).toHaveCount(0)
 
   await box.fill('要什么颜色？')
   await box.press('Enter')

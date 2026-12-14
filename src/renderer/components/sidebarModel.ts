@@ -48,7 +48,7 @@ export function rowStatus(e: EmployeeSummary): { av: AvState; st?: string } {
   if (working(e)) return { av: 'working', st: e.状态 === '在干活' ? '正在干活' : e.状态 }
   if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { av: 'asking', st: '等你回答' }
   if (e.结果?.结果 === '出错停住') return { av: 'error', st: '出错了' }
-  if (e.后台活) return e.后台在做?.length ? { av: 'working', st: '在做' } : { av: 'idle', st: '排着' }
+  if (e.后台活) return e.后台在做?.length ? { av: 'working', st: '在做' } : { av: 'idle', st: '收到，正在启动' }
   return { av: 'idle' }
 }
 
@@ -59,6 +59,23 @@ export function workload(e: EmployeeSummary, info?: SidebarInfo) {
   const starts = [working(e) && info?.started, e.后台在做?.length && info?.background]
     .filter((v): v is number => !!v)
   return { count, start: starts.length ? Math.min(...starts) : undefined }
+}
+
+/** 侧栏的时长只到分钟：不到 1 分钟「刚开始」，满 1 小时只写小时，满 1 天只写天（#104，名字优先）。 */
+export function shortDuration(ms: number | undefined): string {
+  if (!ms || ms < 60000) return '刚开始'
+  const minutes = Math.floor(ms / 60000)
+  if (minutes < 60) return `${minutes} 分`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时`
+  return `${Math.floor(hours / 24)} 天`
+}
+
+/** 在忙那一行的第二行：在做哪件事（第一件后台活，没有就是主对话在干活）和一共几件。不在忙返回 undefined。 */
+export function doingLine(e: EmployeeSummary): { what: string; count: number } | undefined {
+  const count = Number(working(e)) + (e.后台在做?.length ?? 0)
+  if (!count) return undefined
+  return { what: e.后台在做?.[0] ?? '正在干活', count }
 }
 
 export function actionsFor(emps: EmployeeSummary[], details: Record<string, SidebarInfo>, drafts: DraftSummary[]) {

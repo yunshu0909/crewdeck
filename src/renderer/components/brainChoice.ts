@@ -7,7 +7,7 @@ const names: Record<string, string> = { off: '关闭', minimal: '最低', low: '
 export const effortName = (x: string) => names[x] ?? x
 
 /** 版本按字符串处理，保留 1.0、5.10 这样的精度。 */
-export function shortName(m: Model, versions?: Record<string, string>): string {
+export function shortName(m: Pick<Model, 'id' | '名字'>, versions?: Record<string, string>): string {
   const full = versions?.[m.id] ?? m.id
   const parts = /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$/i.exec(full)
   if (parts) return parts[1]![0]!.toUpperCase() + parts[1]!.slice(1) + ' ' + parts[2] + '.' + parts[3]

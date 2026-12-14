@@ -729,14 +729,29 @@ export class TaskScheduler {
       update((t) => {
         t.状态 = '在做'
         t.实际大脑 = queued.大脑 ?? target.brain
+        delete t.实际模型
+        delete t.实际思考
         if (t.接续项目 && projectAt(queued.目录 ?? target.work)?.key !== t.接续项目) delete t.接续项目
         noteStage(t, '在做')
       })
       clearVerdict(target.dir, uuid)
+      let pendingModel: Pick<TaskRecord, '实际模型' | '实际思考'> | undefined
       const request = (resume: TaskRecord['会话'], prompt: string) => this.runner.run({
         employee: target.employee, uuid,
         prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(queued.大脑 ? { brain: queued.大脑 } : {}),
         ...(queued.模型 ? { 模型: queued.模型, ...(queued.思考 ? { 思考: queued.思考 } : {}) } : {}),
+        onModel: (model, effort) => {
+          if (!this.usable(ref) || this.closing) return
+          pendingModel = undefined
+          if (model === queued.模型 && effort === queued.思考) return
+          const snapshot = { 实际模型: model, 实际思考: effort }
+          try {
+            update(t => Object.assign(t, snapshot))
+          } catch {
+            // 已经发出去了，记显示信息失败不能打断帮手，收尾写结果时一起补。
+            pendingModel = snapshot
+          }
+        },
         instructions: childInstructions(target.dir, uuid, queued.方式, target.methods ?? [], methodDir, { brief, continuing: !!resume }),
         remind: () => {
           if (this.usable(ref) && !this.closing) this.note(ref, `「${queued.标题}」15 分钟没动静`)
@@ -759,6 +774,7 @@ export class TaskScheduler {
       if (!this.usable(ref) || this.closing) return
       const verdict = result?.normal ? readVerdict(target.dir, uuid) : undefined
       update((task) => {
+        if (pendingModel) Object.assign(task, pendingModel)
         if (result?.session) task.会话 = result.session
         if (task.停止) {
           // 只在确认退出时免汇报：接头还没确认退出，照样叫员工去告诉老板

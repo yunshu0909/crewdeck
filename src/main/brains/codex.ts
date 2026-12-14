@@ -305,6 +305,10 @@ export class CodexBrain implements Brain {
     if (gone.模型 || gone.思考) this.emit({ t: 'delisted', ...gone })
   }
 
+  get appliedSetting(): BrainSetting {
+    return { 模型: this.applied.model, 思考: this.applied.effort }
+  }
+
   private turnSettings(): CodexSettings {
     const model = this.pick.模型 ?? this.defaults.model
     if (!model && this.applied.model) throw new Error('Codex 未返回这个工作目录的默认模型，请重新选择模型后再发')

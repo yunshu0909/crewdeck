@@ -18,7 +18,7 @@ export interface Shown {
 }
 
 type Item = { id: string; key: string; kind: 'reply' | 'choice' | 'blocked' | 'card' | 'done' }
-type Saved = { unseen: string[]; items: Item[] }
+type Saved = { unseen: string[]; counts?: Record<string, number>; items: Item[] }
 
 export interface NotifyDeps {
   place: Place
@@ -27,7 +27,8 @@ export interface NotifyDeps {
   show: (n: Shown, onClick: () => void, shouldDeliver: () => boolean) => void
   exists?: (id: string) => boolean
   badge: (n: number) => void
-  changed: (ids: string[]) => void
+  /** 没看的员工变了：名单，以及每人上次看过以后新来几轮（侧栏的红色数字）。 */
+  changed: (ids: string[], counts?: Record<string, number>) => void
   open: (id: string, seq?: number) => void
 }
 
@@ -43,7 +44,17 @@ export function clip(text: string, max = 120): string {
 }
 
 export class Notifier {
-  private unseen: Set<string>
+  /** 没看的员工 → 上次看过以后新来的轮数。 */
+  private unseen: Map<string, number>
+  /** 同一个序号（问卡、收轮）只算一次：记每人最近算过的序号。 */
+  private lastCounted = new Map<string, string>()
+  /** 这一轮已经算过数的员工：一轮里陆续说的话、挂的卡和最后收轮合起来只算一次，大脑收轮时清掉。 */
+  private counting = new Set<string>()
+  /** 刚收掉的那一轮已经算过数（大脑先报收轮，通知稍后才到，两头对上）。 */
+  private closedCounted = new Set<string>()
+  /** 每人最新一条公开内容的序号，和你看到哪一条为止：看过的旧话收轮时不再算。 */
+  private latest = new Map<string, number>()
+  private readThrough = new Map<string, number>()
   private items: Item[]
   private viewing: { id?: string; focused: boolean } = { focused: false }
   private lastTurn = new Map<string, number>()
@@ -53,7 +64,11 @@ export class Notifier {
     const data = this.read()[rootKey(d.place)] as Partial<Saved> | string[] | undefined
     // 旧版只记录了哪些员工没看，保留侧栏点。逐件数字从新记录开始算。
     const ids = Array.isArray(data) ? data : data?.unseen
-    this.unseen = new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [])
+    const saved = !Array.isArray(data) && data?.counts && typeof data.counts === 'object' ? data.counts : {}
+    this.unseen = new Map((Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []).map((id) => {
+      const n = Number((saved as Record<string, unknown>)[id])
+      return [id, Number.isInteger(n) && n > 0 ? n : 1] as [string, number]
+    }))
     this.items = Array.isArray((data as Partial<Saved>)?.items)
       ? (data as Saved).items.filter((item) => item && typeof item.id === 'string' && typeof item.key === 'string' && ['reply', 'choice', 'blocked', 'done'].includes(item.kind))
       : []
@@ -71,7 +86,7 @@ export class Notifier {
 
   private save(): void {
     try {
-      const data: Saved = { unseen: [...this.unseen], items: this.items }
+      const data: Saved = { unseen: [...this.unseen.keys()], counts: Object.fromEntries(this.unseen), items: this.items }
       const all = { ...this.read(), [rootKey(this.d.place)]: data }
       fs.mkdirSync(this.d.place.state, { recursive: true })
       const target = path.join(this.d.place.state, FILE)
@@ -84,7 +99,12 @@ export class Notifier {
   }
 
   list(): string[] {
-    return [...this.unseen].filter((id) => this.d.exists?.(id) ?? true)
+    return [...this.unseen.keys()].filter((id) => this.d.exists?.(id) ?? true)
+  }
+
+  /** 每个没看的员工上次看过以后新来几轮（只含还在的员工）。 */
+  counts(): Record<string, number> {
+    return Object.fromEntries([...this.unseen].filter(([id]) => this.d.exists?.(id) ?? true))
   }
 
   private watching(id: string): boolean {
@@ -98,19 +118,66 @@ export class Notifier {
   private changed(): void {
     this.save()
     this.settingsChanged()
-    this.d.changed(this.list())
+    this.d.changed(this.list(), this.counts())
   }
 
   setViewing(id: string | undefined, focused: boolean): void {
     this.viewing = { id, focused }
     if (!id || !focused) return this.settingsChanged()
+    // 看过了：看到最新一条为止；这一轮剩下的部分等你切走以后再来，要重新算
+    this.counting.delete(id)
+    this.closedCounted.delete(id)
+    const last = this.latest.get(id)
+    if (last !== undefined) this.readThrough.set(id, last)
     const unseen = this.unseen.delete(id)
     if (!this.remove(id, (item) => item.kind === 'done') && unseen) this.changed()
   }
 
-  touched(id: string): void {
-    if (this.watching(id) || this.unseen.has(id)) return
-    this.unseen.add(id)
+  /** 一轮里来了新内容（员工说了话、挂了卡）：这一轮还没算过就加一。seq 给了的，同一个序号只算一次。 */
+  touched(id: string, seq?: number): void {
+    this.note(id, seq)
+    if (this.watching(id) || this.already(id, seq) || this.seen(id, seq)) return
+    if (this.counting.has(id)) return
+    this.counting.add(id)
+    this.closedCounted.delete(id)
+    this.bump(id)
+  }
+
+  /** 大脑收了这一轮（每轮都有，不管弹不弹通知，比如派活后静默收尾）：下一句话就是新的一轮。 */
+  roundClosed(id: string): void {
+    if (this.counting.delete(id)) this.closedCounted.add(id)
+    else this.closedCounted.delete(id)
+  }
+
+  /** 记下最新一条公开内容；正看着它时，也就看到了这一条。 */
+  private note(id: string, seq?: number): void {
+    if (seq === undefined) return
+    if (seq > (this.latest.get(id) ?? -Infinity)) this.latest.set(id, seq)
+    if (this.watching(id)) this.readThrough.set(id, Math.max(seq, this.readThrough.get(id) ?? -Infinity))
+  }
+
+  /** 这条你已经看到了。 */
+  private already(id: string, seq?: number): boolean {
+    const through = this.readThrough.get(id)
+    return seq !== undefined && through !== undefined && seq <= through
+  }
+
+  /** 轮外来的一条（比如派活回执）：正在一轮里就并进这一轮，不然单算一条。 */
+  noted(id: string): void {
+    if (this.watching(id) || this.counting.has(id)) return
+    this.bump(id)
+  }
+
+  /** 这个序号算过了吗；没算过就记下。 */
+  private seen(id: string, seq?: number): boolean {
+    if (seq === undefined) return false
+    if (this.lastCounted.get(id) === String(seq)) return true
+    this.lastCounted.set(id, String(seq))
+    return false
+  }
+
+  private bump(id: string): void {
+    this.unseen.set(id, (this.unseen.get(id) ?? 0) + 1)
     this.changed()
   }
 
@@ -124,6 +191,11 @@ export class Notifier {
 
   forget(id: string): void {
     this.lastTurn.delete(id)
+    this.lastCounted.delete(id)
+    this.counting.delete(id)
+    this.closedCounted.delete(id)
+    this.latest.delete(id)
+    this.readThrough.delete(id)
     const unseen = this.unseen.delete(id)
     if (!this.remove(id, () => true) && unseen) this.changed()
   }
@@ -178,13 +250,16 @@ export class Notifier {
 
   /** 只有公开对话中实际出现了问询、结果，或需要用户处理的停顿，才发通知。 */
   turnEnded(id: string, outcome: TurnOutcome, last: string | undefined, ctx: TurnNotice = {}): void {
+    // 一轮收尾：这一轮前面说话、挂卡时已经算过数，就不再加
+    const counted = this.counting.delete(id) || this.closedCounted.delete(id)
+    this.note(id, ctx.seq)
     if (outcome.结果 === '被你停下' || outcome.一句 === '停不下来，关掉了大脑') return
     if (ctx.seq !== undefined) {
       if (this.lastTurn.get(id) === ctx.seq) return
       this.lastTurn.set(id, ctx.seq)
     }
     if (outcome.结果 === '做完了' && !last) return
-    this.touched(id)
+    if (!this.watching(id) && !this.already(id, ctx.seq) && !this.seen(id, ctx.seq) && !counted) this.bump(id)
     const key = String(ctx.seq ?? `session:${Date.now()}:${++this.serial}`)
     if (!ctx.routine && !this.watching(id)) {
       if (ctx.reports?.length) {
@@ -205,7 +280,7 @@ export class Notifier {
   }
 
   asked(id: string, what: string, seq: number, card: string): void {
-    this.touched(id)
+    this.touched(id, seq)
     if (this.add({ id, kind: 'card', key: card })) this.pop(id, '等你定', what, seq)
   }
 }

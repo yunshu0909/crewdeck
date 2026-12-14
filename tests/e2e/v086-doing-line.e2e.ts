@@ -60,7 +60,7 @@ test('E2 一步做完停一会儿再开下一步：对话写「刚跑完…（�
   await expect(typing).toContainText(/已经 [1-9]\d* 秒/)
   const row = page.locator('.row[data-emp="甲"]')
   await expect(row).not.toContainText('npm test')
-  await expect(row).toContainText(/1 件 · [1-9]\d* 秒/)
+  await expect(row).toContainText('刚开始')
   const visible = await row.evaluate((el) => {
     const tail = el.querySelector('.busy-meta')
     if (!tail) return false

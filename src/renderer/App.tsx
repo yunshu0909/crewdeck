@@ -128,6 +128,7 @@ export function App() {
   const closedClone = useRef<(id: string, owner: string) => void>(() => undefined)
   // 没看的员工（侧栏的点）：主进程记着，变了推过来
   const [unseen, setUnseen] = useState<string[]>([])
+  const [unseenCounts, setUnseenCounts] = useState<Record<string, number>>({})
   // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
   // 连接或交接时允许收起面板、切到另一位员工，结果仍归发起者。
   const [transfers, setTransfers] = useState<Record<string, Transfer | undefined>>({})
@@ -351,6 +352,7 @@ export function App() {
         setError(l.错误)
       } else if (l.t === 'unseen') {
         setUnseen(l.名单)
+        setUnseenCounts(l.数目 ?? {})
       } else if (l.t === 'go') {
         goTo.current(id, l.序号)
       } else if (l.t === 'turn') {
@@ -516,6 +518,7 @@ export function App() {
   }
   useEffect(() => {
     void api.unseen().then(setUnseen, () => undefined)
+    void api.unseenCounts?.().then(setUnseenCounts, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
   const shownEmployee = detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined
@@ -782,6 +785,7 @@ export function App() {
         addingChief={addingChief}
         drafts={draftFresh && draftsOk ? draftList : []}
         unseen={unseen}
+        unseenCounts={unseenCounts}
       />
       <div className="main">
         <div className="top">

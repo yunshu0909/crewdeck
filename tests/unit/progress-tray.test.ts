@@ -51,6 +51,19 @@ for (const brain of ['claude', 'codex', 'dsh', 'agy'] as const) {
   })
 }
 
+it('没档位的只带模型，没模型的旧账和未知默认都不补猜', async () => {
+  const { root } = tempPlace()
+  const dir = writeEmployee(root, '甲', goodConfig({ 主脑: 'claude' }))
+  writeBook(dir, [task(1, { 实际大脑: 'dsh', 实际模型: 'deepseek-flash' }), task(2), task(3, { 思考: 'high' })])
+  const tray = await trayOf(dir)
+  expect(tray?.任务[0]).toMatchObject({ 大脑: BRAIN_NAMES.dsh, 模型: 'deepseek-flash' })
+  expect(tray?.任务[0]).not.toHaveProperty('思考')
+  for (const t of tray!.任务.slice(1)) {
+    expect(t).not.toHaveProperty('模型')
+    expect(t).not.toHaveProperty('思考')
+  }
+})
+
 it('总管也有自己的台账，照常读出托盘', async () => {
   const { root } = tempPlace()
   const dir = writeEmployee(root, '总管', goodConfig({ 主脑: 'codex', 名字: '总管' }))

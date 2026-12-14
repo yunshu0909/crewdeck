@@ -417,7 +417,7 @@ function start(keys: ApiKeys): void {
       noteLog({ 程序坞: n })
       systemNotify.setDockBadge(n)
     },
-    changed: (ids) => send({ 员工: '', t: 'unseen', 名单: ids }),
+    changed: (ids, counts) => send({ 员工: '', t: 'unseen', 名单: ids, 数目: counts }),
     open: (id, 序号) => {
       if (!conversationExists(id)) return showWindow() // 它已经不在名册里：只把窗口叫回来
       if (viewingId !== id) viewingId = undefined // 等对话显示成功后再清掉未看的汇报
@@ -525,7 +525,7 @@ function start(keys: ApiKeys): void {
     mark: ({ employee }, text) => {
       try {
         relay.mark(employee, text)
-        notifier.touched(employee)
+        notifier.noted(employee)
       } catch (err) {
         console.error(`[crewdeck] 派活回执没存下：${(err as Error).message}`)
       }
@@ -559,6 +559,8 @@ function start(keys: ApiKeys): void {
         const through = Math.min(e.截至 ?? Infinity, e.序号 - 1)
         if (answered === undefined || answered <= through) notifier.replied(employee, answered, through)
       }
+      // 大脑收了这一轮：每轮都有这一下，派活后静默收尾（不弹通知）也要把这一轮的计数收掉
+      if (e.t === 'turn') notifier.roundClosed(employee)
       if (e.t === 'notice-turn') {
         if (e.结果.结果 === '做完了' || e.结果.结果 === '问了你') notifier.recovered(employee, e.开始)
         if (!e.只清停住) roundNotice(employee, e)
@@ -574,7 +576,7 @@ function start(keys: ApiKeys): void {
           }
         }
         if (entry.类 === '员工') {
-          notifier.touched(employee)
+          notifier.touched(employee, entry.序号)
           if (entry.选择?.length) notifier.question(employee, plainLine(entry.选择[0]!.标题), entry.序号)
         }
         if (entry.类 === '标记' && typeof entry.内容 === 'string') {
@@ -593,6 +595,7 @@ function start(keys: ApiKeys): void {
   // 对话页输入框上方的「手上的活」：按员工文件夹现读（总管、普通员工、分身都一样）。
   // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
   const liveTrayProgress = (rec: ReturnType<typeof conversationRecord>) => ({
+    catalog: modelCatalog,
     relatedDirs: () => {
       const id = rec.clone?.ownerId ?? rec.id
       const dir = rec.clone?.ownerDir ?? rec.dir
@@ -1294,6 +1297,7 @@ function start(keys: ApiKeys): void {
     tellViewing()
   })
   handle('crewdeck:unseen', () => notifier.list())
+  handle('crewdeck:unseen-counts', () => notifier.counts())
   handle('crewdeck:older', (id, before) => service.older(place, String(id), before))
   handle('crewdeck:hired', () => hiredList(place))
   handle('crewdeck:set-settings', (s) => {

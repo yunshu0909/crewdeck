@@ -10,11 +10,12 @@ export type AvSize = 'sm' | 'md' | 'big' | 'huge'
 
 /** [形状, 眼睛中心的 y]：0 是总管专用的圆角方块，1～4 是圆、竖长、横长、拱形。 */
 const SHAPES: Array<[ReactElement, number]> = [
-  [<rect x="2" y="2" width="36" height="36" rx="12" />, 20.5],
-  [<circle cx="20" cy="20" r="18.5" />, 20.5],
-  [<rect x="7" y="1.5" width="26" height="37" rx="13" />, 18],
-  [<rect x="1.5" y="8" width="37" height="24" rx="12" />, 20],
-  [<path d="M4.5 34.5V19.5a15.5 15.5 0 0 1 31 0v15a3.5 3.5 0 0 1-3.5 3.5H8a3.5 3.5 0 0 1-3.5-3.5z" />, 19.5]
+  // 四种形状调成看着一样大（#104，Carbon 的光学等重微调）：面积差从约四成压到一成以内，眼睛不变
+  [<rect x="3" y="3" width="34" height="34" rx="11" />, 20.5],
+  [<circle cx="20" cy="20" r="16.5" />, 20],
+  [<rect x="6" y="2.5" width="28" height="35" rx="14" />, 18.5],
+  [<rect x="2" y="7" width="36" height="26" rx="13" />, 20],
+  [<path d="M4 33V19.5a16 16 0 0 1 32 0V33a3.5 3.5 0 0 1-3.5 3.5h-25A3.5 3.5 0 0 1 4 33z" />, 19]
 ]
 
 export function Face(props: { chief?: boolean; look?: Look; state?: AvState; size?: AvSize; ghost?: boolean; title?: string }) {

@@ -78,7 +78,7 @@ export class SidebarState {
     } catch { /* 状态目录不可写时，当前窗口仍能收起 */ }
   }
 
-  read(id: string, relay: Pick<Relay, 'questionSeq' | 'pendingCards' | 'status'>): SidebarInfo {
+  read(id: string, relay: Pick<Relay, 'questionSeq' | 'pendingCards' | 'status' | 'keyCard'>): SidebarInfo {
     const rec = conversationRecord(this.place, id)
     const { dir, config } = rec
     const out: SidebarInfo = { actions: [] }
@@ -95,6 +95,9 @@ export class SidebarState {
       entries = readLog(dir).entries
     }
     out.actions = questions(entries, pending, seq)
+    // 员工请老板存一把密钥、还没处理：也是要老板做的事（#104）。存好、不存、关掉后 keyCard 就没了。
+    const keyAsk = relay.keyCard(id)
+    if (keyAsk) out.actions.push({ label: '存密钥', text: `${keyAsk.name} · ${keyAsk.variable}`, at: time(entries.at(-1)?.时间) })
     if (working) {
       const mark = entries.findLast(e => e.类 === '标记' && (e.内容 === '开始' || e.内容 === '结束'))
       if (mark?.内容 === '开始') out.started = time(mark.时间)

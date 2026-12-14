@@ -24,6 +24,7 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   const place = { root: tmp('tray'), state: tmp('state') }
   const dir = seedEmployee(place.root, '甲', config({ 名字: '临时甲', 头衔: '盯进度', 主脑: 'claude' }), '我是临时甲。')
   acceptGuard(place, '甲')
+  const longModel = 'unlisted-' + 'model-'.repeat(8)
   const longTitle = '大脑模型列表跟着各家更新，' + '对照新版模型可用范围和升级后的显示效果'.repeat(3)
   const pageFile = path.join(place.root, '验收页.html')
   fs.writeFileSync(pageFile, '<html><head><title>这件活的验收页</title></head><body>验收</body></html>')
@@ -36,7 +37,7 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
       task(1, { 标题: '修导出少一页', 状态: '卡住', 内容: '导出要不要带封面？', 等老板定: '导出要不要带封面？', 经过: [{ 时间: at(0), 状态: '排队' }, { 时间: at(1), 状态: '在做' }, { 时间: at(2), 状态: '等老板定', 文本: '导出要不要带封面？' }] }),
       task(2, { 标题: '核对 Antigravity', 状态: '卡住', 内容: '命令卡住了', 经过: [{ 时间: at(3), 状态: '排队' }, { 时间: at(4), 状态: '在做' }, { 时间: at(5), 状态: '卡住', 文本: '命令卡住了' }] }),
       task(3, {
-        标题: longTitle, 状态: '做完', 内容: `正文里的旧结果\n验收页：${oldPage}`, 结果: '结果一句话', 验收页: pageFile, 结束: at(9),
+        标题: longTitle, 模型: longModel, 思考: 'plus', 状态: '做完', 内容: `正文里的旧结果\n验收页：${oldPage}`, 结果: '结果一句话', 验收页: pageFile, 结束: at(9),
         经过: [{ 时间: at(6), 状态: '排队' }, { 时间: at(7), 状态: '在做' }, { 时间: at(9), 状态: '做完', 文本: '验收页：' + pageFile }],
         进度记录: Array.from({ length: 48 }, (_, i) => ({ 时间: at(10 + i), 一句: `第 ${i + 1} 步` }))
       }),
@@ -96,7 +97,15 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   await expect(panel.getByRole('heading')).toHaveText(longTitle)
   expect(await panel.getByRole('heading').evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().height > 40)).toBe(true)
   await expect(panel).toContainText('Claude Code')
-  await expect(panel).toContainText('9 分钟')
+  const meta = panel.locator('.progress-meta')
+  await expect(meta).toHaveText(`Claude Code · ${longModel} · 思考 plus · 9 分钟`)
+  const checkFit = async () => {
+    const model = meta.getByText(longModel, { exact: true })
+    expect(await model.evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth &&
+      getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true)
+    expect(await meta.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 24)).toBe(true)
+  }
+  await checkFit()
   await expect(panel).toContainText('结果一句话')
   const records = panel.locator('.tl-box')
   await expect(records).toContainText('做完：验收页：')
@@ -131,6 +140,7 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   await page.getByLabel('输入框').fill(Array.from({ length: 9 }, (_, i) => `第 ${i + 1} 行回复`).join('\n'))
   await page.locator('.send').click({ trial: true })
   await expect(panel).toBeVisible()
+  await checkFit()
   if (evidence) await page.screenshot({ animations: 'disabled', path: path.join(evidence, '03-窄窗口.png') })
   const send = await page.locator('.send').boundingBox()
   const innerHeight = await page.evaluate(() => window.innerHeight)
@@ -149,7 +159,8 @@ test('从真实分身对话派活：活和台账落在分身的文件夹，本�
   const place = { root: tmp('tray-clone'), state: tmp('state') }
   const dir = seedEmployee(place.root, '甲', config({ 名字: '临时甲', 头衔: '盯进度', 主脑: 'claude' }), '我是临时甲。')
   acceptGuard(place, '甲')
-  const { app, page, fake } = await launch({ ...place, env: { CREWDECK_TASKS: '1', FAKE_TASK_PILOT: '1' } })
+  fs.writeFileSync(path.join(dir, '大脑设置.json'), JSON.stringify({ claude: { 模型: 'opus', 思考: 'high' } }))
+  const { app, page, fake } = await launch({ ...place, env: { CREWDECK_TASKS: '1', FAKE_TASK_PILOT: '1', FAKE_CLAUDE_LIST: '1' } })
   run = { app, page, ...place } as Launched
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
@@ -169,12 +180,16 @@ test('从真实分身对话派活：活和台账落在分身的文件夹，本�
   await page.locator('.t-head').click()
   const panel = page.getByRole('complementary', { name: '进度记录' })
   await expect(panel.getByRole('heading')).toHaveText('分身核对')
+  const meta = panel.locator('.progress-meta')
+  await expect(meta).toContainText('Claude Code · Opus 9.1 · 思考 高 ·')
+  fs.writeFileSync(path.join(cloneDir, '大脑设置.json'), JSON.stringify({ claude: { 模型: 'sonnet', 思考: 'low' } }))
   for (const name of ['放行-分身核对']) fs.writeFileSync(path.join(fake.mark, name), '')
   await expect.poll(() => {
     const file = path.join(cloneDir, '活', '台账.json')
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).活[0]?.状态 : ''
   }, { timeout: 20_000 }).toBe('做完')
   await expect(panel.locator('.tl-item').first()).toContainText('做完')
+  await expect(meta).toContainText('Claude Code · Opus 9.1 · 思考 高 ·')
   await page.locator('.row[data-emp="甲"]').click()
   await expect(panel).toHaveCount(0)
 })

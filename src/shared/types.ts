@@ -53,7 +53,7 @@ export interface GuardChange {
 }
 
 export interface SidebarAction {
-  label: '回答' | '验收' | '看一眼' | '入职'
+  label: '回答' | '验收' | '看一眼' | '入职' | '存密钥'
   text: string
   at: number
   seq?: number
@@ -180,6 +180,9 @@ export interface TrayTask {
   进度: string
   /** 交给哪家大脑做（台账里写的；没写就是员工自己的大脑）。 */
   大脑: string
+  模型?: string
+  模型名?: string
+  思考?: string
   /** 开工、结束时间（ISO）；排着、旧账没有开工时间的不带。 */
   开始?: string
   结束?: string
@@ -222,7 +225,7 @@ export type Live = { 员工: string } & (
   | { t: 'info'; info: BrainBadge }
   | { t: 'handover'; request: string }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
-  | { t: 'unseen'; 名单: string[] }
+  | { t: 'unseen'; 名单: string[]; 数目?: Record<string, number> }
   | { t: 'go'; 序号?: number }
   /** Claude Code 简称对应的实际版本更新了（不属于哪个员工，员工 为空）。 */
   | { t: 'model-versions'; 版本: Record<string, string> }
@@ -473,6 +476,8 @@ export interface CrewdeckApi {
   viewing(id: string | undefined, focused: boolean): Promise<void>
   /** 没看的员工。 */
   unseen(): Promise<string[]>
+  /** 每个没看的员工上次看过以后新来几轮（侧栏红色数字）。 */
+  unseenCounts(): Promise<Record<string, number>>
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>

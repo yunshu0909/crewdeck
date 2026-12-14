@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import type { TrayStatus, TrayTask } from '../../shared/types'
+import { effortName, shortName } from './brainChoice'
 
 const LOOK: Record<TrayStatus, { 标签: string; 类: string }> = {
   等你回答: { 标签: '等你回答', 类: 'ask' },
   卡住: { 标签: '卡住', 类: 'bad' },
   被打断: { 标签: '重启打断', 类: 'wait' },
   在做: { 标签: '在做', 类: 'run' },
-  排着: { 标签: '排着', 类: 'wait' },
+  // #104：排着是派出后到大脑起来之间的十来秒，不是排队等名额，写成老板一看就懂的话
+  排着: { 标签: '收到，正在启动', 类: 'wait' },
   等员工定: { 标签: '等员工定', 类: 'wait' },
   做完: { 标签: '做完', 类: 'done' }
 }
@@ -63,7 +65,7 @@ export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
     数('卡住') ? <b key="bad" className="bad">{`卡住 ${数('卡住')}`}</b> : null,
     数('被打断') ? <span key="cut" className="wait">{`重启打断 ${数('被打断')}`}</span> : null,
     数('在做') ? <span key="run">{`在做 ${数('在做')}`}</span> : null,
-    数('排着') ? <span key="wait">{`排着 ${数('排着')}`}</span> : null,
+    数('排着') ? <span key="wait">{`正在启动 ${数('排着')}`}</span> : null,
     数('等员工定') ? <span key="employee">{`等员工定 ${数('等员工定')}`}</span> : null
   ].filter(Boolean)
   return (
@@ -121,6 +123,8 @@ export function ProgressPanel({ task, onClose, onOpen }: {
   onOpen: (href: string) => void
 }) {
   const now = useClock()
+  const model = task.模型 && shortName({ id: task.模型, 名字: task.模型名 || task.模型 })
+  const effort = task.思考 && effortName(task.思考)
   const logs = task.记录.toReversed()
   const inLog = logs[0]?.一句 === task.进度
   const repeatsResult = logs[0]?.一句 === `做完：${task.进度}`
@@ -129,7 +133,15 @@ export function ProgressPanel({ task, onClose, onOpen }: {
       <div className="progress-head">
         <div>
           <h2>{task.标题}</h2>
-          <div className="progress-meta">{task.大脑} · {taskTime(task, now)}</div>
+          <div className="progress-meta">
+            <span>{task.大脑} · </span>
+            {model && <>
+              <span className="progress-model" title={model}>{model}</span>
+              {effort && <span className="progress-effort" title={effort}> · 思考 {effort}</span>}
+              <span> · </span>
+            </>}
+            <span>{taskTime(task, now)}</span>
+          </div>
           {task.验收页 && (
             <button type="button" className="btn primary" onClick={() => onOpen(task.验收页!)}>
               打开验收页 ↗

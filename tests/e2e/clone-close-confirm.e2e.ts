@@ -23,7 +23,7 @@ async function start() {
   const { page } = run
   const profile = page.getByRole('complementary', { name: '员工资料' })
   const openClone = async () => {
-    await row(page, '研发员工').click()
+    await row(page, '研发员工').locator('.name').click()
     await page.locator('.pill').click()
     await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '开分身' }).click()
   }
@@ -86,7 +86,7 @@ test('本人和分身资料里的「关掉」都先问一句', async () => {
   await expect(row(page, '研发员工 · 3')).toHaveCount(0)
 
   // 本人的资料：分身那一行的「关掉」（关掉 3 号后资料面板可能还开着，开着就不再点）
-  await row(page, '研发员工').click()
+  await row(page, '研发员工').locator('.name').click()
   await expect(page.locator('.pill')).toHaveText('研发员工')
   if (!(await profile.isVisible())) await page.locator('.pill').click()
   await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '关掉 研发员工 · 2' }).click()

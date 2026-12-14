@@ -33,7 +33,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(profile.getByRole('heading', { name: '分身' })).toHaveCount(0)
     await profile.getByRole('button', { name: '关上资料' }).click()
     const owner = row('研发员工')
-    await owner.click()
+    await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
     const section = profile.getByRole('region', { name: '分身' })
     const open = section.getByRole('button', { name: '开分身' })
@@ -49,13 +49,13 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(profile.getByRole('button', { name: '删除这个员工' })).toHaveCount(0)
     await profile.getByRole('button', { name: '关上资料' }).click()
 
-    await owner.click()
+    await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
     await open.click()
     await expect(page.locator('.pill')).toContainText('研发员工 · 3')
     const a = row('研发员工 · 2')
     const b = row('研发员工 · 3')
-    await expect(a.locator('.av')).toHaveCSS('width', '32px')
+    await expect(a.locator('.av')).toHaveCSS('width', '22px') // 分身头像 22（#104）
     expect(await a.locator('.av .shape').innerHTML()).toBe(await owner.locator('.av .shape').innerHTML())
     const shortcut = await row('记录员工').getAttribute('data-emp')
     const number = (await page.evaluate(() => window.crewdeck.list())).filter((item) => !item.分身).findIndex((item) => item.id === shortcut) + 1
@@ -71,8 +71,8 @@ for (const theme of ['light', 'dark'] as const) {
     await text.press('Enter')
     // 侧栏先变为忙碌，步骤来自稍后到达的接头事件。弹窗取打开时的快照。
     await expect(page.locator('.typing')).toContainText('第 1 步', { timeout: 20_000 })
-    await expect(a).toContainText(/\d+ 秒/)
-    await owner.click()
+    await expect(a).toContainText(/刚开始|\d+ 分/) // 时长只到分钟（#104）
+    await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
     await expect(section.locator('.profile-clone')).toHaveCount(2)
     await expect(section.locator('.profile-clone').first()).toContainText('正在干活')
@@ -89,7 +89,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(dialog).toContainText('第 1 步')
     await screenshot('03-关闭正在干活的分身')
     await dialog.getByRole('button', { name: '先不关' }).click()
-    await expect(a).toContainText(/\d+ 秒/)
+    await expect(a).toContainText(/刚开始|\d+ 分/) // 时长只到分钟（#104）
+    await wrapper.hover() // 「×」只在悬停或键盘走到时出现，鼠标点过留下的焦点不算（#104）
     await close.click()
     await dialog.getByRole('button', { name: '等它做完再关' }).click()
     await expect(a).toHaveAttribute('title', /做完就关/)

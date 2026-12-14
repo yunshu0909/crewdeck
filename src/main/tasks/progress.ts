@@ -4,11 +4,13 @@ import path from 'node:path'
 import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId, type TrayRecord, type TrayStatus, type TrayTask, type TrayView } from '../../shared/types'
 import { readLog, readTail } from '../conversation/log'
 import { readBook, stuckSince, type TaskBook, type TaskRecord } from './ledger'
+import type { ModelCatalog } from './models'
 import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 const KEEP_REPORTED_PROGRESS_MS = 60_000
 type LiveProgress = {
+  catalog?: Pick<ModelCatalog, 'get'>
   dshStep: (uuid: string) => string | undefined
   now: number
   relatedDirs?: () => string[]
@@ -380,13 +382,21 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
             }]
           : [])
       ]
-  const 大脑 = task.大脑 ?? task.实际大脑 ?? task.会话?.brain
+  const 大脑 = task.大脑 ?? task.实际大脑 ?? task.会话?.brain ?? ownBrain
+  // 点名 Claude 简称时，用这次开工确认的同系列版本，不拿今天的版本补旧活。
+  const resolved = 大脑 === 'claude' && task.模型 && task.实际模型?.startsWith(`claude-${task.模型}-`)
+  const 模型 = resolved ? task.实际模型 : task.模型 ?? task.实际模型
+  const 思考 = task.思考 ?? task.实际思考
+  const 模型名 = 模型 && live?.catalog?.get(大脑)?.find(m => m.id === 模型)?.名字
   return {
     编号: task.编号,
     标题: task.标题,
     状态,
     进度: 一句,
-    大脑: 大脑 ? brainName(大脑) : BRAIN_NAMES[ownBrain],
+    大脑: brainName(大脑),
+    ...(模型 ? { 模型 } : {}),
+    ...(模型名 ? { 模型名 } : {}),
+    ...(模型 && 思考 ? { 思考 } : {}),
     ...(开始 ? { 开始 } : {}),
     ...(结束 ? { 结束 } : {}),
     ...(卡住于 ? { 卡住于 } : {}),

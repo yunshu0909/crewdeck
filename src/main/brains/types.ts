@@ -124,6 +124,8 @@ export interface SendReceipt {
 export interface Brain {
   keyRevision?: number
   readonly id: BrainId
+  /** 发话后接头已经掌握的生效设置，供后台活记账。 */
+  readonly appliedSetting?: BrainSetting
   /** 这一组进程实际连的第三方供应商；官方模型没有这个值。 */
   readonly provider?: string
   /** 这一组进程实际用的原生模型名（第三方时）。 */

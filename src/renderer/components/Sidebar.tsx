@@ -1,20 +1,29 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
 import type { DraftSummary, EmployeeSummary, SidebarAction } from '../../shared/types'
-import { since } from './Timeline'
 import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
-import { actionsFor, rowStatus, useSidebarInfo, workload } from './sidebarModel'
+import { actionsFor, doingLine, rowStatus, shortDuration, useSidebarInfo, workload } from './sidebarModel'
 
-function BusyTime({ work, clone }: { work: ReturnType<typeof workload>; clone?: boolean }) {
+/** 在忙的时长：只到分钟（刚开始 / N 分 / N 小时 / N 天），满 2 小时变橙；半分钟刷新一次就够。 */
+function BusyTime({ work }: { work: ReturnType<typeof workload> }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
   const ms = work.start ? Math.max(0, now - work.start) : 0
+  return <span className={`busy-meta${ms >= 7200000 ? ' long' : ''}`}>{shortDuration(work.start ? ms : undefined)}</span>
+}
+
+/** 名字。分身叫「本人名字 · 2」：名字太长时只截前面，「· 2」总看得见，分得清是哪个分身。 */
+function Name({ e }: { e: EmployeeSummary }) {
+  const tail = e.分身 ? / · \d+$/.exec(e.名字) : null
+  if (!tail) return <span className="name">{e.名字}</span>
   return (
-    <span className={`busy-meta${ms > 7200000 ? ' long' : ''}`}>
-      <i />{!clone && `${work.count} 件 · `}{work.start ? since(ms).replace('分钟', '分') : '—'}
+    <span className="name split">
+      <span className="name-base">{e.名字.slice(0, tail.index)}</span>
+      {/* 序号前面的空格留在文字里：读屏、复制出来还是「研发员工 · 2」 */}
+      <span className="name-tail">{tail[0]}</span>
     </span>
   )
 }
@@ -32,8 +41,10 @@ export function Sidebar(props: {
   /** 正在叫回来：按钮先禁着，防止连点。 */
   addingChief?: boolean
   drafts?: DraftSummary[]
-  /** 有没看的新消息的员工：右边一个主色的点，点开就消失。 */
+  /** 有没看的新消息的员工：名字后面一个红色数字，点开就消失。 */
   unseen?: string[]
+  /** 每人上次看过以后新来几轮；没有数就按 1 显示。 */
+  unseenCounts?: Record<string, number>
   /** 拖完一行：把它插到第 to 位（to 是拖之前在列表里的落点，0 是第一个员工上面）再松手。 */
   onReorder?: (id: string, to: number, group: string[]) => void
 }) {
@@ -53,7 +64,7 @@ export function Sidebar(props: {
   // 提示线是列表里的一条绝对定位细线，跟着滚动；松手永远按最后一帧同一个落点算，不按松手时的旧坐标重算。
   const side = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const press = useRef<{ id: string; pid: number; y: number; moved: boolean; el: HTMLButtonElement } | undefined>(undefined)
+  const press = useRef<{ id: string; pid: number; y: number; moved: boolean; el: HTMLElement } | undefined>(undefined)
   const last = useRef({ x: 0, y: 0 })
   const swallow = useRef<string | undefined>(undefined)
   const [drag, setDrag] = useState<{ id: string }>()
@@ -107,14 +118,14 @@ export function Sidebar(props: {
     const next = spotAt(last.current.y)
     setDrop((cur) => (cur && cur.over === next.over && cur.top === next.top ? cur : next))
   }
-  const onDown = (e: ReactPointerEvent<HTMLButtonElement>, id: string) => {
+  const onDown = (e: ReactPointerEvent<HTMLElement>, id: string) => {
     if (e.button !== 0 || !props.onReorder) return
     swallow.current = undefined // 新的一次按下：上一次拖动留下的「吞一次点击」不再算数
     last.current = { x: e.clientX, y: e.clientY }
     press.current = { id, pid: e.pointerId, y: e.clientY, moved: false, el: e.currentTarget }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
-  const onMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+  const onMove = (e: ReactPointerEvent<HTMLElement>) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
     last.current = { x: e.clientX, y: e.clientY }
@@ -125,7 +136,7 @@ export function Sidebar(props: {
     }
     refreshDrop()
   }
-  const endDrag = (e: ReactPointerEvent<HTMLButtonElement>, commit: boolean) => {
+  const endDrag = (e: ReactPointerEvent<HTMLElement>, commit: boolean) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
     const over = spotAt(e.clientY).over
@@ -187,60 +198,113 @@ export function Sidebar(props: {
       setDrop(undefined)
     }
   })
+  // 从折叠钮按下的这一次：哪怕在钮外面松手，浏览器把点击发给员工行，也不算选人
+  const fromFold = useRef(false)
   const rowCls = (e: EmployeeSummary) =>
     `row emp${e.id === props.sel ? ' sel' : ''}${drag?.id === e.id ? ' dragging' : ''}`
-  const dot = (e: EmployeeSummary) => props.unseen?.includes(e.id) &&
-    <i className={`dot${rowStatus(e).av === 'error' ? ' bad' : ''}`} aria-label="有没看的" />
+  // 未读：名字后面一个红色数字（上次看过以后新来几轮），点开这个员工就没了。不再用小圆点（#104）。
+  const dot = (e: EmployeeSummary) => {
+    // 出错停住、设置有问题：用浅红底的字，和未读的实心红分开；恢复以后再显示未读数字
+    const status = rowStatus(e)
+    if (status.av === 'error') return <i className="row-err">{status.st === '出错了' ? '出错' : status.st}</i>
+    if (!props.unseen?.includes(e.id)) return null
+    const n = props.unseenCounts?.[e.id] ?? 1
+    return <i className="dot badge" aria-label={`${n} 条没看`}>{n > 99 ? '99+' : n}</i>
+  }
 
-  const contents = (e: EmployeeSummary) => {
+  // 一行的内容：第一行 名字 →（折叠钮）→ 未读数字 → 最右边时长；第二行 待命写签名、在忙写「在做 事名 等 N 件」
+  const contents = (e: EmployeeSummary, fold?: ReactElement) => {
     const work = workload(e, info[e.id])
+    const doing = e.分身 ? undefined : doingLine(e)
+    const sig = !e.分身 && !doing ? e.头衔?.trim() : undefined
     return (
       <>
         <Avatar e={e} state={rowStatus(e).av} />
-        <span className="name">{e.名字}</span>
-        {dot(e)}
-        {work.count > 0 && <BusyTime work={work} clone={!!e.分身} />}
+        <span className="row-text">
+          <span className="row-l1">
+            <Name e={e} />
+            {fold}
+            {dot(e)}
+            {work.count > 0 && <BusyTime work={work} />}
+          </span>
+          {doing && (
+            <span className="doing">
+              {/* 满两小时变橙：跟着右边时长一起变，样式里看 .busy-meta.long */}
+              <b>在做</b>
+              <span className="doing-what">{doing.what}</span>
+              {doing.count > 1 && <span className="doing-more">等 {doing.count} 件</span>}
+            </span>
+          )}
+          {sig && <span className="sig">{sig}</span>}
+        </span>
       </>
     )
   }
 
   function renderFamily({ e, clones }: typeof families[number]) {
     const collapsed = folded.includes(e.id)
+    const select = () => {
+      if (fromFold.current) {
+        fromFold.current = false
+        return
+      }
+      if (swallow.current) {
+        const id = swallow.current
+        swallow.current = undefined
+        if (id === e.id) return
+      }
+      props.onSelect(e.id)
+    }
+    // 折叠钮跟在名字后面。行本身不是 <button>（按钮里不能再放按钮），用 role=button 的 div 接点击、键盘和拖动；
+    // 折叠钮自己接点击，按下时不往上传，免得被当成拖动或选中。
+    const fold = clones.length ? (
+      <button type="button" className="fold" aria-expanded={!collapsed}
+        aria-label={collapsed ? '展开分身' : '收起分身'}
+        onPointerDown={(ev) => {
+          ev.stopPropagation()
+          fromFold.current = true
+        }}
+        onClick={(ev) => {
+          ev.stopPropagation()
+          setFolded(ids => collapsed ? ids.filter(id => id !== e.id) : [...ids, e.id])
+        }}>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ transform: collapsed ? 'rotate(-90deg)' : undefined }}>
+          <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    ) : undefined
+    const two = !!(doingLine(e) || e.头衔?.trim())
     return (
       <div className="employee-family" key={e.id}>
-        <button
-          type="button"
-          className={rowCls(e)}
+        <div
+          role="button"
+          tabIndex={0}
+          className={`${rowCls(e)}${two ? '' : ' one'}${props.unseen?.includes(e.id) ? ' unread' : ''}`}
           title={[e.名字, rowStatus(e).st, ...(e.后台在做 ?? [])].filter(Boolean).join(' · ')}
-          onClick={() => {
-            if (swallow.current) {
-              const id = swallow.current
-              swallow.current = undefined
-              if (id === e.id) return
-            }
+          aria-label={[e.名字, rowStatus(e).st].filter(Boolean).join(' · ')}
+          onClick={select}
+          onKeyDown={(ev) => {
+            if (ev.target !== ev.currentTarget || (ev.key !== 'Enter' && ev.key !== ' ')) return
+            ev.preventDefault()
             props.onSelect(e.id)
           }}
-          onPointerDown={(ev) => onDown(ev, e.id)}
+          onPointerDown={(ev) => {
+            fromFold.current = false
+            onDown(ev, e.id)
+          }}
           onPointerMove={onMove}
           onPointerUp={(ev) => endDrag(ev, true)}
           onPointerCancel={(ev) => endDrag(ev, false)}
           onDragStart={(ev) => ev.preventDefault()}
           data-emp={e.id}
         >
-          {contents(e)}
-        </button>
-        {!!clones.length && (
-          <button type="button" className="fold" aria-expanded={!collapsed}
-            aria-label={collapsed ? '展开分身' : '收起分身'}
-            onClick={() => setFolded(ids => collapsed ? ids.filter(id => id !== e.id) : [...ids, e.id])}>
-            {collapsed ? '▸' : '▾'}
-          </button>
-        )}
+          {contents(e, fold)}
+        </div>
         {!!clones.length && !collapsed && (
           <div className="clone-rows">
             {clones.map(clone => (
               <div className="clone-slot" key={clone.id}>
-                <button type="button" className={`${rowCls(clone)} clone-row`} data-emp={clone.id}
+                <button type="button" className={`${rowCls(clone)} one clone-row${props.unseen?.includes(clone.id) ? ' unread' : ''}`} data-emp={clone.id}
                   title={clone.名字 + (clone.分身?.做完就关 ? ' · 做完就关' : '')} onClick={() => props.onSelect(clone.id)}>
                   {contents(clone)}
                 </button>
@@ -258,31 +322,37 @@ export function Sidebar(props: {
     <nav className="side" aria-label="员工" ref={side}>
       <div className="side-top" />
       {chief && (
-        <button type="button" className={`chief emp${chief.id === props.sel ? ' sel' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
-          <Avatar e={chief} state={rowStatus(chief).av} size="big" />
-          <span className="name">{chief.名字}{dot(chief)}</span>
-        </button>
+        <div className="chief-bar">
+          <button type="button" className={`chief one emp${chief.id === props.sel ? ' sel' : ''}${props.unseen?.includes(chief.id) ? ' unread' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
+            <Avatar e={chief} state={rowStatus(chief).av} />
+            <span className="row-text"><span className="row-l1"><span className="name">{chief.名字}</span>{dot(chief)}</span></span>
+          </button>
+          <div className="chief-sep" />
+        </div>
       )}
       <div className="list" ref={list}>
         {drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
         <section aria-label="要你做的">
-          <h2>要你做的<span>{actions.length}</span></h2>
-          <div className="todo-box">
-            {!actions.length && <div className="todo-empty">现在没有要你做的</div>}
-            {actions.map((a, i) => (
-              <button type="button" className={`todo-row${a.employee.id === props.sel ? ' sel' : ''}`}
-                key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
-                <Avatar e={a.employee} size="sm" />
-                <span className="todo-main">
-                  <span className="todo-top">
-                    <span className="todo-name">{a.employee.名字}</span>
-                    <span className={`todo-kind${a.label === '回答' ? ' ask' : ''}`}>{a.label}</span>
+          {actions.length ? (
+            <>
+              <h2>要你做的<span>{actions.length}</span></h2>
+              {actions.map((a, i) => (
+                <button type="button" className={`todo-row${a.employee.id === props.sel ? ' sel' : ''}`}
+                  key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
+                  <Avatar e={a.employee} />
+                  <span className="todo-main">
+                    <span className="todo-top">
+                      <span className="todo-name">{a.employee.名字}</span>
+                      <span className={`todo-kind${a.label === '回答' ? ' ask' : ''}`}>{a.label}</span>
+                    </span>
+                    <span className="todo-what">{a.text}</span>
                   </span>
-                  <span className="todo-what">{a.text}</span>
-                </span>
-              </button>
-            ))}
-          </div>
+                </button>
+              ))}
+            </>
+          ) : (
+            <div className="todo-empty">要你做的<span>没有</span></div>
+          )}
         </section>
         {['在忙', '待命'].map(label => {
           const group = families.filter(f => f.busy === (label === '在忙'))

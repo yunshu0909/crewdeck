@@ -148,7 +148,7 @@ test('L4 重试前已写好新草稿和新附件：停下后还是原样', async
   await expect(L!.page.locator('.att-chip')).toContainText('先写好的附件.txt')
 
   await L!.page.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(L!.page.locator('.row[data-emp="演练员工"] .busy-meta')).toContainText('1 件 ·')
+  await expect(L!.page.locator('.row[data-emp="演练员工"] .busy-meta')).toBeVisible()
   await L!.page.getByLabel('输入框').press('Meta+.')
   await expect(L!.page.locator('.marker').filter({ hasText: '你让它停下了（还没发给大脑）' })).toHaveCount(1)
   await L!.page.waitForTimeout(1000)
@@ -194,7 +194,7 @@ test('L6 重试时只换附件、文字不动：成功后文字和新附件都�
   await expect(L!.page.getByLabel('输入框')).toHaveValue('总结这份附件')
 
   await L!.page.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(L!.page.locator('.row[data-emp="演练员工"] .busy-meta')).toContainText('1 件 ·')
+  await expect(L!.page.locator('.row[data-emp="演练员工"] .busy-meta')).toBeVisible()
   // 趁接话，只把附件换掉，配套的文字不动
   await L!.page.locator('.att-chip .att-x').click()
   const newFile = path.join(L!.root, '换上的附件.txt')

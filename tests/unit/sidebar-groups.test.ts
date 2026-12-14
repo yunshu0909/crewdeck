@@ -9,6 +9,7 @@ import type { EmployeeSummary } from '../../src/shared/types'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
 const relay = {
+  keyCard: () => undefined,
   pendingCards: () => [] as string[],
   status: () => '在干活' as const,
   questionSeq: (): number | undefined => undefined
@@ -113,4 +114,18 @@ it('选择题只显示待答队列指向的那道，打字回答后员工回话�
   expect(read()).toEqual([])
   const next = ask('船身用哪种颜色？')
   expect(read(next.序号)).toMatchObject([{ seq: next.序号, text: '船身用哪种颜色？' }])
+})
+
+it('请存只显示当前卡的名称和变量名，替换不叠加，关掉后从摘要消失', () => {
+  const { place } = fixture()
+  const state = new SidebarState(place, () => false)
+  const card = { id: 'a', name: '语音', variable: 'VOICE_API_KEY', previous: '旧名称', expected: 123 }
+  const read = () => state.read('甲', { ...relay, status: () => '等你确认', keyCard: () => card }).actions
+  expect(read()).toEqual([{ label: '存密钥', text: '语音 · VOICE_API_KEY', at: expect.any(Number) }])
+  card.name = '新语音服务'
+  expect(read().map(a => a.text)).toEqual(['新语音服务 · VOICE_API_KEY'])
+  card.id = 'b'
+  card.variable = 'SPEECH_KEY'
+  expect(read().map(a => a.text)).toEqual(['新语音服务 · SPEECH_KEY'])
+  expect(state.read('甲', relay).actions).toEqual([])
 })
