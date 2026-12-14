@@ -8,6 +8,7 @@ import { type Brain, type BrainEvent, type StartOptions } from '../../src/main/b
 import { findClone } from '../../src/main/clones/store'
 import { appendEntry } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
+import { parsePick } from '../../src/main/provider/guard'
 import { Relay } from '../../src/main/relay'
 import { TaskScheduler } from '../../src/main/tasks/scheduler'
 import { applyDraft, readBook, writeBook } from '../../src/main/tasks/ledger'
@@ -37,10 +38,14 @@ function rehearsal(parent = false, tasks?: TaskScheduler) {
   const startRelay = () => new Relay(place, (id, kind) => {
     let event: (e: BrainEvent) => void = () => undefined
     let handoff = ''
+    let pick: ReturnType<typeof parsePick>
     return {
       id: kind,
+      get provider() { return pick?.providerId },
+      get providerModel() { return pick?.modelName },
       async open() { return { 脑: kind, 程序: '演练', 版本: '', 登录: '演练', 计费: '不知道', 模型: '演练模型' } },
       async start(options: StartOptions) {
+        if (kind === 'claude') pick = parsePick(options.模型)
         openings.push({ id, instructions: options.instructions })
         handoff = options.handoffPending ?? (options.resume ? '' : await options.prepareHandoffIfNew?.() ?? options.handoffIfNew ?? '')
         return { sessionId: options.resume ?? randomUUID(), resumed: !!options.resume }
@@ -91,7 +96,7 @@ function rehearsal(parent = false, tasks?: TaskScheduler) {
     const input = sent.at(-1)!.input
     if (process.env.CREWDECK_CONTINUITY_MEASURE === '1') fs.writeSync(1, '样本 ' + JSON.stringify({
       text, brain: sent.at(-1)!.brain, bytes: Buffer.byteLength(input), ms: performance.now() - before,
-      drafts, fail: !!opts.fail, hits: ['隔日校对', '换脑时新到的材料', '分身已交材料', '官方资料', '隔离资料不得回流', '终端额外完成'].filter(x => input.includes(x))
+      drafts, fail: !!opts.fail, hits: ['隔日校对', '换脑时新到的材料', '分身已交材料', '官方资料', '第三方交付资料', '终端额外完成'].filter(x => input.includes(x))
     }) + '\n')
     return input
   }
@@ -216,20 +221,66 @@ it('用例 10，超额公开缺口，坏源不阻塞普通发话', async () => {
   expect.soft(degraded).toContain('未核实')
 })
 
-it('用例 09，第三方回合无新增历史，回到官方后私密交付也不可查', async () => {
+it.each([['dsh', 'example/private-model'], ['claude', 'deepseek/deepseek-flash']] as const)(
+  '用例 09，%s 第三方回合可查官方历史，回到官方后可查第三方交付', async (kind, model) => {
+    const w = rehearsal()
+    await w.send('演练开始')
+    const clone = w.running.openClone('甲')
+    await w.delivery('官方资料', { id: clone })
+    await w.running.switchBrain('甲', kind, { 模型: model })
+    const thirdParty = await w.send('查工作记录')
+    expect.soft(thirdParty).toContain('官方资料')
+    expect.soft(thirdParty).toContain('工作接续')
+    await w.delivery('第三方交付资料')
+    expect(await w.send('查工作记录', { id: clone })).toContain('第三方交付资料')
+    await w.running.switchBrain('甲', 'codex')
+    const back = await w.send('查工作记录')
+    expect.soft(back).toContain('官方资料')
+    expect.soft(back).toContain('第三方交付资料')
+  })
+
+it('同项目共享后台活不按供应商过滤，本人、分身和换脑后都能接续，旧隔离活不回流', async () => {
   const w = rehearsal()
-  await w.send('演练开始')
+  const book = readBook(w.owner)
+  const done = (标题: string, 大脑: BrainId, 模型?: string) => {
+    const task = applyDraft(book, {
+      操作: '派出', 标题, 大脑, 模型, 交代: '核对演练项目', 目录: w.project, 方式: '只读'
+    }, book.活.length + 1, false)
+    task.实际大脑 = 大脑
+    task.状态 = '做完'
+    task.已交给 = task.子轮
+    task.交代于 = task.结束 = new Date().toISOString()
+    expect(task.接续共享).toBe(true)
+    return task
+  }
+  done('DSH调研任务', 'dsh')
+  done('千帆核对任务', 'dsh', 'baiduqianfan/deepseek-flash')
+  done('DeepSeek点名任务', 'claude', 'deepseek/deepseek-flash')
+  done('Codex对照任务', 'codex')
+  const old = done('隔离期旧任务', 'claude', 'deepseek/deepseek-flash')
+  delete old.接续共享
+  const limited = done('旧限用任务', 'dsh')
+  limited.接续限用 = true
+  delete limited.接续共享
+  delete limited.接续项目
+  writeBook(w.owner, book)
+  const check = (input: string) => {
+    for (const title of ['DSH调研任务', '千帆核对任务', 'DeepSeek点名任务', 'Codex对照任务']) {
+      expect.soft(input).toContain('「' + title + '」台账标记做完')
+    }
+    expect.soft(input).not.toMatch(/隔离期旧任务|旧限用任务/)
+  }
+  check(await w.send('接着上次的工作'))
+  check(await w.send('查工作记录'))
   const clone = w.running.openClone('甲')
-  await w.delivery('官方资料', { id: clone })
-  await w.running.switchBrain('甲', 'dsh', { 模型: 'example/private-model' })
-  const thirdParty = await w.send('查工作记录')
-  expect.soft(thirdParty).not.toContain('官方资料')
-  expect.soft(thirdParty).not.toContain('工作接续')
-  await w.delivery('隔离资料不得回流')
-  await w.running.switchBrain('甲', 'codex')
-  const back = await w.send('查工作记录')
-  expect.soft(back).toContain('官方资料')
-  expect.soft(back).not.toContain('隔离资料不得回流')
+  check(await w.send('查工作记录', { id: clone }))
+  const filtered = await w.send('查工作记录 大脑=dsh', { id: clone })
+  expect.soft(filtered).toContain('DSH调研任务')
+  expect.soft(filtered).toContain('千帆核对任务')
+  expect.soft(filtered).not.toMatch(/DeepSeek点名任务|Codex对照任务|旧限用任务/)
+  await w.running.switchBrain('甲', 'claude', { 模型: 'deepseek/deepseek-flash' })
+  check(await w.send('查接续记录'))
+  expect(w.sent.at(-1)?.brain).toBe('claude')
 })
 
 it('用例 11，父目录不推断项目，明确指定其下的仓库才核对', async () => {
@@ -895,7 +946,7 @@ it('二次打回 01，整轮结束前不可见，提问、分段、末尾和仅�
   expect.soft(sharedFiles(w.owner)).toEqual(saved)
 })
 
-it('二次打回 02，关闭分身和第三方的记忆、进度与链接不得回流，公开轮换脑不丢', async () => {
+it('二次打回 02，第三方分身照常收发记忆和进度，明确限用的资料不回流', async () => {
   const w = rehearsal()
   await w.send('本人开场')
   const id = w.running.openClone('甲')
@@ -905,10 +956,13 @@ it('二次打回 02，关闭分身和第三方的记忆、进度与链接不得�
   const original = sharedFiles(w.owner)
   await w.send('先别和其他分身说', { id, reply: note })
   await w.running.switchBrain(id, 'dsh', { 模型: 'example/private-model' })
-  const external = await w.send('第三方演练', { id, reply: note })
-  expect.soft(supplement(external)).toBe('')
-  expect.soft(w.openings.at(-1)!.instructions).not.toContain('公开周会')
+  await w.send('这次只在本对话用，别和其他分身说', { id, reply: note })
+  expect.soft(w.openings.at(-1)!.instructions).toContain('公开周会')
   expect.soft(sharedFiles(w.owner)).toEqual(original)
+  await w.send('公开更新', { reply: '记住：周三再对账' })
+  expect(await w.send('第三方演练', { id, reply: '记住：第三方记忆\n进度：第三方进展' })).toContain('周三再对账')
+  expect(sharedFiles(w.owner)['MEMORY.md']).toContain('第三方记忆')
+  expect(sharedFiles(w.owner)['记录.md']).toContain('第三方进展')
   await w.running.closeClone(id, 'now')
   const recovered = await w.send('查接续记录')
   expect.soft(recovered).toContain(proof)

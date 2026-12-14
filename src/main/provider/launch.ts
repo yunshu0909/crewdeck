@@ -3,7 +3,28 @@
 // 规则照 CodePal 2.1.19：先清掉父环境里所有会把请求带去别家、换认证、改模型/能力的变量，
 // 再只加这一家的地址、Key、模型；思考等级和上下文/输出上限走 --settings 覆盖。
 
-import type { ProviderPreset, ProviderModel } from './presets'
+import path from 'node:path'
+import { checkPick, PickBlocked, type Pick } from './guard'
+import { PRESETS, type ProviderPreset, type ProviderModel } from './presets'
+import type { ProviderStore } from './store'
+import { ProviderRefused, verifyThirdParty } from './verify'
+
+/** 主对话和独立交接都按本次选择核对，不能借正在运行的会话或默认登录。 */
+export function resolveProviderLaunch(store: ProviderStore | undefined, version: string | undefined, cwd: string, target: Pick, effort?: string) {
+  if (!store) throw new ProviderRefused('第三方接入还没接通，先停住')
+  const preset = PRESETS[target.providerId]
+  const configDir = path.join(store.home, 'claude-home')
+  verifyThirdParty({ version, cwd, configDir, preset })
+  const check = checkPick(store, target)
+  if (!check.ok) throw new PickBlocked(check.reason)
+  const key = store.readKey(target.providerId)
+  if (!key) throw new ProviderRefused('这家的 Key 读不出，没启动')
+  const model = store.modelOf(target.providerId, target.modelName)
+  return {
+    preset, key, model, configDir, keyVersion: store.keyVersionOf(target.providerId),
+    effort: effort && preset.efforts.includes(effort) ? effort : model.effort
+  }
+}
 
 /** 除了通配的 ANTHROPIC_* / CLAUDE_CODE_* 之外还要单独清掉的变量。 */
 const SCRUB_EXTRA = [
@@ -56,7 +77,7 @@ export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset,
   return env
 }
 
-/** 交互启动用的 --settings 覆盖。 */
+/** 单次启动用的 --settings 覆盖。 */
 export function settingsOverlay(preset: ProviderPreset, model: ProviderModel, effort?: string | null): string {
   const env: Record<string, string> = {
     CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(model.contextTokens),

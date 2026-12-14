@@ -3,12 +3,28 @@
 // 核对不了就停第三方入口并说明，不静默继续；官方入口不经过这里，照旧。
 
 import { findSettingsConflicts } from './conflicts'
-import type { ProviderPreset } from './presets'
+import { PRESETS, type ProviderId, type ProviderPreset } from './presets'
+import type { BrainSetting } from '../employees/brain-settings'
 
 /** CodePal 实测过的最低 Claude Code 版本。 */
 export const MIN_CLAUDE_VERSION = '2.1.251'
 
 export class ProviderRefused extends Error {}
+
+// 由员工自己的运行时暂存。只记选择和时间，不持有整份启动参数、对话或 Key。
+export class ProviderVerificationError extends ProviderRefused {
+  private readonly retryAt = Date.now() + 30000
+
+  constructor(message: string, private readonly provider: ProviderId, private readonly model: string, private readonly effort?: string) {
+    super(message)
+  }
+
+  checkRetry(pick: BrainSetting, now = Date.now()): void {
+    if (pick.模型 !== this.model || pick.思考 !== this.effort || now >= this.retryAt) return
+    const seconds = Math.ceil((this.retryAt - now) / 1000)
+    throw new ProviderRefused(`${PRESETS[this.provider].name} 刚才没通过模型核对，这句还没发。可以调整思考档位、换模型，或 ${seconds} 秒后再试。`)
+  }
+}
 
 export function parseVersion(text: string | undefined): string | undefined {
   return /(\d+\.\d+\.\d+)/.exec(String(text || ''))?.[1]

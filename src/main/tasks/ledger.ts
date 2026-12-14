@@ -1,10 +1,11 @@
+import { validCommand, type CommandRecord } from './command-record'
 import { maskFields } from '../api-keys/mask'
 import { restricted, restrictedTask } from '../continuity/sharing'
 import { projectAt } from '../continuity/project'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { redact } from '../conversation/redact'
+import { redact, redactReference } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { TaskSession } from './runner'
 import { LEDGER, type Draft, type TaskMode } from './protocol'
@@ -72,6 +73,8 @@ export interface TaskBook {
   内部已接: number
   已纠正: boolean
   活: TaskRecord[]
+  /** 老版严格校验「活」的每一行，只在同一本账的可选字段里放新类型。 */
+  命令?: CommandRecord[]
   /** 老板最后一句送到这位员工的时间（ISO）；旧台账没有。 */
   老板上次发话?: string
 }
@@ -126,6 +129,15 @@ function valid(x: TaskRecord): boolean {
     (!x.会话 || (typeof x.会话.id === 'string' && KNOWN_BRAINS.includes(x.会话.brain)))
 }
 
+function parseBook(text: string): TaskBook {
+  const x = JSON.parse(text) as TaskBook
+  if (x?.版本 !== 1 || !Array.isArray(x.活) || !x.活.every(valid) ||
+      (x.命令 !== undefined && (!Array.isArray(x.命令) || !x.命令.every(validCommand))) ||
+      !Number.isSafeInteger(x.内部已接) || typeof x.已纠正 !== 'boolean' ||
+      (x.老板上次发话 !== undefined && typeof x.老板上次发话 !== 'string')) throw new Error('台账格式不对')
+  return x
+}
+
 /** 台账缺失是空白，读坏不能以空白覆盖。 */
 export function readBook(dir: string): TaskBook {
   const empty: TaskBook = { 版本: 1, 内部已接: 0, 已纠正: false, 活: [] }
@@ -133,11 +145,7 @@ export function readBook(dir: string): TaskBook {
     const file = safePath(dir, LEDGER)
     const info = fs.lstatSync(file)
     if (!info.isFile() || info.nlink !== 1) throw new Error('台账不是普通文件')
-    const x = JSON.parse(fs.readFileSync(file, 'utf8')) as TaskBook
-    if (x?.版本 !== 1 || !Array.isArray(x.活) || !x.活.every(valid) ||
-        !Number.isSafeInteger(x.内部已接) || typeof x.已纠正 !== 'boolean' ||
-        (x.老板上次发话 !== undefined && typeof x.老板上次发话 !== 'string')) throw new Error('台账格式不对')
-    return x
+    return parseBook(fs.readFileSync(file, 'utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || !fs.existsSync(path.join(dir, '活'))) return empty
     throw error
@@ -155,10 +163,13 @@ export function writeBook(dir: string, book: TaskBook, previous?: TaskBook): voi
       delete task.接续项目
     }
   }
+  const text = JSON.stringify(maskFields(book, 'ledger'), null, 2) + '\n'
+  parseBook(text) // 与 readBook 共用同一条读回路径，验证实际序列化结果。
   const target = safePath(dir, LEDGER, { makeParents: true })
   const tmp = safePath(dir, `活/.台账-${crypto.randomUUID()}.tmp`)
   try {
-    fs.writeFileSync(tmp, JSON.stringify(maskFields(book), null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
+    if (fs.readFileSync(tmp, 'utf8') !== text) throw new Error('台账写入不完整，没覆盖原台账')
     fs.renameSync(tmp, target)
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -196,7 +207,7 @@ export function finishRecord(
   task.内容 = redact(text).slice(0, 4000)
   if (extra.结果) task.结果 = redact(extra.结果).slice(0, 400)
   else delete task.结果
-  if (extra.验收页) task.验收页 = redact(extra.验收页)
+  if (extra.验收页 && redactReference(extra.验收页) === extra.验收页) task.验收页 = extra.验收页
   else delete task.验收页
   noteStage(task, status, at, task.内容)
   task.推断 = inferred || undefined
@@ -260,8 +271,12 @@ export function interruptForRestart(book: TaskBook): boolean {
   return !!interrupted.length
 }
 
+export function nextNumber(book: TaskBook): number {
+  return Math.max(book.活.at(-1)?.编号 ?? 0, book.命令?.at(-1)?.编号 ?? 0) + 1
+}
+
 /** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
-export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString(), work?: string): TaskRecord {
+export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑命令' }>, order: number, capped: boolean, at = new Date().toISOString(), work?: string): TaskRecord {
   // 「等老板定」「进度」「已交代」「做完」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度。
   // 从「被打断」接着说也不是新接活，是这次重启前已经获准的活，照样不占。
   const 被打断续做 = draft.操作 === '接着说' && book.活.some((row) => row.编号 === draft.编号 && row.状态 === '被打断')
@@ -318,7 +333,7 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
     const project = projectAt(draft.目录 ?? work)
     task = {
       ...(project && !capped && !restricted(draft.标题) && !restricted(draft.交代) ? { 接续项目: project.key, 接续共享: true as const } : {}),
-      编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
+      编号: nextNumber(book), UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),
       ...(original ? { 接替: { 编号: original.编号, 子轮: original.子轮 } } : {}),

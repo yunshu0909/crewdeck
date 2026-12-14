@@ -160,8 +160,8 @@ function Row(props: {
         const m = typeof e.内容 === 'string' ? /^(.*?)\s*·\s*交接要点[:：]\s*交接\/(\d{4}-[^/\\]+\.md)$/.exec(e.内容) : null
         if (m && props.onHandoff && m[1]!.startsWith('换成了 ')) {
           const [name] = m[1]!.split(' · ')
-          // 简版外发失败时不能说已交接。原来记录的件数、模型等细节可悬停查看。
-          const note = m[1]!.includes('第三方未收到交接') ? '简版留在本机，第三方未收到交接'
+          // 保留旧记录当时未送达的事实。原来记录的件数、模型等细节可悬停查看。
+          const note = m[1]!.includes('第三方未收到交接') ? '这次交接仅保存在本机'
             : m[1]!.includes('这次用的是简版交接') ? '这次用的是简版交接' : '手上的事已经交接'
           return (
             <div className="marker handoff-card" data-seq={e.序号} title={m[1]}>
@@ -191,6 +191,9 @@ function Row(props: {
 }
 
 export interface LiveView {
+  /** 尚在连接，收到「你」的正式记录或回到空闲即撤下。 */
+  发送预览?: string
+  连接供应商?: string
   text: string
   /** 正在跑的步骤；第：这一轮里它是第几步。 */
   steps: Array<{ itemId: string; 种类: string; 标题: string; 最后一行: string; 开始?: number; 第?: number }>
@@ -236,6 +239,8 @@ function shortLabel(种类: string, 结果?: string): string {
  * （「刚跑完命令 npm test · 第 66 步（已经 8 秒）」）。还没开始做事写「在想」。
  */
 export function doingParts(l: LiveView | undefined, now = Date.now(), side = false): DoingParts {
+  if (l?.连接供应商) return { what: `正在连接 ${l.连接供应商}…`, tail: '' }
+  if (l?.发送预览) return { what: '正在连接', tail: '' }
   const n = l?.n ?? 0
   const step = l?.steps.at(-1)
   // 「进度：」写完以后没再开始新的一步，才算说的是眼下这件事
@@ -743,6 +748,15 @@ export function Timeline(props: {
   }
   detail.对话.forEach((e, i) => {
     flushExtras(e.时间)
+    if (e.类 === '标记' && typeof e.内容 === 'object' && e.内容 && '命令递话' in e.内容) {
+      const note = e.内容.命令递话 as { 主句: string; 后文: string; 失败: boolean }
+      if (typeof note?.主句 === 'string' && typeof note.后文 === 'string') {
+        put('center', `cmd${e.序号}`, <div key={e.序号} className={`command-note${note.失败 ? ' bad' : ''}`} data-seq={e.序号}>
+          <b>{note.主句}</b>{note.后文}
+        </div>, e.时间)
+      }
+      return
+    }
     if (e.分身开场) {
       put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号}>{asText(e.内容)} · {stamp(e.时间)}</div>)
       prevTime = new Date(e.时间).getTime()
@@ -873,6 +887,7 @@ export function Timeline(props: {
   if (!props.working && pending.size > 0 && props.live?.进度) put('side', 'progress-now', <div className="marker progress-now">进度：{props.live.进度}</div>)
   for (const x of extras) put('side', x.key, <div key={x.key} className="extra">{x.node}</div>)
   const step = props.live?.steps.at(-1)
+  const preview = props.live?.发送预览
   return (
     <LinkOwner.Provider value={detail.概要.id}>
       <div className="log" aria-label="对话" ref={box} onScroll={onScroll}>
@@ -891,7 +906,8 @@ export function Timeline(props: {
           {rows}
           {props.working && (
             <>
-              {(prev as Side) !== 'side' && who('live')}
+              {preview && <div className="me" aria-label="正在发送">{preview}</div>}
+              {(preview || (prev as Side) !== 'side') && who('live')}
               {liveText && (
                 <div className="say md live">
                   <Markdown text={liveText} />

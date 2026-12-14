@@ -77,6 +77,26 @@ test('A 草稿没过检查不出卡；交回总管改好后卡才出来、能入
   await expect(card.getByRole('button', { name: '入职' })).toBeEnabled()
 })
 
+test('总管选第三方且未登录官方，草稿没过照常返修，改好才出卡', async () => {
+  const work = path.join(tmp('work'), '笔记')
+  const { page, root } = await setup({
+    CREWDECK_BRAIN_CLAUDE: path.join(REPO, 'tests/fakes/fake-claude-provider.mjs'),
+    FAKE_CLAUDE_LOGIN: 'none', FAKE_BRAIN_FIX_DRAFT: work
+  })
+  page.on('dialog', d => void d.accept())
+  await page.evaluate(() => window.crewdeck.providerSetKey('deepseek', 'sk-' + crypto.randomUUID()))
+  await expect.poll(() => page.evaluate(async () => (await window.crewdeck.providerList()).retesting.length)).toBe(0)
+  await page.locator('.comp .brain').click()
+  await page.getByLabel('模型', { exact: true }).selectOption('deepseek/deepseek-flash')
+  await page.locator('.comp .brain').click()
+  await expect(page.locator('.brain-provider')).toHaveText('DeepSeek')
+  writeDraft(root, '笔记员', { 工作目录: work })
+  await expect(draftCard(page)).toHaveCount(0)
+  await tickWhenIdle()
+  await expect.poll(() => fs.existsSync(work)).toBe(true)
+  await expect(draftCard(page)).toContainText('笔记员', { timeout: 15000 })
+})
+
 test('B 总管一轮没改成功：落一句大白话，不再自动叫，仍不出卡', async () => {
   const { page, root } = await setup()
   writeDraft(root, '笔记员', { 工作目录: path.join(root, '不在') })

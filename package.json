@@ -1,7 +1,7 @@
 {
   "name": "crewdeck",
   "productName": "Crewdeck",
-  "version": "0.9.26",
+  "version": "0.9.27",
   "private": true,
   "description": "Crewdeck：AI 员工办公室。在官方命令行外面加模块，不反代任何产品。",
   "license": "MIT",
@@ -16,6 +16,7 @@
     "build": "electron-vite build",
     "start": "electron out/main/index.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check:quick": "npm run typecheck && vitest run tests/unit/repo-guards.test.ts tests/unit/test-tiers.test.ts",
     "test:unit": "vitest run",
     "test:e2e": "electron-vite build && playwright test",
     "test": "npm run typecheck && vitest run && electron-vite build && playwright test",

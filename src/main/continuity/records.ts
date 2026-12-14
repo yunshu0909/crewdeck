@@ -241,7 +241,6 @@ export function snapshot(place: Place, owner: string, ownerDir: string, receiver
     try {
       for (const task of readBook(source.dir).活) {
         if (task.接续共享 !== true || task.接续项目 !== project.key || restrictedTask(task) || task.停止 || task.状态 === '不做了') continue
-        if ([task.实际大脑, task.会话?.brain, task.大脑].includes('dsh') || task.模型?.includes('/')) continue
         result.facts.push(taskFact(source, task, receiver))
       }
     } catch { result.gap = true }

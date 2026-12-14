@@ -39,7 +39,7 @@ for (const theme of ['light', 'dark'] as const) {
     const model = pop.getByLabel('切换模型')
     const key = 'baiduqianfan/deepseek-v4.1-flash-1017'
     await model.selectOption(key)
-    await expect(pop).toContainText(/单独计费.*只.*对话摘要/)
+    await expect(pop).toContainText(/单独计费.*会收到记忆、共享进展和交接原话/)
     await expect(model.locator('optgroup[label="第三方 · 百度千帆"] option:checked')).toHaveCount(1)
     await expect(model.locator('optgroup[label="官方"]')).toHaveCount(1)
     await pop.getByLabel('切换思考等级').selectOption('high')

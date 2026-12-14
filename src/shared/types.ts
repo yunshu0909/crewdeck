@@ -52,8 +52,25 @@ export interface GuardChange {
   之后?: string
 }
 
+/** 所有需要老板处理的待办事项种类（单一权威登记表：新增种类必须同步在侧栏生产者与呈现表补齐，否则编译与守护单测直接报错）。 */
+export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥'] as const
+export type BossTodoLabel = (typeof BOSS_TODO_LABELS)[number]
+export type BossTodoSource = 'main/sidebar.ts' | 'renderer/components/sidebarModel.ts'
+
+export const BOSS_TODO_META: Record<BossTodoLabel, { tone: 'ask' | 'normal'; source: BossTodoSource }> = {
+  回答: { tone: 'ask', source: 'main/sidebar.ts' },
+  验收: { tone: 'normal', source: 'main/sidebar.ts' },
+  看一眼: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
+  入职: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
+  存密钥: { tone: 'normal', source: 'main/sidebar.ts' }
+}
+
+export function bossTodoClassName(label: BossTodoLabel): string {
+  return BOSS_TODO_META[label].tone === 'ask' ? 'todo-kind ask' : 'todo-kind'
+}
+
 export interface SidebarAction {
-  label: '回答' | '验收' | '看一眼' | '入职' | '存密钥'
+  label: BossTodoLabel
   text: string
   at: number
   seq?: number
@@ -164,7 +181,20 @@ export interface Runtime {
 }
 
 /** 对话页输入框上方「手上的活」托盘：一件后台活一行。 */
-export type TrayStatus = '排着' | '在做' | '等你回答' | '等员工定' | '做完' | '被打断' | '卡住'
+export type CommandStatus = '在跑' | '跑完' | '没过' | '没跑起来' | '被打断' | '停掉'
+export interface CommandProgress {
+  种类: string
+  已过: number
+  没过: number
+  总数?: number
+  失败项: string[]
+  最后一行?: string
+  原因?: string
+  详情?: string
+  退出码?: number
+}
+export type CommandAction = '停掉' | '重跑' | '日志'
+export type TrayStatus = CommandStatus | '排着' | '在做' | '等你回答' | '等员工定' | '做完' | '被打断' | '卡住'
 
 export interface TrayRecord {
   /** ISO 时间。 */
@@ -173,6 +203,7 @@ export interface TrayRecord {
 }
 
 export interface TrayTask {
+  命令?: CommandProgress
   编号: number
   标题: string
   状态: TrayStatus
@@ -216,7 +247,7 @@ export type Live = { 员工: string } & (
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
-  | { t: 'status'; 状态: WorkStatus }
+  | { t: 'status'; 状态: WorkStatus; 发送预览?: string; 连接供应商?: string }
   | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
@@ -454,6 +485,7 @@ export interface CrewdeckApi {
   /** 打开大脑面板时：让现在的大脑重新问一次能选的模型，问完给最新的。 */
   refreshModels(id: string): Promise<Runtime>
   /** 这位员工（含分身）手上的后台活：对话页输入框上方那块托盘。 */
+  command(id: string, number: number, action: CommandAction): Promise<number | undefined>
   progress(id: string): Promise<TrayView>
   sidebar(id: string): Promise<SidebarInfo>
   answer(id: string, 卡: string, a: CardAnswer): Promise<void>

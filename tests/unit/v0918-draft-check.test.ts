@@ -8,6 +8,7 @@ import {
   draftIdentity,
   draftSignature,
   readDraftWatch,
+  writeDraftWatch,
   reminderText,
   type DraftWatchDeps
 } from '../../src/main/employees/draft-watch'
@@ -116,6 +117,16 @@ describe('0.9.18 草稿没过检查：大白话和桌面守卫', () => {
     expect(deskHasWriter([{ 标题: '写字', 交代: '写点东西', 目录: alias }], real, place.root)).toBe(true)
   })
 
+  it('旧版只因第三方暂停的草稿恢复返修，保留之前实际修改次数', async () => {
+    const { place, calls, watch } = setup()
+    draft(place, '笔记员', { 工作目录: path.join(place.root, '不在') })
+    const id = draftIdentity(place, listDrafts(place, BLANK)[0]!)
+    writeDraftWatch(place, { [id]: { 阶段: '空闲', 签名: '旧签名', 改了: 2, 停: true, 已告诉: true, 原因: 'thirdparty' } })
+    await watch.check()
+    expect(calls.remind).toHaveLength(1)
+    expect(readDraftWatch(place)[id]).toMatchObject({ 阶段: '返修中', 改了: 2, 停: false })
+  })
+
   it('提醒和告诉老板的话都带草稿名和大白话；不露原始 JSON 细节', () => {
     const place = tempPlace()
     draft(place, '笔记员', { 工作目录: path.join(place.root, '不在') })
@@ -125,7 +136,6 @@ describe('0.9.18 草稿没过检查：大白话和桌面守卫', () => {
     expect(bossText(d, 'attempts')).toContain('总管改了 3 次')
     expect(bossText(d, 'attempts')).toContain('干活用的文件夹还没建')
     expect(bossText(d, 'unsafe')).toContain('不敢自动让总管改')
-    expect(bossText(d, 'thirdparty')).toContain('第三方模型')
   })
 })
 
@@ -228,12 +238,11 @@ describe('0.9.18 草稿没过检查：返修状态', () => {
     expect(calls.remind).toHaveLength(1)
   })
 
-  it('提醒送不出去：退避 60 秒再试，连 3 次送不出去才说实际原因；第三方模型本地拦住', async () => {
+  it.each(['大脑没登录', '第三方模型重测中'])('提醒送不出去（%s）：退避 60 秒再试，连 3 次送不出去才说实际原因', async (fail) => {
     const place = tempPlace()
     draft(place, '笔记员', { 工作目录: path.join(place.root, '不在') })
     const calls = { remind: 0, note: [] as string[], errors: [] as string[] }
     let now = new Date('2026-12-07T10:00:00Z')
-    let fail = '大脑没登录'
     const watch = new DraftWatch({
       place,
       chiefId: () => '总管',
@@ -269,65 +278,7 @@ describe('0.9.18 草稿没过检查：返修状态', () => {
     await watch.check()
     expect(calls.remind).toBe(3)
     expect(calls.note.join('\n')).toContain('3 次都没送到')
-    expect(calls.note.join('\n')).toContain('大脑没登录')
-
-    // 第三方模型：第一次就本地停下，只落一句原因
-    const p2 = tempPlace()
-    draft(p2, '笔记员', { 工作目录: path.join(p2.root, '不在') })
-    const c2 = { remind: 0, note: [] as string[] }
-    fail = '总管现在用的是第三方模型，草稿内容不自动发过去'
-    const w2 = new DraftWatch({
-      place: p2,
-      chiefId: () => '总管',
-      status: () => '空闲',
-      waiting: () => false,
-      deskBusy: () => false,
-      scan: () => scanDrafts(p2, BLANK),
-      remind: async () => {
-        c2.remind++
-        throw new Error(fail)
-      },
-      note: (_id, text) => {
-        c2.note.push(text)
-      },
-      turnSince: () => ({ started: true, ended: true, stopped: false }),
-      now: () => now,
-      pid: 111
-    })
-    await w2.check()
-    expect(c2.remind).toBe(1)
-    await w2.check()
-    expect(c2.remind).toBe(1)
-    expect(c2.note.join('\n')).toContain('第三方模型')
-    expect(Object.values(readDraftWatch(p2))[0]).toMatchObject({ 停: true, 原因: 'thirdparty' })
-
-    // DeepSeek Harness 可能接了第三方供应商：同样本地拦住
-    const p3 = tempPlace()
-    draft(p3, '笔记员', { 工作目录: path.join(p3.root, '不在') })
-    const c3 = { remind: 0, note: [] as string[] }
-    const w3 = new DraftWatch({
-      place: p3,
-      chiefId: () => '总管',
-      status: () => '空闲',
-      waiting: () => false,
-      deskBusy: () => false,
-      scan: () => scanDrafts(p3, BLANK),
-      remind: async () => {
-        c3.remind++
-        throw new Error('总管现在用的是 DeepSeek Harness（可能接了第三方供应商），草稿内容不自动发过去')
-      },
-      note: (_id, text) => {
-        c3.note.push(text)
-      },
-      turnSince: () => ({ started: true, ended: true, stopped: false }),
-      now: () => now,
-      pid: 111
-    })
-    await w3.check()
-    await w3.check()
-    expect(c3.remind).toBe(1)
-    expect(c3.note.join('\n')).toContain('DeepSeek Harness')
-    expect(Object.values(readDraftWatch(p3))[0]).toMatchObject({ 停: true, 原因: 'thirdparty' })
+    expect(calls.note.join('\n')).toContain(fail)
   })
 
   it('草稿有链接/硬链接/读不出来：不自动返修，直接让老板重做一份干净的', async () => {
@@ -353,12 +304,12 @@ describe('0.9.18 草稿没过检查：返修状态', () => {
     expect(calls.note.join('\n')).not.toContain('重做一份干净的')
   })
 
-  it('发出去后大脑报断网/登录失败：退避 60 秒再试，不算改了草稿', async () => {
+  it.each(['API connection error', 'DeepSeek 的 Key 用不了了', '请求太频繁，稍后再试', '额度用完了'])('发出去后报 %s：退避 60 秒再试，不算改了草稿', async (error) => {
     const { place, calls, watch, make, setNow } = setup()
     draft(place, '笔记员', { 工作目录: path.join(place.root, '不在') })
     await watch.check()
     expect(calls.remind).toHaveLength(1)
-    const next = make({ turnSince: () => ({ started: true, ended: true, stopped: false, error: 'API connection error' }), remind: async (_id, text) => { calls.remind.push(text) } })
+    const next = make({ turnSince: () => ({ started: true, ended: true, stopped: false, error }), remind: async (_id, text) => { calls.remind.push(text) } })
     await next.check()
     const rec = Object.values(readDraftWatch(place))[0]!
     expect(rec).toMatchObject({ 阶段: '空闲', 发不出: 1, 改了: 0, 停: false })
@@ -377,7 +328,7 @@ describe('0.9.18 草稿没过检查：返修状态', () => {
     setNow(new Date('2026-12-07T10:03:03Z'))
     await next.check()
     expect(calls.note.join('\n')).toContain('3 次都没送到')
-    expect(calls.note.join('\n')).toContain('API connection error')
+    expect(calls.note.join('\n')).toContain(error)
   })
 
   it('第三次修改写完才断网：这次修改照算，不算成发送失败再叫第四轮', async () => {

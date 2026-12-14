@@ -1,3 +1,7 @@
+import { maskKeys } from '../api-keys/mask'
+import { commandLog, CommandRun, type CommandLaunch } from './command-runner'
+import { finishCommand, type CommandRecord } from './command-record'
+import type { CommandDraft } from './protocol'
 import { restrictedTask } from '../continuity/sharing'
 import { projectAt } from '../continuity/project'
 import fs from 'node:fs'
@@ -10,7 +14,7 @@ import { FixedBriefError, readFixedBrief } from '../employees/fixed-brief'
 import { tasksEnabled } from './enabled'
 import { childInstructions } from './instructions'
 import {
-  applyDraft, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, stuckSince, writeBook, type TaskBook, type TaskRecord
+  applyDraft, nextNumber, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, stuckSince, writeBook, type TaskBook, type TaskRecord
 } from './ledger'
 import { clearPosts, clearVerdict, POSTS, readPosts, readVerdict } from './protocol'
 import type { TaskRunner } from './runner'
@@ -64,7 +68,7 @@ export interface TaskTurn {
   answeredAt?: string
   /** 老板这一轮答过的问题题面：同轮补写的同一道题算已答，别又挂回托盘。 */
   answeredTexts?: string[]
-  delivered?: { notes: Note[]; tasks: Array<{ uuid: string; step: number }> }
+  delivered?: { notes: Note[]; commands: number[]; tasks: Array<{ uuid: string; step: number }> }
 }
 
 interface TurnResult {
@@ -104,16 +108,19 @@ function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRe
 }
 
 interface Hooks {
+  commandEnv?: (target: TaskTarget) => NodeJS.ProcessEnv
+  commandNote?: (target: TaskTarget, row: CommandRecord) => void
   wake: (target: TaskTarget) => void
   mark: (target: TaskTarget, text: string) => void
   changed?: (target: TaskTarget) => void
   /** 用这位员工认得的保密值再打一遍码（问话题面要进台账）。 */
-  scrub?: (employee: string, text: string) => string
+  scrub?: (employee: string, text: string, mode?: 'reference') => string
 }
 
 export class TaskScheduler {
   private readonly employees = new Map<string, EmployeeTasks>()
   private readonly active = new Map<string, { ref: EmployeeTasks }>()
+  private readonly commands = new Set<CommandRun>()
   private order = 0
   private closing = false
 
@@ -138,10 +145,19 @@ export class TaskScheduler {
     const book = readBook(target.dir)
     // ZCode 下线收尾先做：把旧活标成卡住，再走原来的重启收尾（两步都要跑，不能短路）。收尾改过就一定要落盘。
     const retired = retireZCode(book)
-    const interrupted = interruptForRestart(book)
+    let interrupted = interruptForRestart(book)
+    for (const row of book.命令 ?? []) {
+      if (row.状态 !== '在跑' || row.进程组) continue
+      finishCommand(row, '被打断')
+      interrupted = true
+    }
     const entry: EmployeeTasks = { target, identity, book, notes: [], recoveryPending: retired || interrupted }
     this.employees.set(target.employee, entry)
     this.saveRecovery(entry)
+    // 收尾也算在跑，和本次新开的命令一起等。收干净前不开放重跑、不叫员工。
+    for (const row of book.命令 ?? []) {
+      if (row.状态 === '在跑' && row.进程组) this.trackCommand(entry, structuredClone(row))
+    }
     return entry
   }
 
@@ -250,6 +266,10 @@ export class TaskScheduler {
     this.hooks.changed?.(ref.target)
   }
 
+  hasCommandResult(turn: TaskTurn): boolean {
+    return !!turn.ref.book.命令?.some(c => c.待递话)
+  }
+
   context(turn: TaskTurn): string {
     const { ref } = turn
     if (ref.turn !== turn || !this.usable(ref) || (turn.origin !== 'user' && turn.origin !== 'internal')) return ''
@@ -264,12 +284,15 @@ export class TaskScheduler {
       turn.restricted = true
       return true
     })
+    const commands = turn.origin === 'internal' ? (ref.book.命令 ?? []).filter(c => c.待递话) : []
+    // 命令输出只供交稿会话使用，不能作为本人或其他分身接续工作时的共享资料。
+    if (commands.length) turn.restricted = true
     const notes = [...ref.notes]
     turn.delivered = {
-      notes,
+      notes, commands: commands.map(c => c.编号),
       tasks: visible.filter(needsEmployee).map((task) => ({ uuid: task.UUID, step: task.子轮 }))
     }
-    if (!visible.length && !notes.length) return ''
+    if (!visible.length && !notes.length && !commands.length) return ''
     const lines = visible.map((t) => [
       `「${t.标题}」${t.状态}（编号 ${t.编号}，只在稿件里用，对老板说事名）`,
       t.目录 && `目录 ${t.目录}`,
@@ -281,6 +304,7 @@ export class TaskScheduler {
       t.重启前?.题面 && `重启前的题面：${t.重启前.题面}`,
       t.重启前?.待续 && `${restartReplyLabel(t.重启前)}：${t.重启前.待续.slice(0, 360)}`
     ].filter(Boolean).join(' · '))
+    lines.push(...commands.map(c => c.待递话!))
     lines.push(...notes.map((n) => (n.attempted ? '上次可能已给过你 · ' : '') + n.text))
     const historical = ref.book.活.length - tasks.length
     if (historical) lines.push(`另有 ${historical} 件已结束，需要时自己查台账`)
@@ -302,9 +326,14 @@ export class TaskScheduler {
     const followUp: string[] = []
     // 老板发话那一轮看到了被打断的活、却没顺手安排：收轮再叫一次内部轮
     const arrange: string[] = []
-    if (delivered.tasks.length) {
+    if (delivered.tasks.length || delivered.commands.length) {
       const at = new Date().toISOString()
       this.edit(ref, (book) => {
+        if (normal) for (const row of book.命令 ?? []) {
+          if (!delivered.commands.includes(row.编号)) continue
+          delete row.待递话
+          row.交代于 = at
+        }
         for (const { uuid, step } of delivered.tasks) {
           const task = book.活.find((t) => t.UUID === uuid)
           if (!task || task.子轮 !== step || !needsEmployee(task)) continue
@@ -399,7 +428,7 @@ export class TaskScheduler {
           draft = { ...draft, 结果: this.hooks.scrub?.(ref.target.employee, draft.结果) ?? draft.结果 }
           // 验收页路径里带保密值的，不落盘、不存改坏的路径：退回让他换个文件名
           if (draft.验收页) {
-            const scrubbed = this.hooks.scrub?.(ref.target.employee, draft.验收页) ?? draft.验收页
+            const scrubbed = this.hooks.scrub?.(ref.target.employee, draft.验收页, 'reference') ?? draft.验收页
             if (scrubbed !== draft.验收页) {
               const name = ref.book.活.find((t) => t.编号 === n)?.标题 ?? `编号 ${n} 的活`
               errors.push(redact(`「${name}」没标成做完：验收页路径里像有保密值，换个文件名再投`))
@@ -424,6 +453,11 @@ export class TaskScheduler {
           }
         }
         try {
+          if (draft.操作 === '跑命令') {
+            this.launchCommand(ref, draft)
+            accepted = true
+            continue
+          }
           let writtenAt = new Date().toISOString()
           try { writtenAt = fs.statSync(path.join(ref.target.dir, POSTS, submitted.file)).mtime.toISOString() } catch { /* 用现在 */ }
           // 已交代记收轮这一刻：员工常先写稿再说汇报，记稿件时刻会让老板中途插话就提前收起
@@ -448,7 +482,7 @@ export class TaskScheduler {
           }
           if (draft.操作 === '派出') accepted = true
         } catch (error) {
-          const name = draft.操作 === '派出' ? draft.标题 : ref.book.活.find((t) => t.编号 === draft.编号)?.标题 ?? `编号 ${draft.编号} 的活`
+          const name = draft.操作 === '派出' || draft.操作 === '跑命令' ? draft.标题 : ref.book.活.find((t) => t.编号 === draft.编号)?.标题 ?? `编号 ${draft.编号} 的活`
           const reason = (error as NodeJS.ErrnoException).code ? '台账暂时存不下' : (error as Error).message
           const what = { 等老板定: '没标成等老板定', 进度: '进度没记上', 已交代: '没标成已交代', 做完: '没标成做完' }[draft.操作 as string] ?? '没派出去'
           errors.push(redact(`「${name}」${what}：${reason}`))
@@ -514,8 +548,11 @@ export class TaskScheduler {
         const ref = this.ensure(target)
         // 落盘失败时不叫：磁盘上还是重启前的样子，先别让员工按没存下的状态做事
         if (ref.recoveryPending) continue
+        for (const row of ref.book.命令 ?? []) {
+          if (row.待递话 && !row.已记) this.recordCommand(ref, row)
+        }
         // 还挂着「还没向老板交代」的也叫：重开前安排的补报轮可能没跑成
-        if (ref.book.活.some((task) => this.undelivered(task) || task.未交代 || task.状态 === '被打断')) this.hooks.wake(target)
+        if (ref.book.命令?.some(c => c.待递话) || ref.book.活.some((task) => this.undelivered(task) || task.未交代 || task.状态 === '被打断')) this.hooks.wake(target)
       } catch {
         this.hooks.mark(target, '后台活的重启记录暂时读不了')
       }
@@ -601,7 +638,7 @@ export class TaskScheduler {
     }
   }
 
-  /** 侧栏只算还在跑的（排队、在做），等员工回答的归员工自己处理。 */
+  /** 侧栏算在跑的命令和后台活（排队、在做），等员工回答的归员工自己处理。 */
   count(employee: string): number {
     return this.summary(employee).件数
   }
@@ -625,7 +662,11 @@ export class TaskScheduler {
     const ref = this.employees.get(employee)
     if (!ref || !this.usable(ref)) return { 件数: 0, 在做: [] }
     const live = ref.book.活.filter((t) => t.状态 === '排队' || t.状态 === '在做')
-    return { 件数: live.length, 在做: live.filter((t) => t.状态 === '在做').map((t) => t.标题) }
+    const commands = (ref.book.命令 ?? []).filter(c => c.状态 === '在跑')
+    const 在做 = [...live.filter(t => t.状态 === '在做'), ...commands]
+      .sort((a, b) => a.编号 - b.编号)
+      .map(t => '种类' in t ? `${t.种类} · ${t.标题}` : t.标题)
+    return { 件数: live.length + commands.length, 在做 }
   }
 
   /** 手上还有没结束的活（排队、在做、等员工回答、卡住都要留着入口）：删本人前用。 */
@@ -664,6 +705,7 @@ export class TaskScheduler {
   }
 
   occupied(employee: string): boolean {
+    if (this.runningCommand(employee)) return true
     if ([...this.active.values()].some(({ ref }) => ref.target.employee === employee)) return true
     const ref = this.employees.get(employee)
     return !!ref && this.usable(ref) && ref.book.活.some((t) => t.状态 === '排队' || t.状态 === '在做')
@@ -682,10 +724,107 @@ export class TaskScheduler {
         if (task.状态 === '排队' || task.状态 === '在做') pending.add(task.UUID)
       }
     }
-    return pending.size
+    return pending.size + this.commands.size
   }
 
-  stopTaking(): void { this.closing = true }
+  async stopTaking(): Promise<void> {
+    this.closing = true
+    await Promise.all([...this.commands].map(c => c.stop('被打断')))
+  }
+
+  runningCommand(employee: string): boolean {
+    return [...this.commands].some(c => c.employee === employee)
+  }
+
+  async stopCloneCommands(employee: string) {
+    await Promise.all([...this.commands].filter(c => c.employee === employee).map(c => c.stop('关分身')))
+  }
+
+  /** 窗口只能指定本会话的编号，不能传入要执行的脚本或目录。 */
+  async commandAction(target: TaskTarget, number: number, action: '停掉' | '重跑') {
+    if (this.closing || !tasksEnabled(target.brain)) throw new Error('员工已换')
+    const { employee } = target
+    // 启动时配置不可用的员工可能未载入。只在缺席时补读，已有会话不能换成同名的新员工。
+    const ref = this.employees.get(employee) ?? this.ensure(target)
+    if (ref.target.dir !== target.dir || !this.usable(ref)) throw new Error('员工已换')
+    const row = ref.book.命令?.find(c => c.编号 === number)
+    if (!row) throw new Error('找不到这条命令')
+    if (action === '停掉') {
+      const run = [...this.commands].find(c => c.employee === employee && c.row.编号 === number)
+      if (!run) throw new Error('命令已结束')
+      await run.stop('停掉')
+      return
+    }
+    if (action !== '重跑' || (row.状态 !== '停掉' && row.状态 !== '被打断')) throw new Error('这条命令不能重跑')
+    const id = this.launchCommand(ref, { ...row, 操作: '跑命令' })
+    this.hooks.changed?.(ref.target)
+    return id
+  }
+
+  private recordCommand(ref: EmployeeTasks, row: CommandRecord) {
+    if (!this.hooks.commandNote) return
+    try {
+      this.hooks.commandNote(ref.target, row)
+      this.edit(ref, book => { book.命令!.find(c => c.编号 === row.编号)!.已记 = true })
+    } catch {
+      this.hooks.mark(ref.target, '命令的递话暂时存不下')
+    }
+  }
+
+  private launchCommand(ref: EmployeeTasks, draft: CommandDraft) {
+    const { employee, dir, work } = ref.target
+    const 目录 = draft.目录 ?? work
+    if (!目录) throw new Error('找不到员工的工作目录，请写上目录')
+    const scrub = (s: string) => this.hooks.scrub?.(employee, s) ?? maskKeys(s)
+    if (scrub(draft.命令) !== draft.命令 || scrub(目录) !== 目录) {
+      throw new Error('命令或目录含保密值，请改用 $变量名')
+    }
+    const env = this.hooks.commandEnv?.(ref.target) ?? process.env
+    const 编号 = nextNumber(ref.book)
+    const 开始 = new Date().toISOString()
+    const row: CommandRecord = {
+      类型: '命令', 编号, 种类: scrub(draft.种类), 标题: scrub(draft.标题), 命令: draft.命令, 目录, 开始,
+      日志路径: path.join(dir, commandLog(编号)), 状态: '在跑', 已过: 0, 没过: 0, 失败项: [], 记录: [{ 时间: 开始, 一句: '开跑' }]
+    }
+    // 先落账才启动。运行中的计数保存在独立对象，其他投稿引起的台账写入不提前发布它。
+    this.edit(ref, book => {
+      const list = book.命令 ??= []
+      list.push(structuredClone(row))
+    })
+    this.trackCommand(ref, row, { dir, env, scrub })
+    return 编号
+  }
+
+  private trackCommand(ref: EmployeeTasks, row: CommandRecord, launch?: CommandLaunch) {
+    const { 编号 } = row
+    const save = (register = false) => {
+      if (!this.live(ref)) return false
+      try {
+        this.edit(ref, book => {
+          const index = book.命令!.findIndex(c => c.编号 === 编号)
+          book.命令![index] = structuredClone(row)
+        })
+      } catch {
+        if (row.状态 === '在跑') return false
+        // 保留已经拿到的结果，下次能写入时一起存。绝不因为存储错误重新执行。
+        Object.assign(ref.book.命令!.find(c => c.编号 === 编号)!, row)
+        this.hooks.mark(ref.target, '命令的结果暂时存不下')
+      }
+      if (register) return true
+      if (!this.closing && row.待递话) {
+        this.recordCommand(ref, row)
+        this.hooks.wake(ref.target)
+      }
+      this.hooks.changed?.(ref.target)
+      return true
+    }
+    const run = new CommandRun(ref.target.employee, row, save, launch)
+    this.commands.add(run)
+    void run.done.then(() => {
+      this.commands.delete(run)
+      save()
+    })
+  }
 
   private pump(): void {
     if (this.closing || !this.runner.ready()) return
@@ -776,6 +915,7 @@ export class TaskScheduler {
       update((task) => {
         if (pendingModel) Object.assign(task, pendingModel)
         if (result?.session) task.会话 = result.session
+        else if (result?.normal) delete task.会话
         if (task.停止) {
           // 只在确认退出时免汇报：接头还没确认退出，照样叫员工去告诉老板
           stopTold = !!task.交代于 && !!result?.exited

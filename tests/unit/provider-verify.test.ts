@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MIN_CLAUDE_VERSION, ProviderRefused, compareVersions, modelMatches, parseVersion, requireCliVersion, verifyThirdParty } from '../../src/main/provider/verify'
+import { MIN_CLAUDE_VERSION, ProviderRefused, ProviderVerificationError, compareVersions, modelMatches, parseVersion, requireCliVersion, verifyThirdParty } from '../../src/main/provider/verify'
 import { PRESETS } from '../../src/main/provider/presets'
 import { ProviderStore } from '../../src/main/provider/store'
 import { checkPick, parsePick } from '../../src/main/provider/guard'
@@ -43,6 +43,17 @@ describe('第三方接入 · 启动前核对', () => {
 })
 
 describe('第三方接入 · 发送前核对选择', () => {
+  it('核对失败仅拦同一模型和档位的立即重试，提示不延长等待，稍后可重新核对', () => {
+    const pick = { 模型: 'deepseek/deepseek-flash', 思考: 'max' }
+    const failure = new ProviderVerificationError('核对超时', 'deepseek', pick.模型, pick.思考)
+    const now = Date.now()
+    expect(() => failure.checkRetry(pick, now)).toThrow(/DeepSeek.*秒后/)
+    expect(() => failure.checkRetry({ ...pick, 思考: 'high' }, now)).not.toThrow()
+    expect(() => failure.checkRetry({ ...pick, 模型: 'deepseek/deepseek-v4-pro' }, now)).not.toThrow()
+    expect(() => failure.checkRetry(pick, now + 20000)).toThrow(/DeepSeek.*秒后/)
+    expect(() => failure.checkRetry(pick, now + 30000)).not.toThrow()
+  })
+
   it('只把已知供应商的两段值当第三方项，官方简称不碰', () => {
     expect(parsePick('deepseek/deepseek-flash')).toEqual({ providerId: 'deepseek', modelName: 'deepseek-flash' })
     expect(parsePick('zhipu-coding/glm-5.3')).toEqual({ providerId: 'zhipu-coding', modelName: 'glm-5.3' })

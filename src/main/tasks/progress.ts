@@ -5,6 +5,7 @@ import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId, type TrayRecord, type Tr
 import { readLog, readTail } from '../conversation/log'
 import { readBook, stuckSince, type TaskBook, type TaskRecord } from './ledger'
 import type { ModelCatalog } from './models'
+import { commandTray } from './command-record'
 import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
@@ -18,7 +19,7 @@ type LiveProgress = {
 }
 const FILE_LINE = /(?:^|[\s（(【「：:=])((?:~\/|\/)[^\s，。；、）)】」'"]+)/g
 const URL_LINE = /https?:\/\/[^\s，。；、）)】」'"]+/g
-const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 被打断: 2, 在做: 3, 等员工定: 4, 排着: 5, 做完: 6 }
+const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 被打断: 2, 在做: 3, 等员工定: 4, 排着: 5, 做完: 6, 在跑: 3, 跑完: 6, 没过: 6, 没跑起来: 6, 停掉: 6 }
 /** 只读末尾这一段：托盘要的是最新进度，长活不用整份档案都读。 */
 const TAIL_BYTES = 512 * 1024
 const firstSeen = new Map<string, string | undefined>()
@@ -434,10 +435,15 @@ export function readTray(dir: string, ownBrain: BrainId, work?: string, live?: L
   // 新账有「老板上次发话」就只认它：排队消息记的是老板写下它的时刻，不能拿送达入档的更晚时间盖掉。
   // 旧账没这个字段，才回主对话里找他最后一句。
   const bossAt = book.老板上次发话 ?? lastBossAt(dir)
+  const commands = (book.命令 ?? [])
+    .filter(row => !row.交代于 || !bossAt || bossAt < row.交代于)
+    .map(commandTray)
+  const rank = (t: TrayTask) => t.命令 && t.状态 !== '在跑' ? 6 : ORDER[t.状态]
   const tasks = book.活
     .map((task) => trayTask(dir, task, ownBrain, bossAt, work, live))
     .filter((task): task is TrayTask => !!task)
-    .sort((a, b) => (ORDER[a.状态] - ORDER[b.状态]) || (a.编号 - b.编号))
+    .concat(commands)
+    .sort((a, b) => (rank(a) - rank(b)) || (a.编号 - b.编号))
   // 同一员工的发话只影响「待验收」，不替另一段对话收起整行。没有候选项就不读其他台账。
   const completed = tasks.filter(task => task.状态 === '做完' && task.验收页)
   if (completed.length) {

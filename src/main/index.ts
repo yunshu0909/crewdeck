@@ -9,13 +9,13 @@ import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
-import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
+import { checkUnpackagedIsolation, crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, shortHome, stateRoot, type Place } from './paths'
 import { missingModules } from '../shared/skills'
 import { scanCatalog } from './skills/catalog'
 import * as service from './service'
 import { evidenceVersion, findClone, isClone, listClones } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
-import { envFor } from './employees/extras'
+import { employeeEnvironment } from './employees/environment'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { imageTarget, isLinkedImage } from './open-image'
 import { sniffImage } from './brains/attach'
@@ -23,7 +23,6 @@ import { linkKind } from '../shared/markdown'
 import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
 import { CodexBrain } from './brains/codex'
 import { employeeIdentity } from './brains/current'
-import { receiptsDir, withReceipts } from './usage/receipts'
 import { DshBrain, dshPatch } from './brains/dsh'
 import { AgyBrain } from './brains/agy'
 import { agyUsageRoot } from './usage/agy'
@@ -37,7 +36,7 @@ import { ClaudeBrain } from './brains/claude'
 import { dropZCodeState } from './cleanup'
 import fs from 'node:fs'
 import os from 'node:os'
-import { locateProgram } from './brains/locate'
+import { brainEnv, locateProgram } from './brains/locate'
 import { BrainAccess } from './brains/access'
 import { BrainRefresh } from './brains/refresh'
 import { ClaudeModels } from './brains/claude-models'
@@ -55,6 +54,8 @@ import { Routines, routineEnded } from './routines/scheduler'
 import { deskHasWriter, DraftWatch } from './employees/draft-watch'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
+import { commandNote } from './tasks/command-record'
+import { commandHandler } from './tasks/command-action'
 import { TaskScheduler } from './tasks/scheduler'
 import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
@@ -154,8 +155,9 @@ function spawnUsageScan(): Promise<ScanResult | undefined> {
   })
 }
 
-if (TEST && (!process.env.CREWDECK_HOME?.trim() || !process.env.CREWDECK_STATE?.trim())) {
-  console.error('测试模式必须同时设 CREWDECK_HOME 和 CREWDECK_STATE，免得碰到真数据')
+const isolationProblem = checkUnpackagedIsolation({ isPackaged: app.isPackaged })
+if (isolationProblem) {
+  console.error(isolationProblem)
   process.exit(2)
 }
 
@@ -186,14 +188,6 @@ if (!app.requestSingleInstanceLock()) {
 /** 窗口底色（设计规范的 --win）：浅色 #f5f3ee，深色 #17181a。 */
 function windowColor(): string {
   return nativeTheme.shouldUseDarkColors ? '#17181a' : '#f5f3ee'
-}
-
-/** 只在家目录真的是路径前缀时才缩成 ~（别把路径中间的 /Users/… 也换掉）。 */
-function shortHome(p: string): string {
-  const home = os.homedir()
-  if (p === home) return '~'
-  if (p.startsWith(home + path.sep)) return `~${p.slice(home.length)}`
-  return p
 }
 
 function start(keys: ApiKeys): void {
@@ -244,22 +238,7 @@ function start(keys: ApiKeys): void {
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
   const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
-    // 员工.json 给这个大脑写的环境变量（只收路径，比如换成 Codex 时用另一套 Shipwright 设置）；你过目过才生效
-    let env: NodeJS.ProcessEnv = process.env
-    let receipts: string | undefined
-    let ownDirs: string[] = []
-    try {
-      const rec = service.assertUsable(place, employee)
-      if (rec.config) env = envFor(rec.config, b, process.env)
-      // 分身的审核员回执记在分身自己的身份下；读的时候再并回本人。
-      receipts = receiptsDir(place, employeeIdentity(rec.dir))
-      ownDirs = [...new Set([rec.dir, ...(rec.clone?.ownerDir ? [rec.clone.ownerDir] : [])])]
-    } catch (err) {
-      if (isClone(employee)) throw err
-      env = process.env
-    }
-    // 用量回执目录（#54）：员工另起的审核员靠它记到这位员工名下；外面继承来的同名变量一律不带
-    env = { ...withReceipts(env, receipts), ...keys.environment() }
+    let { env, ownDirs } = employeeEnvironment(place, keys, employee, b)
     const track = (brain: Brain) => Object.assign(brain, { keyRevision: keys.revision })
     // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
     if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
@@ -505,7 +484,7 @@ function start(keys: ApiKeys): void {
     return { ...now, 列表: [...now.列表, ...thirdChoices()], 版本: { ...modelVersions.get(), ...now.版本 } }
   }
   const trayHooks: { activity?: (employee: string) => void } = {}
-  const scrubHooks: { f?: (employee: string, text: string) => string } = {}
+  const scrubHooks: { f?: Relay['scrubFor'] } = {}
   const progressHooks: { f?: (employee: string, uuid: string, rows: Array<{ 时间: string; 一句: string }>) => void } = {}
   const taskRunner = new TaskRunner(place, makeBrain, {
     now: () => nowOverride ?? Date.now(), usage, claudeModels: () => claudeModels.get(),
@@ -514,7 +493,12 @@ function start(keys: ApiKeys): void {
     catalog: modelCatalog,
     askClaude: () => claudeModels.refresh()
   })
-  const tasks = new TaskScheduler(taskRunner, {
+  const tasks: TaskScheduler = new TaskScheduler(taskRunner, {
+    commandEnv: ({ employee }) => {
+      const rec = service.assertUsable(place, employee)
+      return brainEnv(employeeEnvironment(place, keys, employee, relay.effective(rec).脑).env)
+    },
+    commandNote: ({ employee }, row) => relay.commandNote(employee, commandNote(row, nameOf(employee))),
     wake: ({ employee }) => {
       try {
         relay.notifyTask(employee, '你的后台活有新消息')
@@ -530,7 +514,7 @@ function start(keys: ApiKeys): void {
         console.error(`[crewdeck] 派活回执没存下：${(err as Error).message}`)
       }
     },
-    scrub: (employee, text) => scrubHooks.f?.(employee, text) ?? text,
+    scrub: (employee, text, mode) => scrubHooks.f?.(employee, text, mode) ?? text,
     changed: ({ employee, brain }) => {
       if (tasksEnabled(brain)) {
         const { 件数, 在做 } = tasks.summary(employee)
@@ -590,7 +574,7 @@ function start(keys: ApiKeys): void {
     }
   }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
-  scrubHooks.f = (employee, text) => relay.scrubFor(employee, text)
+  scrubHooks.f = relay.scrubFor.bind(relay)
 
   // 对话页输入框上方的「手上的活」：按员工文件夹现读（总管、普通员工、分身都一样）。
   // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
@@ -805,7 +789,7 @@ function start(keys: ApiKeys): void {
     quitting = true
     clearInterval(versionTimer)
     clearInterval(stuckReminderTimer)
-    tasks.stopTaking()
+    const commandsStopped = tasks.stopTaking()
     relay.shutdown()
     usage.stop()
     usagePage.stop()
@@ -814,7 +798,7 @@ function start(keys: ApiKeys): void {
     if (childBusy.length || cleaning) {
       ev.preventDefault()
       closing = true
-      void taskRunner.shutdown().finally(() => {
+      void Promise.allSettled([commandsStopped, taskRunner.shutdown()]).finally(() => {
         closing = false
         app.quit()
       })
@@ -972,6 +956,10 @@ function start(keys: ApiKeys): void {
     const err = await shell.openPath(file)
     return err ? { 打不开: err } : { ok: true }
   })
+  handle('crewdeck:command', commandHandler(place, relay, tasks, target => {
+    if (TEST) logOpen({ 种类: '访达', 目标: target })
+    else shell.showItemInFolder(target)
+  }))
   handle('crewdeck:progress', (id) => {
     if (!tasksOn()) return { 任务: [] }
     const rec = conversationRecord(place, String(id))
@@ -1159,7 +1147,7 @@ function start(keys: ApiKeys): void {
   handle('crewdeck:provider-set-key', async (id, key) => {
     if (!isProviderId(id)) throw new Error('不认识的供应商')
     if (providerRetesting.has(id)) throw new Error('这家正在重测，等它测完再换 Key')
-    const busy = relay.providerBusy(id)
+    const busy = [...new Set([...relay.providerBusy(id), ...taskRunner.providerBusy(id)])]
     if (busy.length) throw new Error(`还有 ${busy.length} 位员工正在用这家，等这一轮结束再换 Key（不会中途把他们的内容换给别家）`)
     providerStore.setKey(id, String(key ?? ''))
     // 旧进程还能发旧 Key 的请求：先停掉实际连这家的所有运行时，再自动重测。

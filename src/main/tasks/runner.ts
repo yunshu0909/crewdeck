@@ -8,8 +8,9 @@ import { fitClaudePick, type ClaudeChoices } from '../brains/claude-models'
 import { currentBrain, employeeIdentity } from '../brains/current'
 import { appendEntry, lastSeq, readLog, readTail } from '../conversation/log'
 import { redact } from '../conversation/redact'
+import { PRESETS } from '../provider/presets'
 import { parsePick } from '../provider/guard'
-import { readBrainSettings, type BrainSetting } from '../employees/brain-settings'
+import { brainSettingsProblem, readBrainSettings, type BrainSetting } from '../employees/brain-settings'
 import { safePath } from '../employees/writer'
 import { resolveWorkDir, type Place } from '../paths'
 import { assertUsable } from '../service'
@@ -88,6 +89,7 @@ export interface TaskRunResult {
 export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess, token?: string) => Brain
 
 interface Lane {
+  provider?: string
   keyRevision?: number
   employee: string
   token: string
@@ -265,6 +267,11 @@ export class TaskRunner {
     return levels.length ? fit(head, '它可选的等级：', levels) : `${head}${where}${fix}它没报可选的等级。`
   }
 
+  providerBusy(providerId: string): string[] {
+    return [...this.lanes.values()].filter(lane => lane.provider === providerId && lane.releaseAt === undefined)
+      .map(lane => lane.employee)
+  }
+
   keysPending(revision: number) {
     return [...this.lanes.values()].some(lane => !lane.draining && lane.keyRevision !== undefined && lane.keyRevision < revision)
   }
@@ -280,10 +287,17 @@ export class TaskRunner {
     if (!this.enabled(kind)) return
     // 派活点名了模型就用点名的（只写模型时等级照那家自己的设置，不搬面板里给别的模型选的等级）；没点名跟面板
     const named: BrainSetting | undefined = input.模型 ? { 模型: input.模型, ...(input.思考 ? { 思考: input.思考 } : {}) } : undefined
-    const pick = named ?? readBrainSettings(employee.dir)[kind] ?? {}
+    const readPick = () => {
+      if (named) return named
+      const problem = kind === 'claude' && brainSettingsProblem(employee.dir)
+      if (problem) throw new Error(problem)
+      return readBrainSettings(employee.dir)[kind] ?? {}
+    }
+    const pick = readPick()
+    const provider = kind === 'claude' ? parsePick(pick.模型) : undefined
     // 交给别的大脑的活：没点名就每次开工前都核一遍面板选了模型，没选就停下说清，不悄悄用它的默认模型
     const unpicked = kind !== primary && !pick.模型
-    const stale = !!input.resume && input.resume.brain !== kind
+    const stale = !!input.resume && (input.resume.brain !== kind || !!provider)
 
     const work = input.cwd ?? resolveWorkDir(employee.config!.工作目录, this.place.root)
     if (!work || !fs.existsSync(work) || !fs.statSync(work).isDirectory()) throw new Error(input.cwd ? `这件活的目录不存在：${input.cwd}` : '工作目录不存在')
@@ -344,6 +358,7 @@ export class TaskRunner {
       finish(next)
     }
     const lane: Lane = {
+      provider: provider?.providerId,
       employee: input.employee,
       token,
       remind: () => { if (sameEmployee()) input.remind?.() },
@@ -499,7 +514,6 @@ export class TaskRunner {
     const launch = async () => {
       // 按「原会话接不上」处理：调度会带上原交代新开一段，还算同一件事
       if (unpicked) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
-      if (kind === 'claude' && parsePick(pick.模型)) throw new Error('第三方模型一期不接后台活，先切成官方模型再派')
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
       brain = this.make(input.employee, kind, watched, token)
       lane.keyRevision = brain.keyRevision
@@ -507,11 +521,11 @@ export class TaskRunner {
       const info = await brain.open()
       noteInfo(info)
       if (result) return
-      if (info.登录 === '没登录') throw new Error('大脑没有登录')
+      if (!provider && info.登录 === '没登录') throw new Error('大脑没有登录')
       const resume = input.resume?.id
       const attach = await brain.start({
-        // 点名的模型核过列表才设（发话前那一步），开会话时不带
-        cwd: work, instructions: redact(input.instructions), ...(named ? {} : pick),
+        // 第三方必须在启动时就选对供应商，Claude 接头会核对可用性及实际模型。官方点名仍在发话前核列表。
+        cwd: work, instructions: redact(input.instructions), ...(named && !provider ? {} : pick),
         ...(resume ? { resume, requireResume: resume, confirmResume: true } : {})
       })
       if (result) return
@@ -529,13 +543,16 @@ export class TaskRunner {
       // 设不上就不发话，不悄悄落回各家默认模型（曾因此走了别的计费账户）。
       // 发话前读最新的面板设置：接头启动这一会儿里改选了也跟上
       if (brain.setTurnSettings) {
-        const latest = named ?? readBrainSettings(employee.dir)[kind] ?? {}
+        const latest = readPick()
+        if (provider && latest.思考 && !PRESETS[provider.providerId].efforts.includes(latest.思考)) {
+          throw new Error(`${PRESETS[provider.providerId].name} 不支持思考等级 ${latest.思考}，这件没开工`)
+        }
         // 启动这一会儿面板里把模型清空了：交给别的大脑的活照样不接（不落回它的默认模型）
         if (!named && kind !== primary && !latest.模型) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
         const noList = () => new Error(`这次没拿到 ${BRAIN_NAMES[kind]} 的可选模型列表，派活点名的模型 ${named!.模型} 核不了，这件没开工；过一会儿再派，或者交给别的大脑`)
         let claude = kind === 'claude' && this.claudeModels ? this.claudeModels() : undefined
         // 点名了 Claude 的模型、却从没问到过它的列表（比如 Crewdeck 开着时才装好 Claude Code）：先问一次，问不到才按兜底那几个核
-        if (named && claude && !claude.问到 && this.askClaude) {
+        if (named && !provider && claude && !claude.问到 && this.askClaude) {
           await this.askClaude().catch(() => undefined)
           if (result) return
           claude = this.claudeModels!()
@@ -581,8 +598,9 @@ export class TaskRunner {
       if (answer.状态 !== '完成') {
         for (const text of partial.values()) if (text.trim()) log('员工', `${text}（没说完）`)
         if (!sent) log('标记', '开始')
-        // Antigravity 的额度、登录说法和另外三家不同（刷新时间来自 agy usage）：先按它译好再记，另外三家照旧
-        const why = answer.错误 && kind === 'agy' ? friendlyBrainError(answer.错误, { 脑: 'agy' }) : answer.错误
+        // 先按实际接入翻译，避免第三方认证失败被说成需要登录官方账号。
+        const why = answer.错误 && (provider || kind === 'agy')
+          ? friendlyBrainError(answer.错误, { 脑: kind, 供应商: provider && PRESETS[provider.providerId].name }) : answer.错误
         log('标记', `这一轮没做成：${why ?? '子活已停下'}`)
       }
       log('标记', '结束')
@@ -593,7 +611,8 @@ export class TaskRunner {
         : sameEmployee() ? readLog(dir).entries.filter((e) => e.序号 > start) : []
       return {
         normal: answer.状态 === '完成' && sameEmployee(),
-        session,
+        // 第三方 Claude 不保存转录，续做要带原交代重开，不能把这个号交给官方。
+        session: provider ? undefined : session,
         outcome: turnOutcome(round) ?? { 结果: '出错停住', 一句: answer.错误 ?? '子活没正常收尾' },
         text: String(round.findLast((e) => e.类 === '员工')?.内容 ?? ''),
         exited,

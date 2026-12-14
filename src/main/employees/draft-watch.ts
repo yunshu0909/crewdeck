@@ -4,7 +4,7 @@ import { resolveWorkDir, rootKey, type Place } from '../paths'
 import { draftsDir, plainProblems, type DraftSummary } from './drafts'
 
 // 总管起草的员工没过检查：不先给老板看「入职」卡，把没过的地方自动交回总管改。
-// 只有总管真改了几次还不过、或者碰上链接/第三方模型这类不能自动改的，才在对话里用大白话告诉老板。
+// 只有总管真改了几次还不过、或者碰上链接这类不能自动改的，才在对话里用大白话告诉老板。
 // 次数按草稿文件夹的真实身份记（同一块盘上改名不变，删掉重建算新的），存在 Crewdeck 自己的状态目录里。
 
 export const DRAFT_WATCH_FILE = '草稿检查.json'
@@ -78,7 +78,13 @@ export function readDraftWatch(place: Place): DraftWatchState {
   const mine = Object.hasOwn(all, key) ? all[key] : undefined
   if (!mine || typeof mine !== 'object' || Array.isArray(mine)) return {}
   const out: DraftWatchState = {}
-  for (const [id, x] of Object.entries(mine as Record<string, unknown>)) if (valid(x)) out[id] = { ...x }
+  for (const [id, x] of Object.entries(mine as Record<string, unknown>)) {
+    if (!valid(x)) continue
+    // 旧版只因供应商暂停的草稿可以继续改，保留之前实际修改的次数。
+    out[id] = x.原因 === 'thirdparty'
+      ? { 阶段: '空闲', 签名: x.签名, 改了: x.改了, 停: false }
+      : { ...x }
+  }
   return out
 }
 
@@ -164,7 +170,7 @@ export function deskHasWriter(
 const unsafeProblem = (p: string): boolean => /草稿里有链接|草稿文件夹是一个链接|硬链接/.test(p) || /^读不出来：/.test(p)
 
 /** 发送后大脑报的连接/登录类失败：不是草稿改不动，退避一下再试。 */
-const transientError = (text: string): boolean => /连接|网络|登录|API|connection|unauthorized|认证|限流|额度|超时|timeout/i.test(text)
+const transientError = (text: string): boolean => /连接|网络|登录|API|connection|unauthorized|认证|Key 用不了|请求太频繁|限流|额度|超时|timeout/i.test(text)
 
 export function reminderText(drafts: DraftSummary[]): string {
   const list = drafts
@@ -183,7 +189,6 @@ export function bossText(d: DraftSummary, stop: DraftStop, why?: string): string
   if (stop === 'unsafe') return `草稿${name}里有链接或读不出来的东西（${plain}）。Crewdeck 不敢自动让总管改，怕碰到草稿外面的文件。先不放入职卡；你跟总管说一声，让它重做一份干净的。`
   if (stop === 'attempts') return `草稿${name}总管改了 ${DRAFT_ATTEMPT_LIMIT} 次，还是没过检查：${plain}。先不放入职卡；要接着弄就跟总管说一声，或者先不招这个员工。`
   if (stop === 'sendfail') return `草稿${name}没过检查，Crewdeck 提醒了总管 ${DRAFT_ATTEMPT_LIMIT} 次都没送到（${why ?? '原因不明'}）。先不放入职卡；你跟总管说一声，让它自己改。`
-  if (stop === 'thirdparty') return `总管现在接的模型不能自动发草稿内容（${why ?? '第三方模型'}）。草稿${name}还有：${plain}。先不放入职卡；你跟总管说一声，让它自己改。`
   return `草稿${name}总管这一轮没改成功，还是没过检查：${plain}。先不放入职卡；要接着弄就跟总管说一声。`
 }
 
@@ -373,17 +378,11 @@ export class DraftWatch {
         await this.deps.remind(chief, reminderText(remind.map(({ d }) => d)), note)
       } catch (err) {
         const why = (err as Error).message || '原因不明'
-        const third = /第三方|不自动发/.test(why)
         for (const { rec } of remind) {
           rec.阶段 = '空闲'
           delete rec.进程
           rec.发不出 = (rec.发不出 ?? 0) + 1
-          if (third) {
-            rec.停 = true
-            rec.原因 = 'thirdparty'
-            rec.已告诉 = false
-            rec.为什么 = why.length > 80 ? `${why.slice(0, 78)}…` : why
-          } else if (rec.发不出 >= DRAFT_ATTEMPT_LIMIT) {
+          if (rec.发不出 >= DRAFT_ATTEMPT_LIMIT) {
             rec.停 = true
             rec.原因 = 'sendfail'
             rec.已告诉 = false

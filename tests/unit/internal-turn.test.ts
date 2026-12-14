@@ -6,13 +6,21 @@ import type { BrainId } from '../../src/shared/types'
 import { appendEntry, readLog } from '../../src/main/conversation/log'
 import { routineEnded } from '../../src/main/routines/scheduler'
 import { listMemory } from '../../src/main/memory/store'
+import { writeBrainSetting } from '../../src/main/employees/brain-settings'
+import { parsePick } from '../../src/main/provider/guard'
 import { acceptGuard } from '../../src/main/employees/guard'
 import * as taskCapability from '../../src/main/tasks/enabled'
 import { Relay, type LiveEvent } from '../../src/main/relay'
+import { findClone } from '../../src/main/clones/store'
+import { TaskScheduler } from '../../src/main/tasks/scheduler'
+import { readBook } from '../../src/main/tasks/ledger'
+import { until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
 class FakeBrain implements Brain {
   messages: string[] = []
+  provider?: string
+  providerModel?: string
   answers: AskAnswer[] = []
   /** 下一次 send 直接抛这个错（测内部轮失败时原文留档）。 */
   failNext?: Error
@@ -22,6 +30,9 @@ class FakeBrain implements Brain {
     return { 脑: this.id, 程序: 'fake', 版本: 'test', 登录: '已登录', 计费: '不知道' }
   }
   async start(opts: Parameters<Brain['start']>[0]) {
+    const target = parsePick(opts.模型)
+    this.provider = target?.providerId
+    this.providerModel = target?.modelName
     return { sessionId: opts.resume ?? 'main-session', resumed: !!opts.resume }
   }
   async send(text: string) {
@@ -54,7 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function setup(on = true, kind: BrainId = 'claude') {
+function setup(on = true, kind: BrainId = 'claude', opts?: ConstructorParameters<typeof Relay>[3]) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.stubEnv('CREWDECK_TASKS', on ? '1' : '0')
   const place = tempPlace()
@@ -62,7 +73,7 @@ function setup(on = true, kind: BrainId = 'claude') {
   acceptGuard(place, '甲')
   const brain = new FakeBrain(kind)
   const events: LiveEvent[] = []
-  const r = relay = new Relay(place, () => brain, (_, event) => events.push(event))
+  const r = relay = new Relay(place, () => brain, (_, event) => events.push(event), opts)
   // 可选调用使旧版跑到用户可见的断言，而非在红灯时因接口尚未实现而退出。
   const notify = (text: string) => (r as Relay & { notifyTask?: (id: string, text: string) => void }).notifyTask?.('甲', text)
   const inbox = path.join(dir, '活', '内部轮.jsonl')
@@ -75,6 +86,30 @@ function setup(on = true, kind: BrainId = 'claude') {
   }
   return { r, dir, place, brain, events, inbox, log, tick, notify, oldQuestion }
 }
+
+it.each([
+  ['API Error: 401 invalid x-api-key', 'DeepSeek 的 Key'],
+  ['429 rate limit exceeded', '请求太频繁'],
+  ['余额不足', '额度用完了']
+])('第三方后台唤醒失败（%s）不循环，恢复后原结果带上一次，仍可再次唤醒', async (error, why) => {
+  const { r, dir, brain, notify, tick, inbox } = setup()
+  writeBrainSetting(dir, 'claude', { 模型: 'deepseek/deepseek-flash' })
+  brain.failNext = new Error(error)
+  notify('后台核对完毕')
+  await tick(3000)
+  expect(r.status('甲')).toBe('空闲')
+  expect(fs.readFileSync(inbox, 'utf8')).toContain(why)
+  await tick(120000)
+  expect(brain.messages).toHaveLength(0)
+  await r.send('甲', '继续核对')
+  expect(brain.messages[0]).toContain('后台核对完毕')
+  brain.finish()
+  notify('第二份也好了')
+  await tick()
+  expect(brain.messages[1]).toContain('第二份也好了')
+  expect(brain.messages[1]).not.toContain('后台核对完毕')
+  brain.finish()
+})
 
 it('空闲时合送通知，静默不打未看点，内部半截与过程只留脱敏档案', async () => {
   const { r, brain, log, events, notify, inbox, place, tick } = setup()
@@ -346,4 +381,119 @@ it('限用通知和末尾的限制都不能通过内部轮记到共用目录，�
   brain.say('记住：公开星图')
   brain.finish()
   expect(listMemory(dir).map(row => row.一句话)).toEqual(['公开星图'])
+})
+
+function commandRelay() {
+  const tasks = new TaskScheduler({ ready: () => false, run: vi.fn(), stop: vi.fn() }, {
+    wake: ({ employee }) => relay?.notifyTask(employee, '你的后台活有新消息'),
+    mark: vi.fn(),
+    commandEnv: ({ dir }) => ({ HOME: dir, PATH: '/bin:/usr/bin' })
+  })
+  const f = setup(true, 'claude', { tasks, trash: async () => {} })
+  fs.mkdirSync(path.join(f.place.root, '项目'), { recursive: true })
+  const post = (dir: string, cmd: string, helper = false) => {
+    const drafts: unknown[] = [{ 版本: 1, 操作: '跑命令', 种类: '测试', 标题: '临时', 目录: f.place.state, 命令: cmd }]
+    if (helper) drafts.push({ 版本: 1, 操作: '派出', 标题: '晚来的帮手', 交代: '检查', 方式: '只读' })
+    drafts.forEach((d, i) => fs.writeFileSync(path.join(dir, '活/投稿', i + '.json'), JSON.stringify(d)))
+  }
+  return { ...f, tasks, post }
+}
+
+it('第三方员工交跑命令，结束后在同一模型收到输出并接着干，结果只递一次', async () => {
+  const { r, brain, dir, tasks, post, log } = commandRelay()
+  vi.useRealTimers()
+  writeBrainSetting(dir, 'claude', { 模型: 'deepseek/deepseek-flash' })
+  try {
+    await r.send('甲', '核对清单')
+    fs.mkdirSync(path.join(dir, '活/投稿'), { recursive: true })
+    post(dir, 'echo 已核对七项')
+    brain.finish()
+    const command = () => readBook(dir).命令?.[0]
+    expect(command()?.状态).toBe('在跑')
+    await until(() => brain.messages.length >= 2)
+    expect(command()).toMatchObject({ 状态: '跑完', 退出码: 0 })
+    expect(brain).toMatchObject({ provider: 'deepseek', providerModel: 'deepseek-flash' })
+    expect(brain.messages[1]).toMatch(/Crewdeck 内部轮[\s\S]*测试 · 临时[\s\S]*已核对七项[\s\S]*接着干/)
+    brain.say('七项都通过了。')
+    brain.finish()
+    expect(log().filter(e => e.类 === '员工').at(-1)?.内容).toBe('七项都通过了。')
+    expect(command()?.交代于).toBeTruthy()
+    expect(command()?.待递话).toBeUndefined()
+    await r.send('甲', '继续')
+    expect(brain.messages[2]).not.toContain('已核对七项')
+    brain.finish()
+  } finally {
+    await tasks.stopTaking()
+  }
+}, 15000)
+
+it('R11 关分身等旧命令退出时，轮次收尾不能再接新命令和帮手活', async () => {
+  const { r, brain, place, tasks, post } = commandRelay()
+  vi.useRealTimers()
+  const id = r.openClone('甲')
+  const { dir } = findClone(place, id)
+  const pid = (name: string) => Number(fs.readFileSync(path.join(place.state, name), 'utf8'))
+  const alive = (id: number) => { try { process.kill(id, 0); return true } catch { return false } }
+  try {
+    await r.send(id, '跑一条')
+    post(dir, `echo $$ >leader; /bin/zsh -c 'trap "" TERM; echo $$ >child; exec /bin/sleep 30' & wait`)
+    brain.finish()
+    await until(() => fs.existsSync(path.join(place.state, 'child')) && pid('child') > 1)
+    await r.send(id, '再派两件')
+    const closing = r.closeClone(id, 'now')
+    await until(() => !alive(pid('leader')))
+    expect(alive(pid('child'))).toBe(true)
+    post(dir, 'echo $$ >late; sleep 30', true)
+    brain.finish()
+    expect(await closing).toEqual({ 状态: '已关' })
+    expect(alive(-pid('leader'))).toBe(false)
+    expect.soft(tasks.runningCommand(id)).toBe(false)
+    expect.soft(tasks.busy()).not.toContain(id)
+    expect.soft(readBook(dir).活).toHaveLength(0)
+    expect.soft(readBook(dir).命令).toHaveLength(1)
+    expect(fs.existsSync(path.join(place.state, 'late'))).toBe(false)
+  } finally {
+    await tasks.stopTaking()
+  }
+})
+
+it('R11 删除本人已锁住分身时，即便大脑尚未停止也不接收尾稿', async () => {
+  const { r, brain, place, tasks, post } = commandRelay()
+  vi.useRealTimers()
+  const id = r.openClone('甲')
+  const { dir } = findClone(place, id)
+  try {
+    await r.send(id, '派两件')
+    post(dir, 'echo $$ >late; sleep 30', true)
+    const removing = r.remove('甲', [id])
+    expect(r.isRemoving(id)).toBe(true)
+    brain.finish()
+    await removing
+    expect.soft(tasks.busy()).not.toContain(id)
+    expect.soft(readBook(dir).活).toHaveLength(0)
+    expect(readBook(dir).命令 ?? []).toHaveLength(0)
+  } finally {
+    await tasks.stopTaking()
+  }
+})
+
+it('R7 命令结束两秒内插入普通消息，不附通知占位，下一内部轮仍只收一次结果', async () => {
+  const { r, dir, brain, tasks, post, tick } = commandRelay()
+  try {
+    await r.send('甲', '跑一次')
+    post(dir, 'echo verified')
+    brain.finish()
+    await vi.waitFor(() => expect(tasks.runningCommand('甲')).toBe(false), { timeout: 5000 })
+    expect(readBook(dir).命令?.[0]?.状态).toBe('跑完')
+    await r.submit('甲', '随便问一句')
+    expect.soft(brain.messages[1]).toBe('随便问一句')
+    brain.finish()
+    await tick()
+    expect(brain.messages[2]).toMatch(/Crewdeck 内部轮[\s\S]*跑完：通过[\s\S]*verified/)
+    brain.finish()
+    await tick()
+    expect(brain.messages).toHaveLength(3)
+  } finally {
+    await tasks.stopTaking()
+  }
 })

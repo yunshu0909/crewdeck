@@ -1,6 +1,6 @@
 import { KeyCard } from './components/KeyCard'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type TrayView } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
 import type { Transfer } from './components/brainChoice'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
@@ -12,12 +12,11 @@ import { dropPreview, toPending, type PendingFile } from './components/Attachmen
 import { DraftView } from './components/DraftView'
 import { DraftCard, GuardCard, RawSteps } from './components/Cards'
 import { Sheet } from './components/Overlays'
-import { isChoice } from './components/Timeline'
 import type { CardContent } from './components/ApprovalCard'
 import type { SendFile } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
-import { ProgressPanel, ProgressTray } from './components/ProgressTray'
-import { Timeline, type LiveView } from './components/Timeline'
+import { ProgressPanel, ProgressTray, useTaskTray } from './components/ProgressTray'
+import { isChoice, Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
 import { linkKind } from '../shared/markdown'
@@ -135,16 +134,10 @@ export function App() {
   const pendingBrainSettings = useRef(new Map<string, Promise<void>>())
   const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({})
   const [lives, setLives] = useState<Record<string, LiveView>>({})
-  // 对话页输入框上方的「手上的活」：主进程按员工现读台账和帮手记录，这里只存最近一次
-  const [trays, setTrays] = useState<Record<string, TrayView>>({})
-  // 面板只记哪段对话的哪件活，标题和进度始终取这一刻的托盘。
-  const [selectedTask, setSelectedTask] = useState<{ who: string; id: number }>()
-  const activeTask = sel && selectedTask?.who === sel
-    ? trays[sel]?.任务.find(t => t.编号 === selectedTask.id)
-    : undefined
-  useEffect(() => {
-    if (selectedTask && !activeTask) setSelectedTask(undefined)
-  }, [selectedTask, activeTask])
+  // 现在选中的是谁（异步做完的事据此判断还该不该落到窗口上）
+  const selNow = useRef<string | undefined>(undefined)
+  selNow.current = sel
+  const { trays, setTrays, activeTask, setSelectedTask, onCommand } = useTaskTray(api, sel, selNow)
   // 每个员工一份没发出去的草稿，切走再回来还在
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   // 每个员工等着发的附件，也是切走再回来还在
@@ -274,7 +267,6 @@ export function App() {
     api.detail(id).then((d) => setDetail((old) => keepEarlier(old, d)), () => undefined)
   }, [panel, sel])
 
-  // 主进程推来的实时消息：只落到它说的那个员工
   useEffect(() => {
     return api.onLive((l: Live) => {
       const id = l.员工
@@ -285,6 +277,7 @@ export function App() {
         })
       } else if (l.t === 'entry') {
         setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === l.entry.序号) ? { ...d, 对话: [...d.对话, l.entry] } : d))
+        if (l.entry.类 === '你') setLives(m => m[id]?.发送预览 ? { ...m, [id]: { ...m[id], 发送预览: undefined } } : m)
         if (l.entry.类 === '员工') setLives((m) => ({ ...m, [id]: { ...m[id], text: '', steps: m[id]?.steps ?? [] } }))
         if (l.entry.类 === '过程') {
           const c = l.entry.内容 as { 步骤号?: string; 种类?: string; 标题?: string; 结果?: string }
@@ -326,8 +319,9 @@ export function App() {
         setLives((m) => ({ ...m, [id]: { ...m[id], text: m[id]?.text ?? '', steps: (m[id]?.steps ?? []).map((s) => (s.itemId === l.itemId && lastLine ? { ...s, 最后一行: lastLine.slice(0, 120) } : s)) } }))
       } else if (l.t === 'status') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态 } : e)))
+        if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 连接供应商: l.连接供应商 } }))
+        else setLives(m => m[id]?.连接供应商 ? { ...m, [id]: { ...m[id], 连接供应商: undefined } } : m)
         if (l.状态 === '空闲') {
-          setLives((m) => ({ ...m, [id]: { text: '', steps: [] } }))
           rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
           if (id === chiefId.current) {
             // 只有总管自己停手才动草稿卡：别的员工干完不能打断你正在点的「入职」
@@ -414,9 +408,6 @@ export function App() {
     },
     [emps, refreshList]
   )
-  // 现在选中的是谁（异步做完的事据此判断还该不该落到窗口上）
-  const selNow = useRef<string | undefined>(undefined)
-  selNow.current = sel
   closedClone.current = (id, owner) => {
     setEmps((list) => list.filter((e) => e.id !== id))
     setSel((current) => current === id ? owner : current)
@@ -1109,7 +1100,9 @@ export function App() {
       </div>
       {activeTask && summary && detail?.概要.id === summary.id && (
         <ProgressPanel
-          key={activeTask.编号}
+          key={`${summary.id}-${activeTask.编号}`}
+          name={summary.名字}
+          onCommand={onCommand}
           task={activeTask}
           onClose={() => setSelectedTask(undefined)}
           onOpen={(href) => void api.openLink(href, summary.id)}

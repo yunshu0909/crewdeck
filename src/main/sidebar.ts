@@ -114,6 +114,10 @@ export class SidebarState {
     if (rec.clone && boss) this.rememberSpeech(owner, boss)
     out.spoke = Math.max(boss, this.cloneSpeech.get(owner) ?? 0)
     const work = resolveWorkDir(config.工作目录, this.place.root)
+    for (const command of book.命令 ?? []) {
+      const start = time(command.开始)
+      if (command.状态 === '在跑' && start) out.background = Math.min(out.background ?? Infinity, start)
+    }
     for (const task of book.活) {
       if (task.状态 === '在做') {
         const start = time(firstTime(dir, task) ?? task.经过?.find(r => r.状态 === '在做')?.时间)

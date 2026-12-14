@@ -85,18 +85,19 @@ export function ApiKeysTab() {
             <span className="ak-tail">{keyTail(row.tail)}</span>
             {row.pending && <span className="ak-pending">闲下来时接上</span>}
             <span className="ak-by">{row.by ? row.by + '请你存的' : '你加的'}</span>
-            {row.unreadable
+            {row.unreadable && !row.missing
               ? <button className="danger" disabled={busy} onClick={() => void change({ action: 'retry', variable: row.variable })}>读不出，点重试</button>
               : <div className="ak-actions">
                 <button disabled={busy} onClick={() => reset(replacing ? undefined : row)}>{replacing ? '收起' : '换密钥'}</button>
-                <button disabled={busy} className="danger" onClick={() => { reset(); setRemove(row) }}>删除</button>
+                <button disabled={busy} className="danger" onClick={() => { reset(); setRemove(row) }}>{row.missing ? '移除失效登记' : '删除'}</button>
               </div>}
+            {row.missing && <span role="alert">钥匙串里已找不到这把密钥（登记已失效）</span>}
           </div>
           {replacing && <form onSubmit={save} autoComplete="off">{input}{submit}</form>}
           {remove?.variable === row.variable && <div className="ak-confirm">
-            删除后，员工闲下来就不能再用这把密钥了。
+            {remove.missing ? '只移除这条失效登记，之后可以重新添加。' : '删除后，员工闲下来就不能再用这把密钥了。'}
             <button disabled={busy} onClick={() => reset()}>取消</button>
-            <button className="danger" disabled={busy} onClick={() => void change({ action: 'delete', variable: remove.variable, expected: remove.time })}>确认删除</button>
+            <button className="danger" disabled={busy} onClick={() => void change({ action: 'delete', variable: remove.variable, expected: remove.time })}>{remove.missing ? '确认移除' : '确认删除'}</button>
           </div>}
         </div>
       })}</div>}

@@ -45,6 +45,7 @@ function switchEntries(entries: LogEntry[]) {
   const at = entries.findLastIndex((e) => e.类 === '标记' && (e.交接起点 !== undefined ||
     (typeof e.内容 === 'string' && /^换成了 /.test(e.内容))))
   const boundary = entries[at]
+  // 兼容旧版隔离期的记录，只从隔离结束后的对话接续。
   const lastExternal = entries.findLast((e, i) => e.外部模型 === true && delivered(e, i, entries))
   const cutoff = Math.max(boundary?.交接起点 ?? boundary?.序号 ?? 0, lastExternal?.序号 ?? 0)
   return { boundary, lastExternal, entries: entries.filter((e) => e.序号 > cutoff) }
@@ -71,20 +72,20 @@ function delivered(entry: LogEntry, at: number, entries: LogEntry[]): boolean {
 
 type WriteDraft = (prompt: string) => Promise<string | undefined>
 
-export function prepareSwitchHandoff(o: HandoffOptions, options: { external?: boolean; fromExternal?: boolean; carryPrior?: boolean; scrub?: (text: string) => string } = {}) {
-  const { external, fromExternal, carryPrior, scrub = redact } = options
+export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text: string) => string } = {}) {
+  const { scrub = redact } = options
   const portable = portableOf(o.dir, o.root)
   const prepare = (text: string) => scrub(portable(text))
   const all = readLog(o.dir).entries.slice(0, o.upTo)
   const segment = switchEntries(all)
-  const entries = fromExternal ? [] : segment.entries
+  const entries = segment.entries
   const talk = entries.filter(delivered)
   const quotes = talk.map((e) => prepare(line(e)))
   const full = quotes.join('\n\n')
   const short = talk.filter((e) => e.类 === '你').length <= SHORT_TURNS && full.length <= SHORT_LENGTH
   const boundary = segment.boundary
   const previousFile = typeof boundary?.内容 === 'string' &&
-    (carryPrior || (!fromExternal && (segment.lastExternal?.序号 ?? 0) < boundary.序号))
+    (segment.lastExternal?.序号 ?? 0) < boundary.序号
     ? /交接要点[:：]\s*交接\/(\d{4}-[^/\\]+\.md)$/.exec(boundary.内容)?.[1] : undefined
   let prior: string | undefined
   try {
@@ -111,7 +112,7 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { external?: bo
   const fallback = (direct = false) => sections([
     live || (tasks ? '暂无。' : '台账读不到，件数未核实。'),
     [pending, stopped ? '最后一轮被打断或叫停，未确认完成。' : ''].filter(Boolean).join('\n'),
-    external || fromExternal ? '仅交接要点。' : (direct ? full : recent || (prior ? '本段还没有新对话，上一份交接见下方。' : '')),
+    direct ? full : recent || (prior ? '本段还没有新对话，上一份交接见下方。' : ''),
     where
   ])
   const records = [
@@ -127,38 +128,27 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { external?: bo
     used += record.length + 2
   }
 
-  const simple = short && !external && !(carryPrior && fromExternal)
   return {
     count: tasks?.active.length,
-    simple,
+    simple: short,
     fallback,
-    async compose(old?: WriteDraft, ...alternatives: WriteDraft[]) {
-      if (simple) return { body: fallback(true), summary: false, simplified: false }
-      if (carryPrior && fromExternal && !prior && !tasks?.active.length && !tasks?.closed.length) {
-        return { body: fallback(), summary: false, simplified: true }
-      }
-      const disclosure = external ? 'external' : 'official'
-      const drafts = [old && { run: old, input: handoffPrompt(ledger, where, disclosure) },
-        ...alternatives.map((run) => ({ run, input: handoffPrompt(ledger, where, disclosure, kept.join('\n\n')) }))]
+    async compose(old?: WriteDraft, target?: WriteDraft) {
+      if (short) return { body: fallback(true), simplified: false }
+      const drafts = [
+        old && { run: old, input: handoffPrompt(ledger, where) },
+        target && { run: target, input: handoffPrompt(ledger, where, kept.join('\n\n')) }
+      ]
       for (const draft of drafts) {
         if (!draft) continue
         try {
           const reply = prepare((await draft.run(draft.input) ?? '').trim())
           if (!validHandoffDraft(reply)) continue
-          if (external) {
-            const quoteSection = /^## 最近几轮原话\r?\n([\s\S]*?)^## 更多去哪看\r?$/m.exec(reply)?.[1]?.trim()
-            if (!/^(?:仅交接要点|只交接要点)[。.]$/.test(quoteSection ?? '')) continue
-            const originals = talk.flatMap((entry) =>
-              typeof entry.内容 === 'string' && entry.内容.trim() ? [prepare(entry.内容.trim())] : [])
-            const copied = originals.filter((original) => reply.includes(original))
-            if (copied.some((original) => original.length >= 20) || (copied.length > 0 && copied.length === originals.length)) continue
-          }
-          return { body: header + reply, summary: true, simplified: false }
+          return { body: header + reply, simplified: false }
         } catch {
-          // 额度、坏会话、超时或其他失败都交给下一个官方压缩接头。
+          // 旧会话失败可试目标模型，目标失败只交本机简版。
         }
       }
-      return { body: fallback(), summary: false, simplified: true }
+      return { body: fallback(), simplified: true }
     }
   }
 }

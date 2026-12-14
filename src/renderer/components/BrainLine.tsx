@@ -240,7 +240,8 @@ export function BrainLine(props: Props) {
   const blocked = props.blocked || !props.idle
   const canEdit = !!props.onPick && !props.blocked && !!list.length
   const warning = thirdPending && !d ? '这个第三方模型在重测或没测通，先停住；不会用官方默认继续发。'
-    : external ? (selected?.组 ?? '第三方') + ' 单独计费，换大脑时只交接对话摘要。' : undefined
+    : external ? (selected?.组 ?? '第三方') + ' 单独计费，会收到记忆、共享进展和交接原话。' +
+      (route === 'claude' ? '交接压缩也由这家做。' : '长对话用本机简版。') : undefined
   const restriction = props.blocked ? '模型和思考等级：看过它的设定、它起来以后在这里选'
     : !props.idle ? '它在干活或在等你回答，这一轮结束后才能换' : undefined
   const currentNote = unavailableModel ? '这个模型已下架，下一句起先用 ' + props.name + ' 自己的默认模型。'

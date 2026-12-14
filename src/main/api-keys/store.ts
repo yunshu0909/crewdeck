@@ -5,9 +5,10 @@ import type { KeyRow } from '../../shared/api-keys'
 import { maskKeys, protect } from './mask'
 
 export interface Vault {
+  /** 只有确定条目不存在才返回 undefined。拒绝访问和其他故障必须抛错。 */
   read(variable: string): Promise<string | undefined>
-  write(variable: string, secret: string, replace: boolean): Promise<void>
-  remove(variable: string): Promise<void>
+  write(variable: string, secret: string, replace: boolean): Promise<void | 'missing' | 'duplicate'>
+  remove(variable: string): Promise<void | 'missing'>
 }
 
 // 不能改变程序查找、加载器、命令行登录、模型、代理和 Crewdeck 自身的运行方式。
@@ -28,7 +29,8 @@ export class ApiKeys {
   private file: string
   private rows: KeyRow[] = []
   private values = new Map<string, string>()
-  private broken = false
+  private missing = new Set<string>()
+  private broken?: string
   private writing = false
   revision = 0
   private versions = new Map<string, number>()
@@ -52,14 +54,21 @@ export class ApiKeys {
         return { name, variable, time, tail, by }
       })
     } catch {
-      this.broken = true
+      this.broken = '密钥清单读不出，没动原文件'
       return
     }
     for (const row of this.rows) await this.read(row)
   }
 
   private async read(row: KeyRow) {
-    const value = await this.vault.read(row.variable).catch(() => undefined)
+    this.missing.delete(row.variable)
+    let value
+    try {
+      value = await this.vault.read(row.variable)
+    } catch {
+      return // 拒绝授权或暂时不可用，保留原登记，只允许重试。
+    }
+    if (value === undefined) this.missing.add(row.variable)
     if (value && !value.includes('\0')) {
       protect(value)
       this.values.set(row.variable, value)
@@ -72,13 +81,13 @@ export class ApiKeys {
   }
 
   private check() {
-    if (this.broken) throw new Error('密钥清单读不出，没动原文件')
+    if (this.broken) throw new Error(this.broken)
   }
 
   list(pending?: (revision: number) => boolean): KeyRow[] {
     this.check()
     return this.rows.map(row => ({
-      ...row, unreadable: !this.values.has(row.variable),
+      ...row, unreadable: !this.values.has(row.variable), missing: this.missing.has(row.variable),
       pending: pending?.(this.versions.get(row.variable) ?? 0)
     }))
   }
@@ -104,7 +113,7 @@ export class ApiKeys {
     return this.change(variable, async old => {
       if (!old || this.values.has(variable)) throw new Error('清单已变，请重新查看')
       await this.read(old)
-      if (!this.values.has(variable)) throw new Error('读不出，请允许 Crewdeck 访问钥匙串后重试')
+      if (!this.values.has(variable) && !this.missing.has(variable)) throw new Error('读不出，请允许 Crewdeck 访问钥匙串后重试')
     })
   }
 
@@ -135,24 +144,35 @@ export class ApiKeys {
 
   // 先试写只有摘要的清单，再动钥匙串。最终改名失败要撤销钥匙串那一步。
   private async commit(variable: string, next: KeyRow[], secret?: string) {
-    const old = this.values.get(variable)
-    if (!old && this.rows.some(row => row.variable === variable)) throw new Error('请先重试读取密钥')
+    let old = this.values.get(variable)
+    if (!old && !this.missing.has(variable) && this.rows.some(row => row.variable === variable)) throw new Error('请先重试读取密钥')
     const tmp = this.file + '.' + randomUUID()
     try {
       fs.writeFileSync(tmp, JSON.stringify(next), { flag: 'wx', mode: 0o600 })
-      if (secret) await this.vault.write(variable, secret, !!old)
-      else await this.vault.remove(variable)
+      if (secret) {
+        const conflict = await this.vault.write(variable, secret, !!old)
+        if (conflict) {
+          // 上次在两处写入之间退出，或加载后条目被移走。先记住真实旧值以便回滚。
+          old = conflict === 'duplicate' ? await this.vault.read(variable) : undefined
+          if (await this.vault.write(variable, secret, old !== undefined)) throw new Error()
+        }
+      } else if (old) {
+        // 移除已失效的登记只改清单，不能删到后来补回的同名项。
+        if (await this.vault.remove(variable) === 'missing') old = undefined
+      }
       try {
         fs.renameSync(tmp, this.file)
       } catch {
         try {
-          if (old) await this.vault.write(variable, old, !!secret)
-          else await this.vault.remove(variable)
+          if (old !== undefined) {
+            if (await this.vault.write(variable, old, !!secret)) throw new Error()
+          } else if (secret) await this.vault.remove(variable)
         } catch {
-          this.broken = true
+          this.broken = '钥匙串没能恢复，请重启 Crewdeck 核对密钥清单'
         }
         throw new Error()
       }
+      this.missing.delete(variable)
       this.rows = next
       if (secret) {
         protect(secret)

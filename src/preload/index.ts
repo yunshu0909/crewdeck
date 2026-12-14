@@ -39,6 +39,7 @@ const api: CrewdeckApi = {
   runtime: (id) => ipcRenderer.invoke('crewdeck:runtime', id),
   refreshModels: (id) => ipcRenderer.invoke('crewdeck:refresh-models', id),
   sidebar: (id) => ipcRenderer.invoke('crewdeck:sidebar', id),
+  command: (id, number, action) => ipcRenderer.invoke('crewdeck:command', id, number, action),
   progress: (id) => ipcRenderer.invoke('crewdeck:progress', id),
   answer: (id, card, a) => ipcRenderer.invoke('crewdeck:answer', id, card, a),
   pickChoice: (id, 序号, answers) => ipcRenderer.invoke('crewdeck:pick-choice', id, 序号, answers),

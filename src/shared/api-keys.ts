@@ -5,6 +5,7 @@ export interface KeyRow {
   by?: string
   time: number
   unreadable?: boolean
+  missing?: boolean
   pending?: boolean
 }
 export interface KeyRequest {

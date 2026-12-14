@@ -12,10 +12,10 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 async function shot(page: Page, name: string) {
   if (process.env.KEY_SHOTS) await page.screenshot({ path: path.join(process.env.KEY_SHOTS, name + '.png') })
 }
-async function setup(brain = 'codex', denied = false, colleague = false) {
+async function setup(brain = 'codex', stateOfKey: 'denied' | 'missing' | undefined = undefined, colleague = false) {
   const root = tmp('keys')
   const state = tmp('state')
-  if (denied) fs.writeFileSync(path.join(state, 'API密钥.json'), JSON.stringify([{ name: '语音服务', variable, time: Date.now(), tail: '' }]))
+  if (stateOfKey) fs.writeFileSync(path.join(state, 'API密钥.json'), JSON.stringify([{ name: '语音服务', variable, time: Date.now(), tail: '' }]))
   fs.mkdirSync(path.join(root, '演练项目'))
   seedEmployee(root, '小林', config({ 名字: '小林', 主脑: brain, 能换成: [] }), '我是小林')
   acceptGuard({ root, state }, '小林')
@@ -23,7 +23,7 @@ async function setup(brain = 'codex', denied = false, colleague = false) {
     seedEmployee(root, '同事', config({ 名字: '同事' }), '我是同事')
     acceptGuard({ root, state }, '同事')
   }
-  L = await launch({ root, state })
+  L = await launch({ root, state, env: stateOfKey === 'denied' ? { CREWDECK_TEST_KEY_DENIED: variable } : {} })
   await L.page.locator('[data-emp="小林"]').first().click()
   await expect(L.page.getByLabel('输入框')).toBeVisible()
   return L.page
@@ -101,7 +101,7 @@ test('设置校验、忙时换密钥、打码和确认删除', async () => {
 })
 
 test('员工请存、替换提醒、不存和关窗续话', async () => {
-  const page = await setup('codex', false, true)
+  const page = await setup('codex', undefined, true)
   await send(page, '演练请存')
   const field = page.locator('input[type=password]')
   await expect(field).toBeVisible()
@@ -147,11 +147,46 @@ for (const brain of ['codex', 'dsh', 'claude', 'agy']) test(brain + ' 真起替�
 })
 
 test('拒绝读取后可重试，员工照常干活', async () => {
-  const page = await setup('codex', true)
+  const page = await setup('codex', 'denied')
   const s = await tab()
   await button(s, '读不出，点重试').click()
   await expect(s.getByRole('alert')).toContainText('读不出')
+  await expect(button(s, '换密钥')).toHaveCount(0)
+  await expect(button(s, '移除失效登记')).toHaveCount(0)
   await shot(s, '改后-读不出')
   await send(page, '演练密钥回声')
   await expect(page.locator('.say').last()).toHaveText('没有变量')
+})
+
+test('失效登记可重存，再次丢失可取消或确认移除并重新添加', async () => {
+  const page = await setup('codex', 'missing')
+  let s = await tab()
+  const notice = '钥匙串里已找不到这把密钥（登记已失效）'
+  await expect(s.getByText(notice)).toBeVisible()
+  await expect(button(s, '读不出，点重试')).toHaveCount(0)
+  await shot(s, '登记失效')
+  await button(s, '换密钥').click()
+  await s.locator('input[type=password]').fill(randomUUID().slice(0, 4))
+  await button(s, '保存').click()
+  await expect(s.getByText(notice)).toHaveCount(0)
+  await send(page, '演练短值')
+  await expect(page.locator('.say').last()).toHaveText('已切换')
+  await shot(s, '重存恢复')
+
+  // 复用临时清单重启，内存钥匙串清空，模拟同一条目再次丢失。
+  const { root, state } = L
+  await L.app.close()
+  L = await launch({ root, state })
+  s = await tab()
+  await expect(s.getByText(notice)).toBeVisible()
+  await button(s, '移除失效登记').click()
+  await button(s, '取消').click()
+  await expect(s.getByText(notice)).toBeVisible()
+  await button(s, '移除失效登记').click()
+  await shot(s, '移除确认')
+  await button(s, '确认移除').click()
+  await expect(s.getByText(variable)).toHaveCount(0)
+  await add(s, randomUUID())
+  await expect(button(s, '删除')).toBeVisible()
+  await expect(s.getByText(notice)).toHaveCount(0)
 })

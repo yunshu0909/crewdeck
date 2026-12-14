@@ -13,8 +13,10 @@ import { dispatchInstructions } from '../../src/main/tasks/instructions'
 import type { TaskRequest, TaskRunResult, TaskRunner as Runner } from '../../src/main/tasks/runner'
 import type { TaskTarget } from '../../src/main/tasks/scheduler'
 import type { BrainId } from '../../src/shared/types'
+import { ClaudeBrain } from '../../src/main/brains/claude'
+import { ProviderStore } from '../../src/main/provider/store'
 import { until } from './brain-helpers'
-import { goodConfig, tempPlace, tempRoot, writeEmployee } from './helpers'
+import { goodConfig, tempPlace, tempRoot, writeEmployee, REPO } from './helpers'
 
 // #65（并入 #58）：派活稿能点名用哪个模型（可带思考等级）。不写照旧跟面板；点名的那家没有就不开工、照实说；
 // 点名了模型，面板没给那家大脑选过也照派（老板 1A）。员工本人的模型不动。
@@ -113,6 +115,29 @@ describe('调度', () => {
     expect(s.runs[1]!.request).toMatchObject({ brain: 'claude', 模型: 'fable' })
   })
 
+  it('旧台账续做换到不留会话的帮手，下次带原交代且不再接旧号', async () => {
+    const s = await schedulerSetup()
+    const answer = { normal: true, outcome: { 结果: '问了你' as const }, text: '要哪个？', exited: true, released: Promise.resolve() }
+    submit(s, [post({ 交代: '核对清单' })])
+    await until(() => s.runs.length === 1)
+    s.runs[0]!.end({ ...answer, session: { brain: 'claude', id: '旧官方会话' } })
+    const reply = async () => {
+      await until(() => readBook(s.target.dir).活[0]?.状态 === '等员工回答')
+      submit(s, [{ 版本: 1, 操作: '接着说', 编号: 1, 内容: '第一份' }])
+    }
+    await reply()
+    await until(() => s.runs.length === 2)
+    s.runs[1]!.end({ ...answer, normal: false, outcome: { 结果: '出错停住', 一句: '原来的会话接不上了' } })
+    await until(() => s.runs.length === 3)
+    expect(s.runs[2]!.request.prompt).toContain('原交代：核对清单')
+    s.runs[2]!.end(answer)
+    await reply()
+    await until(() => s.runs.length === 4)
+    expect(s.runs[3]!.request.resume).toBeUndefined()
+    expect(s.runs[3]!.request.prompt).toContain('原交代：核对清单')
+    s.runs[3]!.end(answer)
+  })
+
   it('D5 接着说：续做那次接头请求还带着原来点名的模型', async () => {
     const s = await schedulerSetup()
     submit(s, [post({ 标题: '交给 Codex', 大脑: 'codex', 模型: 'gpt-fake-big', 思考: 'low' })])
@@ -168,6 +193,36 @@ function runnerSetup() {
 }
 
 describe('帮手接头', () => {
+  it.each(['面板', '点名'] as const)('第三方按%s开工，不要求官方登录，出错能收尾再开工', async source => {
+    const { place, dir, request } = runnerSetup()
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const provider = new ProviderStore(place.state)
+    provider.setKey('deepseek', 'sk-' + crypto.randomUUID())
+    const model = provider.modelOf('deepseek', 'deepseek-flash')
+    provider.writeStatus('deepseek', model, { ok: true, reason: null, message: null }, '2.1.999')
+    const pick = { 模型: 'deepseek/deepseek-flash' }
+    writeBrainSetting(dir, 'claude', source === '点名' ? { 模型: 'sonnet' } : pick)
+    const fault = path.join(place.state, '模拟报错')
+    const env = { PATH: process.env.PATH, HOME: place.root, FAKE_CLAUDE_LOGIN: 'none', FAKE_PROVIDER_TURN_ERROR_FILE: fault }
+    const lane = new TaskRunner(place, (_id, _kind, watch) =>
+      new ClaudeBrain(path.join(REPO, 'tests/fakes/fake-claude-provider.mjs'), env, watch, provider))
+    lanes.push(lane)
+    const onModel = vi.fn()
+    expect((await lane.run(request('不应开工', { ...pick, 思考: 'xhigh' })))?.outcome.一句).toContain('不支持思考等级')
+    expect((await lane.run(request('不应续接', { ...pick, resume: { brain: 'claude', id: '旧官方会话' } })))?.outcome.一句)
+      .toContain('原来的会话接不上了')
+    const run = () => lane.run(request('核对材料', { ...(source === '点名' ? pick : {}), onModel }))
+    for (const [raw, why] of [['API Error: 401 invalid x-api-key', 'DeepSeek 的 Key'], ['429 rate limit exceeded', '请求太频繁'], ['余额不足', '额度用完了']] as const) {
+      fs.writeFileSync(fault, raw)
+      const failed = await run()
+      expect(failed?.outcome.一句).toContain(why)
+      expect(failed?.normal).toBe(false)
+    }
+    fs.unlinkSync(fault)
+    expect(await run()).toMatchObject({ normal: true, text: '收到', session: undefined })
+    expect(onModel.mock.calls.map(([model]) => model)).toEqual(Array(4).fill(pick.模型))
+  })
+
   it.each(['面板', '默认', '点名'] as const)('托盘记录发话时的%s模型，之后改设置不变，也不把面板选择变成点名', async (source) => {
     const { place, dir } = runnerSetup()
     const { TaskRunner } = await import('../../src/main/tasks/runner')

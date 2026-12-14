@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
-import type { DraftSummary, EmployeeSummary, SidebarAction } from '../../shared/types'
+import { bossTodoClassName, type DraftSummary, type EmployeeSummary, type SidebarAction, type SidebarInfo } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
 import { actionsFor, doingLine, rowStatus, shortDuration, useSidebarInfo, workload } from './sidebarModel'
@@ -45,13 +45,16 @@ export function Sidebar(props: {
   unseen?: string[]
   /** 每人上次看过以后新来几轮；没有数就按 1 显示。 */
   unseenCounts?: Record<string, number>
+  /** 测试注入侧栏明细快照（未传时走实时 IPC 订阅）。 */
+  sidebarInfo?: Record<string, SidebarInfo>
   /** 拖完一行：把它插到第 to 位（to 是拖之前在列表里的落点，0 是第一个员工上面）再松手。 */
   onReorder?: (id: string, to: number, group: string[]) => void
 }) {
   const drafts = props.drafts ?? []
   const chief = props.emps.find((e) => e.总管)
   const rest = props.emps.filter((e) => !e.总管 && !e.分身)
-  const info = useSidebarInfo(props.emps)
+  const liveInfo = useSidebarInfo(props.emps)
+  const info = props.sidebarInfo ?? liveInfo
   const actions = actionsFor(props.emps, info, drafts)
   const [folded, setFolded] = useState<string[]>([])
   const families = rest.map(e => {
@@ -343,7 +346,7 @@ export function Sidebar(props: {
                   <span className="todo-main">
                     <span className="todo-top">
                       <span className="todo-name">{a.employee.名字}</span>
-                      <span className={`todo-kind${a.label === '回答' ? ' ask' : ''}`}>{a.label}</span>
+                      <span className={bossTodoClassName(a.label)}>{a.label}</span>
                     </span>
                     <span className="todo-what">{a.text}</span>
                   </span>

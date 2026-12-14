@@ -3,6 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { brainEnv } from '../brains/locate'
+import { parsePick } from '../provider/guard'
+import { markProviderManaged, resolveProviderLaunch, settingsOverlay, thirdPartyEnv } from '../provider/launch'
+import type { ProviderStore } from '../provider/store'
 import type { BrainSetting } from '../employees/brain-settings'
 
 export interface HandoffRequest {
@@ -16,18 +19,28 @@ const TIME_LIMIT = 85000
 const OUTPUT_LIMIT = 256000
 
 /** 独立的只读调用，不使用主对话接头的工具、回调或权限。 */
-export async function officialDraft(kind: 'claude' | 'codex', program: string, env: NodeJS.ProcessEnv, prompt: string, request: HandoffRequest): Promise<string | undefined> {
+export async function officialDraft(
+  kind: 'claude' | 'codex', program: string, env: NodeJS.ProcessEnv, prompt: string, request: HandoffRequest,
+  claude?: { store?: ProviderStore; version?: string }
+): Promise<string | undefined> {
   const { session, setting, signal } = request
   if (signal?.aborted) return undefined
   if (session && !/^[0-9a-f-]{36}$/i.test(session)) return undefined
-  if (setting.模型?.includes('/')) return undefined
+  const target = parsePick(setting.模型)
+  if (setting.模型?.includes('/') && (!target || kind !== 'claude' || session)) return undefined
   const dir = session ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'crewdeck-交接-'))
-  const safeEnv = brainEnv(env)
+  let safeEnv = brainEnv(env)
   try {
+    let settings: string | undefined
+    if (target) {
+      const { preset, model, key, configDir, effort } = resolveProviderLaunch(claude?.store, claude?.version, request.cwd, target, setting.思考)
+      safeEnv = markProviderManaged(thirdPartyEnv(safeEnv, preset, model, key, { modelName: target.modelName, configDir, effort }))
+      settings = settingsOverlay(preset, model, effort)
+    }
     const args = kind === 'claude'
       ? [
-          '-p', '--output-format', 'json', '--model', setting.模型 ?? 'sonnet',
-          ...(setting.思考 ? ['--effort', setting.思考] : []),
+          '-p', '--output-format', 'json', '--model', target?.modelName ?? setting.模型 ?? 'sonnet',
+          ...(settings ? ['--settings', settings] : setting.思考 ? ['--effort', setting.思考] : []),
           '--safe-mode', '--setting-sources', '', '--disable-slash-commands', '--tools', '',
           '--strict-mcp-config', '--no-session-persistence', '--max-turns', '1',
           ...(session ? ['--resume', session] : [])

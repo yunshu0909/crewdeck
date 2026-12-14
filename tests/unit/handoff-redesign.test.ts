@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { clearPendingHandoff, currentBrainInfo, employeeIdentity, setCurrentBrain, verifiedExternalHandoff } from '../../src/main/brains/current'
 import { ClaudeBrain } from '../../src/main/brains/claude'
 import { CodexBrain } from '../../src/main/brains/codex'
@@ -14,7 +14,8 @@ import { buildHandoff, writeHandoff, type HandoffOptions } from '../../src/main/
 import { addMemory } from '../../src/main/memory/store'
 import { assertUsable, handoff } from '../../src/main/service'
 import { FAKE_CODEX, fakeEnv } from './brain-helpers'
-import { goodConfig, tempPlace, writeEmployee } from './helpers'
+import { ProviderStore } from '../../src/main/provider/store'
+import { goodConfig, REPO, tempPlace, writeEmployee } from './helpers'
 
 it('短对话直交时只带一遍原话，窗口打开交接时展开本机位置', () => {
   const place = tempPlace()
@@ -33,7 +34,7 @@ it('短对话直交时只带一遍原话，窗口打开交接时展开本机位�
   expect(display).toContain(path.join(dir, '对话'))
 })
 
-it('接手四块并在失败后走新官方模型，第三方简版不含原话', async () => {
+it('接手四块并在失败后走新官方模型，代写失败时简版保留原话', async () => {
   const place = tempPlace()
   const dir = writeEmployee(place.root, '甲', goodConfig())
   for (let i = 0; i < 4; i++) appendEntry(dir, '你', `当前对话原话 ${i}`)
@@ -47,15 +48,11 @@ it('接手四块并在失败后走新官方模型，第三方简版不含原话'
     async (prompt) => { order.push('新'); expect(prompt).toContain('当前对话原话 0'); return valid }
   )
   expect(order).toEqual(['旧', '新'])
-  expect(result).toMatchObject({ summary: true, simplified: false })
+  expect(result.simplified).toBe(false)
   expect(result.body).toContain(valid)
-  const external = await prepareSwitchHandoff(options, { external: true }).compose(undefined, async () => valid)
-  expect(external).toMatchObject({ summary: false, simplified: true })
-  expect(external.body).not.toContain('当前对话原话')
-  const copiesShortQuote = valid.replace('原话\n\n', '仅交接要点。\n老板：当前对话原话 0\n\n')
-  const rejected = await prepareSwitchHandoff(options, { external: true }).compose(undefined, async () => copiesShortQuote)
-  expect(rejected).toMatchObject({ summary: false, simplified: true })
-  expect(rejected.body).not.toContain('当前对话原话 0')
+  const fallback = await plan.compose(undefined, async () => '没有四个标题')
+  expect(fallback.simplified).toBe(true)
+  expect(fallback.body).toContain('当前对话原话 0')
 })
 
 it('重启一致取到所选脑和模型，第三方待交接只认可原文和原收件模型', () => {
@@ -129,4 +126,59 @@ it('长对话切换恢复旧 Claude 会话，采用命令行写的交接', async
   } finally {
     relay.shutdown()
   }
+})
+
+it.each([
+  ['deepseek', 'deepseek-flash', 'https://api.deepseek.com/anthropic', false],
+  ['kimi-api', 'kimi-k2.6', 'https://api.moonshot.cn/anthropic', false],
+  ['zhipu-api', 'glm-5.3', 'https://open.bigmodel.cn/api/anthropic', true]
+] as const)('第三方只读代写由 %s 假程序收到，沿用所选档位、地址和原生模型', async (id, model, baseUrl, apiKey) => {
+  const place = tempPlace()
+  const store = new ProviderStore(place.state)
+  store.setKey(id, 'sk-' + randomUUID())
+  if (id === 'kimi-api') store.addModel(id, model)
+  store.writeStatus(id, store.modelOf(id, model), { ok: true, reason: null, message: null }, '2.1.999')
+  const launches = path.join(place.root, 'launches')
+  const drafts = path.join(place.root, 'drafts')
+  const fault = path.join(place.root, 'fault')
+  const brain = new ClaudeBrain(path.join(REPO, 'tests/fakes/fake-claude-provider.mjs'), {
+    PATH: process.env.PATH, HOME: place.root, FAKE_CLAUDE_LOGIN: 'none', FAKE_PROVIDER_ENV_LOG: launches,
+    FAKE_PROVIDER_DRAFT_LOG: drafts, FAKE_HANDOFF_BODY: '交接成功', FAKE_PROVIDER_DRAFT_ERROR_FILE: fault
+  }, undefined, store)
+  const request = { cwd: place.root, setting: { 模型: id + '/' + model, 思考: 'low' } }
+  const quote = '第三方轮独有的客户报价细节甲乙丙'
+  await brain.open()
+  await expect(brain.draftHandoff(quote, request)).resolves.toBe('交接成功')
+  const call = JSON.parse(fs.readFileSync(launches, 'utf8'))
+  expect(call).toMatchObject({ baseUrl, model, apiKey, authToken: !apiKey, oauth: false, effort: 'low', configDir: path.join(store.home, 'claude-home') })
+  const args: string[] = call.args
+  const option = (name: string) => args[args.indexOf(name) + 1]
+  expect(option('--model')).toBe(model)
+  expect(option('--tools')).toBe('')
+  expect(args).toEqual(expect.arrayContaining(['--safe-mode', '--no-session-persistence', '--strict-mcp-config']))
+  expect(args).not.toContain('--resume')
+  expect(JSON.parse(option('--settings')!)).toMatchObject({ env: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } })
+  const sent = JSON.parse(fs.readFileSync(drafts, 'utf8'))
+  expect(sent.input).toBe(quote)
+  expect(sent.cwd).not.toBe(fs.realpathSync(place.root))
+  for (const error of ['401', '429']) {
+    fs.writeFileSync(fault, error)
+    await expect(brain.draftHandoff(quote, request)).resolves.toBeUndefined()
+  }
+  fs.unlinkSync(fault)
+  await expect(brain.draftHandoff(quote, { ...request, session: randomUUID() })).resolves.toBeUndefined()
+  expect(fs.readFileSync(launches, 'utf8').trim().split('\n').map(line => JSON.parse(line).baseUrl)).toEqual([baseUrl, baseUrl, baseUrl])
+  // 在假命令行能回成功稿之前走过整段超时，确认超时不取它的结果。
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const waiting = brain.draftHandoff(quote, request)
+    vi.advanceTimersByTime(90000)
+    await expect(waiting).resolves.toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
+  const before = fs.readFileSync(launches, 'utf8')
+  store.setKey(id, 'sk-' + randomUUID())
+  await expect(brain.draftHandoff(quote, request)).resolves.toBeUndefined()
+  expect(fs.readFileSync(launches, 'utf8')).toBe(before)
 })

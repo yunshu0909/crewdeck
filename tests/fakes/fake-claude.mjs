@@ -179,6 +179,21 @@ function pilot(text) {
     return true
   }
   const user = text.split('\n')[0]
+  if (posts && user === '先等我收轮') {
+    const trigger = path.join(process.env.FAKE_MARK_DIR, '收轮')
+    current.timer = setInterval(() => {
+      if (!fs.existsSync(trigger)) return
+      clearInterval(current.timer)
+      speak('这一轮结束了。', () => finish())
+    }, 50)
+    return true
+  }
+  if (posts && user === '试跑命令') {
+    const drafts = JSON.parse(fs.readFileSync(path.join(process.env.FAKE_MARK_DIR, '试跑.json'), 'utf8'))
+    drafts.forEach((draft, i) => fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify(draft)))
+    speak('交给 Crewdeck 跑了，跑完我接着干。', () => finish())
+    return true
+  }
   if (posts && user.startsWith('试派 ')) {
     for (const [i, title] of user.slice(3).split('、').entries()) {
       fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify({
@@ -191,6 +206,10 @@ function pilot(text) {
     return true
   }
   if (posts && user.startsWith('【Crewdeck 内部轮】')) {
+    const follow = path.join(process.env.FAKE_MARK_DIR, '接力.json')
+    if (fs.existsSync(follow)) {
+      fs.renameSync(follow, path.join(posts, '接力.json'))
+    }
     const question = text.split('\n').find((line) => line.includes('等员工回答') && line.includes('新通知'))
     if (question) {
       const number = Number(question.match(/编号 (\d+)/)?.[1])

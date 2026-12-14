@@ -51,7 +51,10 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 if (process.argv[2] === 'exec' && process.env.FAKE_HANDOFF_BODY) {
   process.stdin.resume()
   for await (const chunk of process.stdin) void chunk
-  if (process.env.FAKE_HANDOFF_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_HANDOFF_DELAY)))
+  const resume = process.argv.indexOf('resume')
+  log({ 类: '交接代写', 会话: resume < 0 ? undefined : process.argv[resume + 1] })
+  const wait = process.env.FAKE_HANDOFF_WAIT
+  while (wait && fs.existsSync(wait)) await new Promise(resolve => setTimeout(resolve, 25))
   out({ type: 'item.completed', item: { type: 'agent_message', text: process.env.FAKE_HANDOFF_BODY } })
   out({ type: 'turn.completed' })
   process.exit(0)
@@ -574,7 +577,7 @@ rl.on('line', (line) => {
         const config = defaults(m.params.cwd)
         return reply(m.id, { thread: { id: 'temporary-defaults' }, model: config.model, reasoningEffort: config.effort })
       }
-      threadId = m.method === 'thread/resume' ? m.params.threadId : `thread-${process.pid}-${Date.now()}`
+      threadId = m.method === 'thread/resume' ? m.params.threadId : process.env.FAKE_CODEX_THREAD_ID ?? `thread-${process.pid}-${Date.now()}`
       // 回实际生效的权限：开会话时指定了就按指定的，没指定就按 FAKE_EFFECTIVE_* 模拟「你自己的 Codex 设置」
       const approval = m.params.approvalPolicy ?? process.env.FAKE_EFFECTIVE_APPROVAL ?? 'on-request'
       const sandbox = m.params.sandbox === 'read-only'

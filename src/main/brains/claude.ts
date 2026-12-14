@@ -10,13 +10,13 @@ import { brainEnv } from './locate'
 import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
-import { freshHandoff, MissingResume, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
+import { freshHandoff, MissingResume, SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { noteClaudeRateLimit } from '../quota/claude'
 import { PRESETS, type ProviderId } from '../provider/presets'
 import type { ProviderStore, ProviderModelEntry } from '../provider/store'
 import { PickBlocked, ProviderSwitch, checkPick, parsePick } from '../provider/guard'
-import { settingsOverlay, thirdPartyEnv, markProviderManaged } from '../provider/launch'
-import { ProviderRefused, modelMatches, verifyThirdParty } from '../provider/verify'
+import { settingsOverlay, thirdPartyEnv, markProviderManaged, resolveProviderLaunch } from '../provider/launch'
+import { ProviderRefused, ProviderVerificationError, modelMatches } from '../provider/verify'
 
 // Claude Code 接头：原样起你电脑上的 `claude`，用它官方的自动化入口（stream-json，开发工具包走的同一条路）。
 // 权限全开（--permission-mode bypassPermissions，和你在终端里一样）：什么事要停下问你，由员工自己的说明和插件定。
@@ -29,6 +29,9 @@ type NativeSettings = {
   applied?: { model?: string; effort?: string }
 }
 const SETTINGS_WAIT_MS = 6000
+// 首次核对还包括 CLI 冷启动（本机约 7–11 秒），留出余量且早于升级流程的 30 秒上限。
+const PROVIDER_START_WAIT_MS = 25000
+class ControlTimeout extends Error {}
 const missingSession = (message: string) => /No conversation found with session ID/i.test(message)
 
 // 卡上最多给你看多少字（看不全的只能拒绝）：员工常要新建几百行的文件，放到 6 万字
@@ -80,6 +83,7 @@ export class ClaudeBrain implements Brain {
   private resumeZeroTurns = false
   private stderrTail = ''
 
+  private verifyingProvider = false
   private providerId?: ProviderId
   private providerKeyVersion?: string
   private providerModelUid?: string
@@ -221,18 +225,14 @@ export class ClaudeBrain implements Brain {
     this.providerModelInfo = undefined
     const target = parsePick(o.模型)
     if (target) {
-      if (!this.store) throw new ProviderRefused('第三方接入还没接通，先停住')
-      const preset = PRESETS[target.providerId]
-      verifyThirdParty({ version: this.infoCache?.版本, cwd: o.cwd, configDir: path.join(this.store.home, 'claude-home'), preset })
-      const check = checkPick(this.store, target)
-      if (!check.ok) throw new PickBlocked(check.reason)
+      const launch = resolveProviderLaunch(this.store, this.infoCache?.版本, o.cwd, target, o.思考)
       this.providerId = target.providerId
       this.providerModelName = target.modelName
-      this.providerKey = this.store.readKey(target.providerId) ?? undefined
-      this.providerModelInfo = this.store.modelOf(target.providerId, target.modelName)
-      this.providerKeyVersion = this.store.keyVersionOf(target.providerId)
-      this.providerModelUid = this.providerModelInfo.uid
-      this.providerEffort = typeof o.思考 === 'string' && o.思考 && preset.efforts.includes(o.思考) ? o.思考 : this.providerModelInfo.effort
+      this.providerKey = launch.key
+      this.providerModelInfo = launch.model
+      this.providerKeyVersion = launch.keyVersion
+      this.providerModelUid = launch.model.uid
+      this.providerEffort = launch.effort
     }
     this.nativeModel = undefined
     this.nativeEfforts.clear()
@@ -264,8 +264,8 @@ export class ClaudeBrain implements Brain {
     if (o.requireResume) throw new MissingResume('原来的会话接不上了')
     const id = crypto.randomUUID()
     this.attach(this.spawnWith([...this.baseArgs(join(await freshHandoff(o))), '--session-id', id]))
+    if (target) await this.verifyProviderSession(target.providerId, target.modelName, o.思考)
     this.sessionId = id
-    if (this.providerId) await this.verifyProviderSession()
     return { sessionId: id, resumed: false }
   }
 
@@ -274,7 +274,7 @@ export class ClaudeBrain implements Brain {
     this.proc.stdin.write(JSON.stringify(o) + '\n')
   }
 
-  private control(request: Json): Promise<Json> {
+  private control(request: Json, waitMs = SETTINGS_WAIT_MS): Promise<Json> {
     const id = crypto.randomUUID()
     return new Promise((resolve, reject) => {
       const finish = (error?: Error, response?: Json) => {
@@ -283,7 +283,7 @@ export class ClaudeBrain implements Brain {
         if (error) reject(error)
         else resolve(response ?? {})
       }
-      const timer = setTimeout(() => finish(new Error('Claude Code 设置等待超时，请重试')), SETTINGS_WAIT_MS)
+      const timer = setTimeout(() => finish(new ControlTimeout('Claude Code 设置等待超时，请重试')), waitMs)
       this.controls.set(id, finish)
       try {
         this.write({ type: 'control_request', request_id: id, request })
@@ -349,26 +349,38 @@ export class ClaudeBrain implements Brain {
   }
 
   /** 第三方会话启动后核对：Claude 实际报的模型必须是这一家的原生模型。 */
-  private async verifyProviderSession(): Promise<void> {
-    let applied: unknown
+  private async verifyProviderSession(provider: ProviderId, model: string, effort?: string): Promise<void> {
+    const name = PRESETS[provider].name
+    const failure = (reason: string, advice = '可以把思考档位调低一档，或稍后再试。') => new ProviderVerificationError(
+      `${name} ${reason}，这句还没发。${advice}`, provider, `${provider}/${model}`, effort
+    )
+    this.verifyingProvider = true
     try {
-      const settings = await this.control({ subtype: 'get_settings' }) as NativeSettings
-      applied = settings.applied?.model
-    } catch (e) {
-      this.killProvider()
-      throw new ProviderRefused(`Claude Code 没回实际在用的模型，第三方模型先停住（${(e as Error).message}）`)
-    }
-    if (!modelMatches(applied, this.providerModelName!)) {
-      this.killProvider()
-      throw new ProviderRefused(`Claude Code 实际用的是 ${String(applied ?? '默认模型')}，不是 ${this.providerModelName}；第三方模型先停住`)
-    }
-  }
-
-  private killProvider(): void {
-    try {
-      this.proc?.kill('SIGTERM')
-    } catch {
-      // 已经退了
+      const settings = await this.control({ subtype: 'get_settings' }, PROVIDER_START_WAIT_MS) as NativeSettings
+      if (!modelMatches(settings.applied?.model, model)) {
+        throw failure(`模型核对不一致，Claude Code 未确认使用 ${model}`, '请检查所选模型，或换一个模型再试。')
+      }
+    } catch (err) {
+      // 不接收失败进程的迟到回复，交给本次启动报告原因，避免退出事件再写一条「被打断」。
+      const failed = this.proc
+      this.proc = undefined
+      this.sessionId = undefined
+      this.initialPick = undefined
+      this.verified = false
+      this.seenInit = false
+      this.providerKey = undefined
+      this.providerId = undefined
+      this.providerModelName = undefined
+      if (failed?.kill()) {
+        const force = setTimeout(() => failed.kill('SIGKILL'), 2000)
+        force.unref()
+        failed.once('exit', () => clearTimeout(force))
+      }
+      if (err instanceof SendRejected || err instanceof ProviderVerificationError) throw err
+      if (err instanceof ControlTimeout) throw failure(`连接超时，Claude Code 在 ${PROVIDER_START_WAIT_MS / 1000} 秒内没有回报实际模型`)
+      throw failure('连接失败，Claude Code 没有回报实际模型')
+    } finally {
+      this.verifyingProvider = false
     }
   }
 
@@ -450,7 +462,7 @@ export class ClaudeBrain implements Brain {
   }
 
   draftHandoff(prompt: string, request: HandoffRequest): Promise<string | undefined> {
-    return officialDraft('claude', this.program, this.env, prompt, request)
+    return officialDraft('claude', this.program, this.env, prompt, request, { store: this.store, version: this.infoCache?.版本 })
   }
 
   async send(text: string, files?: AttachFile[]): Promise<{ turnId: string }> {
@@ -498,6 +510,10 @@ export class ClaudeBrain implements Brain {
   }
 
   async interrupt(): Promise<void> {
+    if (this.verifyingProvider) {
+      for (const finish of this.controls.values()) finish(new SendRejected('你停下了，尚未向模型发送这句'))
+      return
+    }
     if (!this.turnId || !this.proc) return
     this.interrupting = true
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: '你停下了' })
@@ -555,6 +571,7 @@ export class ClaudeBrain implements Brain {
     if (this.proc !== p || this.exited) return
     this.exited = true
     for (const finish of this.controls.values()) finish(new Error('Claude Code 退出了'))
+    if (this.verifyingProvider) return
     const lost = !!this.resumedFrom && !this.seenInit && missingSession(this.stderrTail)
     if (this.confirmingResume) {
       this.resumeReply?.(lost && this.resumeZeroTurns ? new MissingResume('Claude Code 找不到原会话') : this.unconfirmedResume())

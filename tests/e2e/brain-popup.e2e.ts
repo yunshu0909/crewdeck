@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import { clearSession, loadSession } from '../../src/main/brains/sessions'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { config, seedEmployee, launch, tmp, type Launched } from './helpers'
 
@@ -167,38 +169,91 @@ test('确认时连接失败，重试沿用预选，只有一次交接', async ()
   await expect(page.locator('.handoff-card')).toHaveCount(1)
 })
 
-test('交接已开始，只能收起，重开仍在原位，焦点移出后不抢回', async () => {
-  const { page, pop, menu, button, input, layout } = await start({
-    FAKE_HANDOFF_BODY: '## 手上的活\n演练。\n\n## 最近委托和没定的事\n继续演练。\n\n## 最近几轮原话\n交接演练。\n\n## 更多去哪看\n本机资料',
-    FAKE_HANDOFF_DELAY: '1800'
-  })
-  // 短对话直接用本机交接，长对话才需要等模拟程序返回摘要。
-  await menu.click()
+const handoffBody = '## 手上的活\n演练。\n\n## 最近委托和没定的事\n继续演练。\n\n## 最近几轮原话\n交接演练。\n\n## 更多去哪看\n本机资料'
+
+async function longConversation(page: Page) {
+  const input = page.getByLabel('输入框')
   await input.fill('长对话'.repeat(700))
   await input.press('Enter')
   await expect(page.locator('.say').last()).toContainText('收到：长对话')
+  await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible()
   await input.fill('这是一段草稿')
+}
+
+test('Codex 没有旧会话号，长对话换到 Antigravity 时通知并交本机简版', async () => {
+  const { page, pop, menu, button, input } = await start({ FAKE_HANDOFF_BODY: handoffBody, FAKE_CODEX_THREAD_ID: randomUUID() })
+  await menu.click()
+  await longConversation(page)
+  clearSession(app.state, path.join(app.root, '员工', '演练员工'))
+  // 本机交接可能在一帧内完成，直接核对窗口收到的通知与交接内容。
+  const handovers = await page.evaluateHandle(() => {
+    const received: string[] = []
+    window.crewdeck.onLive(event => {
+      if (event.t === 'handover') received.push(event.员工)
+    })
+    return received
+  })
+  await menu.click()
+  await button('换成 Antigravity').click()
+  await button('切换到 Antigravity').click()
+  await expect(pop).toBeHidden()
+  await expect(menu).toContainText('Antigravity')
+  expect(await handovers.jsonValue()).toEqual(['演练员工'])
+  expect(app.fake.read().filter(e => e.类 === '交接代写')).toHaveLength(0)
+  await expect(input).toHaveValue('这是一段草稿')
+  await expect(page.locator('.handoff-card')).toContainText('这次用的是简版交接')
+  await page.getByRole('button', { name: '查看交接要点' }).click()
+  await expect(page.getByRole('dialog', { name: '交接要点' })).toContainText('老板：长对话')
+})
+
+test('交接已开始，只能收起，重开仍在原位，焦点移出后不抢回', async () => {
+  const session = randomUUID()
+  const wait = path.join(tmp('handoff'), '等待代写')
+  const { page, pop, menu, button, input, layout } = await start({
+    FAKE_CODEX_THREAD_ID: session, FAKE_HANDOFF_BODY: handoffBody, FAKE_HANDOFF_WAIT: wait
+  })
+  // 目标没有代写能力，等待来源 Codex 用刚才的会话压缩。
+  await menu.click()
+  await longConversation(page)
+  expect(loadSession(app.state, path.join(app.root, '员工', '演练员工'))?.会话).toBe(session)
   await menu.click()
   const base = await layout()
   await button('换成 Antigravity').click()
-  await button('切换到 Antigravity').click()
-  await expect(button('正在交接…')).toBeDisabled()
-  expect(await layout()).toEqual(base)
-  await shot(page, '交接')
-  await expect(button('取消')).toHaveCount(0)
-  await button('收起').click()
-  await expect(menu).toContainText('正在切到 Antigravity…')
-  await shot(page, '收起交接')
-  await menu.click()
-  await expect(button('正在交接…')).toBeDisabled()
-  await button('收起').click()
-  await input.click()
+  const settings = page.getByRole('button', { name: '设置', exact: true })
+  fs.writeFileSync(wait, '')
+  try {
+    await button('切换到 Antigravity').click()
+    await expect.poll(() => app.fake.read().filter(e => e.类 === '交接代写').map(e => e.会话)).toEqual([session])
+    await expect(button('正在交接…')).toBeDisabled()
+    expect(await layout()).toEqual(base)
+    await shot(page, '交接')
+    await expect(button('取消')).toHaveCount(0)
+    await button('收起').click()
+    await expect(menu).toContainText('正在切到 Antigravity…')
+    await shot(page, '收起交接')
+    await menu.click()
+    await expect(button('正在交接…')).toBeDisabled()
+    await expect(button('取消')).toHaveCount(0)
+    expect(await layout()).toEqual(base)
+    await button('收起').click()
+    await input.click()
+    await settings.focus()
+    await expect(settings).toBeFocused()
+  } finally {
+    fs.rmSync(wait, { force: true })
+  }
+  await expect(page.locator('.handoff-card')).toHaveCount(1)
+  await expect(menu).not.toContainText('正在切到')
   await expect(menu).toContainText('Antigravity')
   await expect(pop).toBeHidden()
+  await expect(settings).toBeFocused()
   await expect(input).toHaveValue('这是一段草稿')
   await menu.click()
   await expect(button('现在用 Antigravity')).toContainText('在用')
   await shot(page, '成功重开')
+  await menu.click()
+  await page.getByRole('button', { name: '查看交接要点' }).click()
+  await expect(page.getByRole('dialog', { name: '交接要点' })).toContainText('交接演练。')
 })
 
 test('重开窗口先展示已存目录和本员工选择，核实前禁止提交', async () => {
@@ -260,7 +315,7 @@ test('第三方提醒和档位提示同处可见，按钮不移动', async () =>
   await button('换成 DeepSeek Harness').click()
   await pop.getByLabel('切换思考等级').selectOption('high')
   await pop.getByLabel('切换模型').selectOption('other-vendor/other-model')
-  await expect(pop).toContainText('只交接对话摘要')
+  await expect(pop).toContainText('会收到记忆、共享进展和交接原话。长对话用本机简版。')
   await expect(pop).toContainText('由模型自动决定')
   await expect(button('切换到 DeepSeek')).toBeEnabled()
   expect(await layout()).toEqual(base)

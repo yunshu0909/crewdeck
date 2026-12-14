@@ -12,7 +12,9 @@ export const LEDGER = '活/台账.json'
 export const verdictFile = (uuid: string) => `活/${uuid}/结案.json`
 
 export type TaskMode = '只读' | '会改'
+export type CommandDraft = { 操作: '跑命令'; 种类: string; 标题: string; 命令: string; 目录?: string }
 export type Draft =
+  | CommandDraft
   | { 操作: '派出'; 标题: string; 交代: string; 方式: TaskMode; 目录?: string; 接替编号?: number; 大脑?: BrainId; 模型?: string; 思考?: string }
   | { 操作: '接着说'; 编号: number; 内容: string }
   | { 操作: '等老板定'; 编号: number; 内容?: string }
@@ -63,8 +65,8 @@ function readDraft(dir: string, rel: string, checkVersion = true): Record<string
   }
 }
 
-function text(x: unknown, name: string, max = 4000): string {
-  if (typeof x !== 'string' || !x.trim() || x.trim().length > max) {
+function text(x: unknown, name: string, max = 4000, unicode = false): string {
+  if (typeof x !== 'string' || !x.trim() || (unicode ? Array.from(x.trim()).length : x.trim().length) > max) {
     throw new Error(`${name}须为 1 到 ${max} 字`)
   }
   return x.trim()
@@ -80,6 +82,14 @@ function pickName(x: unknown, name: '模型' | '思考'): string {
 }
 
 function draftOf(x: Record<string, unknown>): Draft {
+  if (x.操作 === '跑命令') {
+    const 种类 = text(x.种类, '种类', 8, true)
+    const 标题 = text(x.标题, '标题', 60, true)
+    if (typeof x.命令 !== 'string' || !x.命令.trim() || x.命令.includes('\0')) throw new Error('命令须为非空文字，不能含空字符')
+    const 目录 = x.目录 === undefined ? undefined : text(x.目录, '目录', LIMIT)
+    if (目录 && (!path.isAbsolute(目录) || 目录.includes('\0'))) throw new Error('目录须为绝对路径')
+    return { 操作: x.操作, 种类, 标题, 命令: x.命令, 目录 }
+  }
   if (x.操作 === '派出') {
     if (x.方式 !== '只读' && x.方式 !== '会改') throw new Error('方式须为「只读」或「会改」')
     const draft: Draft = { 操作: x.操作, 标题: text(x.标题, '标题', 80), 交代: text(x.交代, '交代'), 方式: x.方式 }
@@ -106,7 +116,7 @@ function draftOf(x: Record<string, unknown>): Draft {
     return draft
   }
   if (x.操作 !== '接着说' && x.操作 !== '撤掉' && x.操作 !== '等老板定' && x.操作 !== '进度' && x.操作 !== '已交代' && x.操作 !== '做完') {
-    throw new Error('操作须为「派出」「接着说」「等老板定」「撤掉」「进度」「已交代」或「做完」')
+    throw new Error('操作须为「跑命令」「派出」「接着说」「等老板定」「撤掉」「进度」「已交代」或「做完」')
   }
   const n = x.编号
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('编号须为正整数')

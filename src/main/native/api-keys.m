@@ -3,6 +3,19 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 
+// Exit codes shared with vault.ts. Only an explicit not-found permits local cleanup.
+static int exitCode(OSStatus status) {
+  switch (status) {
+    case errSecSuccess: return 0;
+    case errSecItemNotFound: return 2;
+    case errSecAuthFailed:
+    case errSecUserCanceled:
+    case errSecInteractionNotAllowed: return 3;
+    case errSecDuplicateItem: return 4;
+    default: return 1;
+  }
+}
+
 int main(int argc, const char **argv) {
   @autoreleasepool {
     if (argc != 3) return 1;
@@ -17,22 +30,23 @@ int main(int argc, const char **argv) {
     if ([op isEqualToString:@"read"]) {
       query[(__bridge id)kSecReturnData] = @YES;
       CFTypeRef result = NULL;
-      if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) != errSecSuccess) return 1;
+      OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+      if (status != errSecSuccess) return exitCode(status);
       NSData *bytes = CFBridgingRelease(result);
       [[NSFileHandle fileHandleWithStandardOutput] writeData:bytes];
       return 0;
     }
     if ([op isEqualToString:@"remove"])
-      return SecItemDelete((__bridge CFDictionaryRef)query) == errSecSuccess ? 0 : 1;
+      return exitCode(SecItemDelete((__bridge CFDictionaryRef)query));
     NSData *data = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
     if (!data.length) return 1;
     if ([op isEqualToString:@"add"]) {
       query[(__bridge id)kSecValueData] = data;
-      return SecItemAdd((__bridge CFDictionaryRef)query, NULL) == errSecSuccess ? 0 : 1;
+      return exitCode(SecItemAdd((__bridge CFDictionaryRef)query, NULL));
     }
     if ([op isEqualToString:@"replace"]) {
       NSDictionary *attrs = @{(__bridge id)kSecValueData: data};
-      return SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)attrs) == errSecSuccess ? 0 : 1;
+      return exitCode(SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)attrs));
     }
     return 1;
   }

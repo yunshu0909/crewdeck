@@ -17,6 +17,7 @@
 }
 .ak-row { flex-wrap: wrap; padding: 12px 14px; overflow-wrap: anywhere; }
 .ak-row i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.ak-row [role=alert] { flex-basis: 100%; }
 .ak-row i.bad { background: var(--bad); }
 .api-keys code, .ak-tail { font: 11.8px var(--mono); color: var(--text2); }
 .api-keys code { background: var(--bubble); padding: 3px 7px; border-radius: 5px; }

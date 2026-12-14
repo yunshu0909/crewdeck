@@ -89,7 +89,14 @@ const RULES: Rule[] = [
 ]
 
 export function redact(text: string): string {
-  let out = maskKeys(text)
+  return redactPatterns(maskKeys(text))
+}
+
+export function redactReference(text: string): string {
+  return redactPatterns(maskKeys(text, 'reference'))
+}
+
+function redactPatterns(out: string): string {
   for (const [re, to] of RULES) out = typeof to === 'string' ? out.replace(re, to) : out.replace(re, to as (...a: string[]) => string)
   return out
 }

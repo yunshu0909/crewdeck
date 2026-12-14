@@ -4,8 +4,8 @@ const group = (names, unit, source) => ({ e2e: names.split(' '), unit, source })
 
 export const groups = {
   sidebar: group('v0944-drag-order v08-look v081-avatar v086-chief-back v086-doing-line clones-ui v08-panel',
-    /^(sidebar-|avatar|v0944-|v08-look|v086-(chief-back|doing-line)|employees)/,
-    /^(main\/sidebar\.ts|renderer\/components\/(Sidebar\.tsx|sidebarModel\.ts|Avatar\.tsx))$/),
+    /^(sidebar-|repo-guards|avatar|v0944-|v08-look|v086-(chief-back|doing-line)|employees)/,
+    /^(main\/(sidebar|paths)\.ts|renderer\/components\/(Sidebar\.tsx|sidebarModel\.ts|Avatar\.tsx))$/),
   'profile-skills': group('v08-panel window v081-avatar switch clones-ui clone-close-confirm v082-routine brain-chat',
     /^(employees|skills-|isolation|dev-employee|switch|v08-panel|v082-routine)/,
     /^(main\/(skills\/(catalog|files|plugins)|employees\/extras)\.ts|renderer\/(components\/Profile(Tools)?\.tsx|useCatalog\.ts|settings\/SkillsTab\.tsx|styles\/skills\.css)|shared\/skills\.ts)$/),
@@ -26,7 +26,7 @@ export const groups = {
   progress: group('progress-tray dsh-task-progress tasks-pilot v086-progress-dup v086-doing-line stuck-cards overlay-close viewer v084-filecard',
     /^(progress-tray|tray-progress|tasks-|task-runner|v086-(doing|progress))/,
     /^(main\/tasks\/progress\.ts|renderer\/components\/ProgressTray\.tsx)$/),
-  tasks: group('tasks-cleanup tasks-pilot stuck-cards dsh-task-progress progress-tray fixed-brief v0812-codex-lock',
+  tasks: group('task-commands tasks-cleanup tasks-pilot stuck-cards dsh-task-progress progress-tray fixed-brief v0812-codex-lock',
     /^(tasks?-|no-task|post-cap|internal-turn|v0102-|v097-dispatch)/,
     /^main\/tasks\/(enabled|instructions|models|pages|protocol|silence)\.ts$/),
   routines: group('v082-routine v086-chief-back routine-third-party', /^v082-routine/, /^main\/routines\/parse\.ts$/),
