@@ -6,7 +6,7 @@ import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
 import { appendAgyUsage } from '../usage/agy'
-import { brainEnv, execFileProgram, spawnProgram } from './locate'
+import { brainEnv, envKeyName, execFileProgram, spawnProgram } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { freshHandoff } from './types'
@@ -33,7 +33,7 @@ const AGY_DROP = [/^AGY_/, /^GOOGLE_GEMINI_/, /^GOOGLE_GENAI_/, /^GOOGLE_APPLICA
 
 export function agyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out = brainEnv(env)
-  for (const key of Object.keys(out)) if (AGY_DROP.some((re) => re.test(key))) delete out[key]
+  for (const key of Object.keys(out)) if (AGY_DROP.some((re) => re.test(envKeyName(key)))) delete out[key]
   return out
 }
 

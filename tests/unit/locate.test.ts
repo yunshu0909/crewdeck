@@ -134,6 +134,13 @@ describe('Windows 上找程序', () => {
     expect(env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
   })
 
+  it('W2b Windows 上变量名不分大小写：小写写的钥匙变量也去掉', () => {
+    const env = cleanEnv({ anthropic_api_key: 'k', Openai_Base_Url: 'u', claude_code_git_bash_path: 'C:\\b.exe', Path: 'C:\\x' }, 'win32')
+    expect(Object.keys(env).sort()).toEqual(['Path', 'claude_code_git_bash_path'])
+    // 别的平台变量名分大小写，原样
+    expect(Object.keys(cleanEnv({ anthropic_api_key: 'k' }, 'darwin'))).toEqual(['anthropic_api_key'])
+  })
+
   it.runIf(win)('W3 按 PATHEXT 找 .exe/.cmd；npm 留给 Git Bash 的无扩展名脚本不认', () => {
     const a = tempRoot()
     const b = tempRoot()
@@ -193,6 +200,25 @@ describe('Windows 上找程序', () => {
     expect(() => launchOf(shim, [], {})).toThrow(/agy\.cmd.*批处理包装脚本/)
     const error = await new Promise<Error | null>((resolve) => execFileProgram(shim, ['--version'], {}, (e) => resolve(e)))
     expect(error?.message).toMatch(/认不出它实际要跑的程序/)
+  })
+
+  it.runIf(win)('W6b 引号里带 & 的路径、注释行、行首 @ 和 call、%环境变量% 都照 cmd 的意思读', () => {
+    const base = tempRoot()
+    const root = path.join(base, 'R&D Tools')
+    const bin = path.join(root, 'bin')
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(path.join(root, 'agy.exe'), '')
+    const shim = path.join(bin, 'agy.cmd')
+    fs.writeFileSync(shim, [
+      '@echo off',
+      'rem 旧写法："%~dp0old.exe" %*',
+      ':: 也是注释 %*',
+      '@call "%TOOLS_HOME%\\agy.exe" --quiet %*'
+    ].join('\r\n'))
+    expect(launchOf(shim, ['acp'], { TOOLS_HOME: root })).toEqual({ file: path.join(root, 'agy.exe'), args: ['--quiet', 'acp'], env: {} })
+    const npmLike = path.join(bin, 'tool.cmd')
+    fs.writeFileSync(npmLike, `@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%~dp0..\\agy.exe"  "%~dp0..\\x&y.js" %*\r\n`)
+    expect(launchOf(npmLike, [], {})).toEqual({ file: path.join(root, 'agy.exe'), args: [path.join(root, 'x&y.js')], env: {} })
   })
 
   it('W7 别的平台、.exe 原样起', () => {

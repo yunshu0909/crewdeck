@@ -4,6 +4,7 @@
 // 再只加这一家的地址、Key、模型；思考等级和上下文/输出上限走 --settings 覆盖。
 
 import type { ProviderPreset, ProviderModel } from './presets'
+import { envKeyName } from '../brains/locate'
 
 /** 除了通配的 ANTHROPIC_* / CLAUDE_CODE_* 之外还要单独清掉的变量。 */
 const SCRUB_EXTRA = [
@@ -42,7 +43,9 @@ export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset,
   if (!preset.baseUrl.startsWith('https://')) throw new LaunchRefused(`${preset.name} 的地址不对，没启动`)
   const env: NodeJS.ProcessEnv = { ...parent }
   for (const k of Object.keys(env)) {
-    if (/^ANTHROPIC_/.test(k) || /^CLAUDE_CODE_/.test(k) || SCRUB_EXTRA.includes(k)) delete env[k]
+    // Windows 上变量名不分大小写；Git Bash 的位置只是本机程序路径，和官方会话一样照留
+    const name = envKeyName(k)
+    if (/^ANTHROPIC_/.test(name) || /^CLAUDE_CODE_(?!GIT_BASH_PATH$)/.test(name) || SCRUB_EXTRA.includes(name)) delete env[k]
   }
   // 这些在通配里已经删过；再确认一次，免得以后正则改动漏掉
   for (const k of SCRUB_EXTRA) delete env[k]

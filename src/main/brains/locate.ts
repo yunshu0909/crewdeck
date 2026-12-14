@@ -23,13 +23,16 @@ const DROP = [
   /^CREWDECK_(?!(TASK_TOKEN|USAGE_RECEIPTS)$)/ // 后台活的清理记号、用量回执目录要带给它起的后代，别的 Crewdeck 变量不带
 ]
 
-export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+const isWin = (platform: NodeJS.Platform) => platform === 'win32'
+
+/** 按名字判断要不要去掉的变量名：Windows 上不分大小写（anthropic_api_key 子进程照样读得到），统一按大写比。 */
+export const envKeyName = (key: string, platform: NodeJS.Platform = process.platform) => (isWin(platform) ? key.toUpperCase() : key)
+
+export function cleanEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(env)) if (!DROP.some((re) => re.test(k))) out[k] = v
+  for (const [k, v] of Object.entries(env)) if (!DROP.some((re) => re.test(envKeyName(k, platform)))) out[k] = v
   return out
 }
-
-const isWin = (platform: NodeJS.Platform) => platform === 'win32'
 const delimiterOf = (platform: NodeJS.Platform) => (isWin(platform) ? ';' : ':')
 const pathOf = (platform: NodeJS.Platform) => (isWin(platform) ? path.win32 : path.posix)
 
@@ -122,7 +125,7 @@ export function locateProgram(name: string, env: NodeJS.ProcessEnv = process.env
 
 /** 给大脑的环境：干净的，再把常见安装位置补进 PATH（它自己也要找 node、git 这些）。 */
 export function brainEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
-  const out = cleanEnv(env)
+  const out = cleanEnv(env, platform)
   const joined = searchDirs(env, os.homedir(), platform).join(delimiterOf(platform))
   // Windows 上原来的键多半叫 Path：只留一个，免得子进程拿到两份不一样的 PATH
   if (isWin(platform)) for (const key of Object.keys(out)) if (key.toUpperCase() === 'PATH') delete out[key]
@@ -147,23 +150,36 @@ function cmdTokens(line: string): string[] {
   return out
 }
 
+/** 一行里最后一条命令：按引号外的 & 和 | 切（引号里的路径可以带 &），去掉行首的 @ 和 call。 */
+function lastCommand(line: string): string {
+  let quoted = false
+  let start = 0
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (c === '"') quoted = !quoted
+    else if (!quoted && (c === '&' || c === '|')) start = i + 1
+  }
+  return line.slice(start).trim().replace(/^@/, '').replace(/^call\s+/i, '')
+}
+
 /**
  * 读懂一份 Windows 包装脚本：npm 生成的那种（"%_prog%" "%dp0%\…\cli.js" %*），
  * 和「set 变量，再 "程序.exe" 参数 "脚本.js" %*」那种（DeepSeek Harness 桌面版带的 dsh.cmd）。
- * 只认这两种写法；认不出就报错说清，不走 cmd.exe（多行参数、引号到 cmd 手里会变样）。
+ * 也认行首的 @、call 和 %名字% 变量；再认不出就报错说清，不走 cmd.exe（多行参数、引号到 cmd 手里会变样）。
  */
 function readShim(script: string, env: NodeJS.ProcessEnv): Omit<Launch, 'args'> & { prefix: string[] } {
   const text = fs.readFileSync(script, 'utf8')
   const dir = path.win32.dirname(script) + '\\'
   const cannot = (why: string) => new Error(`找到了 ${script}，但它是批处理包装脚本，Crewdeck 认不出它实际要跑的程序（${why}）`)
   const lines = text.split(/\r?\n/)
-  const run = lines.filter((l) => l.includes('%*')).at(-1)
+  // 注释行（rem、::）里的 %* 不算
+  const run = lines.filter((l) => l.includes('%*') && !/^\s*@?(rem\b|::)/i.test(l)).at(-1)
   if (!run) throw cannot('没有转交参数的那一行')
-  // 「a & b & "程序" "脚本" %*」只看最后一段；%* 之后的不管
-  const command = run.slice(0, run.lastIndexOf('%*')).split('&').at(-1)!
+  // 「a & b || "程序" "脚本" %*」只看最后一条命令；%* 之后的不管
+  const command = lastCommand(run.slice(0, run.lastIndexOf('%*')))
   const vars: Record<string, string> = {}
   for (const line of lines) {
-    const m = /^\s*set\s+"?([A-Za-z_][\w]*)=([^"]*)"?\s*$/i.exec(line)
+    const m = /^\s*@?set\s+"?([A-Za-z_][\w]*)=([^"]*)"?\s*$/i.exec(line)
     if (m && !m[2]!.includes('%') && !['dp0', '_prog', 'PATHEXT'].includes(m[1]!)) vars[m[1]!] = m[2]!
   }
   const expand = (token: string) => {
@@ -173,6 +189,8 @@ function readShim(script: string, env: NodeJS.ProcessEnv): Omit<Launch, 'args'> 
       const local = path.win32.join(dir, 'node.exe')
       value = isFile(local) ? local : locateProgram('node', env, 'win32') ?? 'node'
     }
+    // 别的 %名字%：脚本自己 set 的，或者环境里有的（%LOCALAPPDATA% 这类），照 cmd 的样子换掉
+    value = value.replace(/%([A-Za-z_][\w]*)%/g, (whole, name: string) => vars[name] ?? envValue(env, name, 'win32') ?? whole)
     if (value.includes('%')) throw cannot(`没认出的变量：${token}`)
     return value.startsWith(dir) ? path.win32.normalize(value) : value
   }

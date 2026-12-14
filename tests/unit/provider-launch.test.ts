@@ -35,6 +35,14 @@ describe('第三方接入 · 启动环境', () => {
     expect(env.OTHER).toBe('keep')
   })
 
+  it('Git Bash 的位置照留（Windows 上 Claude Code 靠它）；Windows 上大小写不同的旧变量也清掉', () => {
+    const preset = PRESETS.deepseek
+    const parent = { CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe', ...(process.platform === 'win32' ? { Anthropic_Api_Key: 'old-key' } : {}) } as NodeJS.ProcessEnv
+    const env = thirdPartyEnv(parent, preset, modelDefaults(preset, 'deepseek-flash'), 'sk-new-key', { modelName: 'deepseek-flash' })
+    expect(env.CLAUDE_CODE_GIT_BASH_PATH).toBe('C:\\Git\\bin\\bash.exe')
+    expect(env).not.toHaveProperty('Anthropic_Api_Key')
+  })
+
   it('Key 读不出、地址不对：拒绝启动', () => {
     const preset = PRESETS['zhipu-api']
     expect(() => thirdPartyEnv({}, preset, modelDefaults(preset, 'glm-5.3'), '')).toThrow(LaunchRefused)
