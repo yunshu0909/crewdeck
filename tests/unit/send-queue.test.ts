@@ -172,3 +172,22 @@ it('同轮两个选项提交都结算后才放行下一条用户消息', async (
   await second
   await until(() => brain.messages.length === 2)
 })
+
+it('#106 排队的话记下当时发给谁：重开读回还在；换了接收方就停在「还没发」，点发出才照现在的发', async () => {
+  const { place, dir, r, brain, queue } = setup()
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '排着的一句')
+  const id = queue()[0]!.id
+  const reread = new SendQueue(place.state, dir, employeeIdentity(dir))
+  expect(reread.get(id).接收方).toBe('official')
+  // 当时排给第三方、现在是官方：不发，停住
+  const stale = { ...reread.get(id), 接收方: 'deepseek/deepseek-flash', reason: undefined, intent: undefined }
+  const before = brain.messages.length
+  brain.finish()
+  await until(() => !r.queueState('甲').队列.length)
+  brain.finish()
+  await until(() => r.status('甲') === '空闲')
+  await expect(r.send('甲', stale.text, undefined, undefined, undefined, undefined, stale)).rejects.toThrow('这句排队时的模型和现在不一样')
+  // 排的时候是官方、发的时候也是官方：正常送到
+  expect(brain.messages.slice(before).map((m) => m.text)).toEqual(['排着的一句'])
+})

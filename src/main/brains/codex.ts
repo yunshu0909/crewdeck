@@ -3,7 +3,7 @@ import { officialDraft, type HandoffRequest } from '../handoff/official'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { freshHandoff, SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { redactOutput } from '../conversation/redact'
@@ -116,17 +116,22 @@ export class CodexBrain implements Brain {
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined) // 它的诊断输出不当对话
     // 管道先断、进程还没退出时写入会异步报错：当成断线处理，不让它变成主进程的未捕获异常
-    this.proc.stdin.on('error', (err) => {
+    const proc = this.proc
+    const disconnect = (err: Error) => {
       this.onExit(null, err)
       try {
-        this.proc?.kill()
+        proc.kill()
       } catch {
-        // 已经不在了
+        // 已经退出了
       }
+    }
+    proc.stdin.on('error', disconnect)
+    proc.on('exit', (code) => this.onExit(code))
+    proc.on('error', (err) => this.onExit(null, err))
+    readProtocolLines(proc.stdout, line => this.onLine(line), err => {
+      if (!this.closed && this.turnId) this.emit({ t: 'error', message: err.message })
+      disconnect(err)
     })
-    this.proc.on('exit', (code) => this.onExit(code))
-    this.proc.on('error', (err) => this.onExit(null, err))
-    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => this.onLine(line))
     await this.call('initialize', { clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }, capabilities: null })
     this.write({ method: 'initialized', params: {} })
     let 登录 = '不知道'
@@ -243,7 +248,8 @@ export class CodexBrain implements Brain {
     let resumed = false
     if (o.resume) {
       try {
-        r = await this.call<ThreadOpened>('thread/resume', { threadId: o.resume, ...common })
+        // 只用会话号、模型和思考等级。让 Codex 接着原上下文运行，避免把所有历史作为一行回传。
+        r = await this.call<ThreadOpened>('thread/resume', { threadId: o.resume, excludeTurns: true, ...common })
         resumed = true
       } catch (e) {
         // 配置错误或临时故障保留会话号。只有 Codex 确认原会话找不到时才新开。
@@ -412,7 +418,10 @@ export class CodexBrain implements Brain {
     this.exited = true
     const wasClosed = this.closed
     this.closed = true
-    for (const c of this.calls.values()) c.fail(err ?? new Error('Codex 退出了'))
+    for (const c of this.calls.values()) {
+      if (c.timer) clearTimeout(c.timer)
+      c.fail(err ?? new Error('Codex 退出了'))
+    }
     this.calls.clear()
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Codex 退出了' })
     this.asks.clear()

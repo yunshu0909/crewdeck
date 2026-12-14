@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import type { WatchProcess } from '../tasks/processes'
@@ -201,8 +201,12 @@ export class ClaudeBrain implements Brain {
     this.exited = false
     p.on('close', (code) => this.onExit(p, code))
     p.on('error', () => this.onExit(p, null))
-    readline.createInterface({ input: p.stdout }).on('line', (line) => {
+    readProtocolLines(p.stdout, line => {
       if (this.proc === p) this.onLine(line)
+    }, err => {
+      if (this.proc === p && !this.closed && this.turnId) this.emit({ t: 'error', message: err.message })
+      this.onExit(p, null)
+      p.kill()
     })
   }
 
@@ -313,7 +317,7 @@ export class ClaudeBrain implements Brain {
       '--verbose', '--no-session-persistence', '--model', model
     ], { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })
     this.watchProcess?.(p.pid, true)
-    const lines = readline.createInterface({ input: p.stdout })
+    let stop: (() => void) | undefined
     const id = crypto.randomUUID()
     const failure = () => new Error('Claude Code 暂时没返回这个模型的默认思考等级，请重试')
     try {
@@ -321,7 +325,7 @@ export class ClaudeBrain implements Brain {
         p.once('error', () => reject(failure()))
         p.once('close', () => reject(failure()))
         p.stdin.once('error', () => reject(failure()))
-        lines.on('line', (line) => {
+        stop = readProtocolLines(p.stdout, (line) => {
           let reply: { subtype?: string; request_id?: string; response?: NativeSettings } | undefined
           try {
             reply = JSON.parse(line).response
@@ -331,7 +335,7 @@ export class ClaudeBrain implements Brain {
           if (reply?.request_id !== id) return
           if (reply.subtype === 'success' && reply.response) resolve(reply.response)
           else reject(failure())
-        })
+        }, reject)
         p.stdin.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'get_settings' } }) + '\n')
       })
       if (settings.applied?.model !== actualModel) throw failure()
@@ -339,7 +343,7 @@ export class ClaudeBrain implements Brain {
       this.nativeEfforts.set(actualModel, effort)
       return effort
     } finally {
-      lines.close()
+      stop?.()
       p.kill()
     }
   }

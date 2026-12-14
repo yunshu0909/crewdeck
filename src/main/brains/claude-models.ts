@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { brainEnv } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { parsePick } from '../provider/guard'
@@ -105,7 +105,7 @@ export function askClaudeModels(program: string, env: NodeJS.ProcessEnv, cwd: st
     p.on('error', () => finish(undefined))
     p.on('close', () => finish(undefined))
     p.stdin?.on('error', () => undefined)
-    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+    readProtocolLines(p.stdout!, (line) => {
       if (!line.includes(id)) return
       try {
         const o = JSON.parse(line) as { type?: string; response?: { request_id?: string; subtype?: string; response?: { models?: unknown } } }
@@ -113,7 +113,7 @@ export function askClaudeModels(program: string, env: NodeJS.ProcessEnv, cwd: st
       } catch {
         // 不是这一行
       }
-    })
+    }, () => finish(undefined))
     p.stdin?.write(JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'initialize' } }) + '\n')
   })
 }

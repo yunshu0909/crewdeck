@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readFileLines } from '../lines'
 import type { Attachment, EntryKind, LogEntry, MessageChoice } from '../../shared/types'
 import { appendInside, safePath } from '../employees/writer'
 import { maskedValues, redactDeep, redactLike } from './redact'
@@ -168,18 +168,21 @@ export async function forEachLogEntry(dir: string, fn: (entry: LogEntry) => void
       continue
     }
     const stream = fs.createReadStream(file)
-    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
     try {
-      for await (const line of lines) {
-        if (!line.trim()) continue
+      let oversized = false
+      await readFileLines(stream, line => {
+        if (!line.trim()) return
         const e = parseLine(line)
         if (e) fn(e)
+      }, () => { oversized = true })
+      if (oversized) {
+        ok = false
+        errors.push(`对话/${name} 有超长记录，未完整读取`)
       }
     } catch (err) {
       ok = false
       errors.push(`对话/${name} 读不出：${(err as Error).message}`)
     } finally {
-      lines.close()
       stream.destroy()
     }
   }

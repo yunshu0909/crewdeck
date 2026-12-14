@@ -1,7 +1,7 @@
 import { chatQuota } from '../shared/chatQuota'
 import { quotaPreview } from './quota'
 import { lastAvailable, noteAvailable } from './quota/available'
-import type { ProviderId } from './provider/presets'
+import { PRESETS, type ProviderId } from './provider/presets'
 import { keyTail, type KeyRequest } from '../shared/api-keys'
 import { keyRequest } from './api-keys/request'
 import type { ApiKeys } from './api-keys/store'
@@ -859,7 +859,9 @@ export class Relay {
 
   /** 大脑报错换成给人看的话：写锁、额度用完、登录失效说中文，能换的别的大脑一并提示。 */
   private friendly(r: Runtime, raw: string): string {
-    return friendlyBrainError(raw, { 别的大脑: this.otherBrainNames(r), 脑: r.info?.脑 })
+    const provider = r.brain?.provider
+    const 供应商 = provider ? PRESETS[provider as ProviderId]?.name ?? provider : undefined
+    return friendlyBrainError(raw, { 别的大脑: this.otherBrainNames(r), 脑: r.info?.脑, ...(供应商 ? { 供应商 } : {}) })
   }
 
   /** 老板在员工这一轮里答了话：让托盘把「等你回答」改回老板答过。 */
@@ -1108,9 +1110,7 @@ export class Relay {
     const q = this.queueFor(r)
     if (this.status(id) === '空闲' && !q.next()) return { 已送: await this.send(id, raw, files) }
     const text = scrubText(messageText(raw), r.secrets)
-    const kind = this.effective(rec).脑
-    const queuedPick = kind === 'claude' ? parsePick(readBrainSettings(rec.dir).claude?.模型) : undefined
-    q.enqueue(text, checkAttachments(files), lastSeq(rec.dir), queuedPick ? `${queuedPick.providerId}/${queuedPick.modelName}` : 'official')
+    q.enqueue(text, checkAttachments(files), lastSeq(rec.dir), this.receiver(rec))
     this.deferClose(id, r, false)
     this.queueUpdate(id, r, () => undefined)
     this.releaseQueue(id, r)
@@ -1132,7 +1132,15 @@ export class Relay {
     if (this.status(id) !== '空闲') throw new Error('等员工这一轮结束再发出')
     if (!item.reason || item.intent) throw new Error('这条消息目前不能手动发出')
     this.deferClose(id, r, false)
-    await this.deliverQueued(id, r, item)
+    // 你看着「还没发」的原因点了发出：就发给你现在选的这家
+    q.retarget(item, this.receiver(assertUsable(this.place, id)))
+    await this.deliverQueued(id, r, q.get(key))
+  }
+
+  /** 现在发话会发给谁：official（官方大脑）或「供应商/模型」（Claude Code 接的第三方）。 */
+  private receiver(rec: EmployeeRecord): string {
+    const pick = this.effective(rec).脑 === 'claude' ? parsePick(readBrainSettings(rec.dir).claude?.模型) : undefined
+    return pick ? `${pick.providerId}/${pick.modelName}` : 'official'
   }
 
   private async deliverQueued(id: string, r: Runtime, item: QueueItem): Promise<void> {
@@ -1195,7 +1203,9 @@ export class Relay {
     const target = kind === 'claude' ? parsePick(pick.模型) : undefined
     const currentTarget = target ? `${target.providerId}/${target.modelName}` : 'official'
     if (queued?.接收方 && queued.接收方 !== currentTarget) throw new Error('这句排队时的模型和现在不一样；先停住，没把它发给别家')
-    if (target && meta) throw new Error('例行任务不往第三方模型发')
+    // 旧版排的队没记下发给谁：现在要发给第三方的，先停住等你点「发出」确认
+    if (queued && !queued.接收方 && target) throw new Error('这句是更早排的队，没记下当时发给哪家；现在选的是第三方模型，先停住，确认后点「发出」')
+    // #106：例行任务照员工当前选的模型跑，第三方也一样（老板 2026-12-14 选 A：「你给它选了 GLM，就是要用 GLM」）
     r.previousModel = r.brain?.id === kind ? r.info?.模型 : undefined
     r.handoffPick = undefined
     const oldProvider = r.brain?.provider

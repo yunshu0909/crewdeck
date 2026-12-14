@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
 import { appendAgyUsage } from '../usage/agy'
@@ -173,17 +173,22 @@ export class AgyBrain implements Brain {
     this.proc = spawn(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
-    this.proc.stdin.on('error', (err) => {
+    const proc = this.proc
+    const disconnect = (err: Error) => {
       this.onExit(null, err)
       try {
-        this.proc?.kill()
+        proc.kill()
       } catch {
-        // 已经不在了
+        // 已经退出了
       }
+    }
+    proc.stdin.on('error', disconnect)
+    proc.on('exit', (code) => this.onExit(code))
+    proc.on('error', (err) => this.onExit(null, err))
+    readProtocolLines(proc.stdout, line => this.onLine(line), err => {
+      if (!this.closed && this.turnId) this.emit({ t: 'error', message: err.message })
+      disconnect(err)
     })
-    this.proc.on('exit', (code) => this.onExit(code))
-    this.proc.on('error', (err) => this.onExit(null, err))
-    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => this.onLine(line))
     let version = '不知道'
     let 登录 = '还没查（开会话时就知道）'
     try {

@@ -19,6 +19,22 @@ async function boot(extra: Record<string, string> = {}, level: '原样' | '只�
 }
 
 describe('Codex 接头（假 Codex）', () => {
+  it('收到超长且没有换行的回复时结束等待，断开一次，其他会话继续工作', async () => {
+    const { events } = await boot({ FAKE_CODEX_LONG_LINE: '1' })
+    const broken = brain!
+    try {
+      const other = await boot()
+      await expect(broken.send('测试超长行')).rejects.toThrow(/单行/)
+      await until(() => events.some(e => e.t === 'exit'))
+      await brain!.send('继续')
+      await until(() => other.events.some(e => e.t === 'turn-end'))
+      expect(events.filter(e => e.t === 'exit')).toHaveLength(1)
+      expect(other.events.some(e => e.t === 'exit')).toBe(false)
+    } finally {
+      broken.close()
+    }
+  }, 5000)
+
   it('K1 程序、版本、登录方式；开会话权限全开、万一要确认问你本人', async () => {
     const { f, info } = await boot()
     expect(info.程序).toBe(FAKE_CODEX)
@@ -127,6 +143,7 @@ describe('Codex 接头（假 Codex）', () => {
   it('K8 接上次会话；接不上就新开', async () => {
     const r1 = await boot({}, '原样', 'thread-old')
     expect(r1.s).toEqual({ sessionId: 'thread-old', resumed: true })
+    expect(r1.f.read().find(l => l.类 === '接会话')?.参数).toMatchObject({ threadId: 'thread-old', excludeTurns: true })
     brain!.close()
     const r2 = await boot({}, '原样', 'bad')
     expect(r2.s.resumed).toBe(false)

@@ -33,6 +33,8 @@ export interface BrainErrorOptions {
   别的大脑?: string[]
   /** 报错的是哪一个大脑：登录失效时按它说清怎么恢复。 */
   脑?: 'claude' | 'codex' | 'dsh' | 'agy'
+  /** 这一轮实际接的第三方模型那家的名字（Claude Code 接 DeepSeek、智谱等）：登录失效时指向它的 Key，不叫人去登录官方账号。 */
+  供应商?: string
 }
 
 /** 千帆 Token Plan 的限流和月额度用尽都报 HTTP 429、`type` 都写 quota_exceeded：
@@ -112,7 +114,7 @@ const LOGIN = [
 ]
 
 /** 已经是我们写好的中文说明：不再翻一遍（重开页面、同一句话反复认时要原样）。 */
-const OUR_NOTICE = /^(?:额度用完了|请求太频繁|大脑登录失效了|Antigravity 暂时限流)/
+const OUR_NOTICE = /^(?:额度用完了|请求太频繁|大脑登录失效了|Antigravity 暂时限流|[^，]{1,40} 的 Key 用不了了)/
 
 /** 登录刷新撞上别的进程、磁盘满：这是临时故障，后面哪怕跟着「重新登录」也不能当成登录失效。 */
 const AUTH_TRANSIENT = [
@@ -362,6 +364,7 @@ function quotaNotice(message: string): string {
 }
 
 function loginNotice(opts: BrainErrorOptions): string {
+  if (opts.供应商) return `${opts.供应商} 的 Key 用不了了（可能失效或被停用），去「设置 → 大脑接入 → 第三方模型」检查或换 Key，测通后再接着干`
   const how =
     opts.脑 === 'agy' ? '在终端里运行一次 agy，用 Google 账号登录'
       : opts.脑 === 'dsh' ? '在 DeepSeek Harness 里填好 DeepSeek 钥匙'

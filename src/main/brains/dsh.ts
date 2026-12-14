@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
@@ -374,17 +374,22 @@ export class DshBrain implements Brain {
     this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
-    this.proc.stdin.on('error', (err) => {
+    const proc = this.proc
+    const disconnect = (err: Error) => {
       this.onExit(null, err)
       try {
-        this.proc?.kill()
+        proc.kill()
       } catch {
-        // 已经不在了
+        // 已经退出了
       }
+    }
+    proc.stdin.on('error', disconnect)
+    proc.on('exit', (code) => this.onExit(code))
+    proc.on('error', (err) => this.onExit(null, err))
+    readProtocolLines(proc.stdout, line => this.onLine(line), err => {
+      if (!this.closed && this.turnId) this.emit({ t: 'error', message: err.message })
+      disconnect(err)
     })
-    this.proc.on('exit', (code) => this.onExit(code))
-    this.proc.on('error', (err) => this.onExit(null, err))
-    readline.createInterface({ input: this.proc.stdout }).on('line', (line) => this.onLine(line))
     const init = await this.call<{ agentCapabilities?: { promptCapabilities?: { image?: unknown } } }>('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },

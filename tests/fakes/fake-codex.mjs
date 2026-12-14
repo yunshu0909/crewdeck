@@ -591,6 +591,11 @@ rl.on('line', (line) => {
       const turnId = `turn-${++turnN}`
       lastTurnId = turnId
       const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
+      if (process.env.FAKE_CODEX_LONG_LINE === '1' && text.includes('测试超长行')) {
+        // 不发换行也不退出。等读者自行判定超限。
+        process.stdout.write(Buffer.alloc(33 * 1024 * 1024, 120))
+        return
+      }
       if (text.includes('通知接不上')) {
         return out({ id: m.id, error: { code: -32000, message: '假 Codex：这一句没接上' } })
       }

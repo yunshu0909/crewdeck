@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import readline from 'node:readline'
+import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { codex档位, codex窗口名, type 额度卡, type 额度窗口 } from '../../shared/quota'
 import { brainEnv } from '../brains/locate'
@@ -89,7 +89,7 @@ export function queryCodex(
     proc.on('exit', () => finish(cannot('Codex 没起来')))
     proc.stdin?.on('error', () => finish(cannot('Codex 没起来')))
     proc.stderr?.on('data', () => undefined)
-    readline.createInterface({ input: proc.stdout! }).on('line', (line) => {
+    readProtocolLines(proc.stdout!, (line) => {
       let m: Json
       try {
         m = JSON.parse(line) as Json
@@ -103,7 +103,7 @@ export function queryCodex(
       waiting.delete(id)
       if (m.error) w.fail(new Error(String(obj(m.error)?.message ?? m.error)))
       else w.ok(m.result)
-    })
+    }, () => finish(cannot('Codex 返回的额度信息读不出')))
     const write = (o: Json) => proc.stdin?.write(JSON.stringify(o) + '\n')
     const call = (method: string, params: Json) =>
       new Promise<unknown>((ok, fail) => {

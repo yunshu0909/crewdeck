@@ -169,7 +169,8 @@ export class SendQueue {
         fs.writeFileSync(dest, Buffer.from(file.数据, 'base64'), { mode: 0o600 })
         return { 名字: file.名字 }
       })
-      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after, at: new Date().toISOString() }] })
+      // 接收方要存下来：出队时拿它和那时选的模型比，对不上就停在「还没发」，不悄悄发给别家（#106 审核 1-1）
+      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after, at: new Date().toISOString(), ...(接收方 ? { 接收方 } : {}) }] })
     } catch (err) {
       this.cleanup(id)
       throw err
@@ -199,6 +200,11 @@ export class SendQueue {
 
   private replace(item: QueueItem, changes: Partial<QueueItem>, live = false): void {
     this.save({ ...this.data, items: this.data.items.map((old) => old.id === item.id ? { ...old, ...changes } : old) }, live)
+  }
+
+  /** 你点了「发出」：照你现在选的模型发，把接收方改成现在的。 */
+  retarget(item: QueueItem, 接收方: string): void {
+    this.replace(item, { 接收方 })
   }
 
   begin(item: QueueItem): void {

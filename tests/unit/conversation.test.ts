@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { appendEntry, markInterruptedIfNeeded, readLog, startSegment } from '../../src/main/conversation/log'
+import { appendEntry, forEachLogEntry, markInterruptedIfNeeded, readLog, startSegment } from '../../src/main/conversation/log'
 import { MASK, redact } from '../../src/main/conversation/redact'
 import { addMemory, addWorkNote, listMemory, slugOf } from '../../src/main/memory/store'
 import { goodConfig, tempRoot, writeEmployee } from './helpers'
@@ -266,4 +266,20 @@ describe('体检后补的回归', () => {
     for (const s of ['SyntheticArr1', 'SyntheticArr2', 'SyntheticObj1']) expect(raw).not.toContain(s)
     expect(redact('token:\n"下一步点击保存"')).toBe('token:\n"下一步点击保存"')
   })
+})
+
+it('流读归档跳过超长行，不误标完成，也不丢后面正常的记录', async () => {
+  const dir = emp()
+  appendEntry(dir, '标记', '开始')
+  const file = path.join(dir, '对话', '0001.jsonl')
+  const block = Buffer.alloc(1024 * 1024, 120)
+  for (let n = 0; n < 33; n++) fs.appendFileSync(file, block)
+  fs.appendFileSync(file, '\n' + JSON.stringify({ 序号: 3, 时间: '2026-12-14', 类: '标记', 内容: '结束' }))
+  const size = fs.statSync(file).size
+  const seen: number[] = []
+  const result = await forEachLogEntry(dir, entry => seen.push(entry.序号))
+  expect(result.ok).toBe(false)
+  expect(result.errors).toHaveLength(1)
+  expect(seen).toEqual([1, 3])
+  expect(fs.statSync(file).size).toBe(size)
 })
