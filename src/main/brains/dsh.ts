@@ -1,10 +1,10 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
-import { brainEnv } from './locate'
+import { brainEnv, execFileProgram, spawnProgram } from './locate'
 import { DSH_DEFAULT_MODEL, DSH_OFFICIAL, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { freshHandoff } from './types'
@@ -226,7 +226,7 @@ export class DshBrain implements Brain {
   /** 上次读默认时桌面层文件的样子（不存在 / inode:size:mtime / 查不了）；发现你后来又改了就要重读。 */
   private desktopSeen?: string
   /** 正在读它默认配置的那个子进程（关接头时一起关）。 */
-  private dumping?: ReturnType<typeof execFile>
+  private dumping?: ChildProcess
   /** 打开面板时正在重新问目录：这一句的设置等它问完再设，免得被它设回的旧值盖掉。 */
   private refreshing?: Promise<void>
 
@@ -278,7 +278,7 @@ export class DshBrain implements Brain {
 
   private version(): Promise<string> {
     return new Promise((resolve) => {
-      execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+      execFileProgram(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
     })
   }
 
@@ -312,7 +312,7 @@ export class DshBrain implements Brain {
       const desktop = before.state === 'present' ? this.paths.desktopPatch : undefined
       const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--dump-config']
       const got = await new Promise<{ err?: Error; out: string }>((resolve) => {
-        const child = execFile(this.program, args, { env: { ...brainEnv(this.env), DSH_HOME: this.paths.home }, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+        const child = execFileProgram(this.program, args, { env: { ...brainEnv(this.env), DSH_HOME: this.paths.home }, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
           if (this.dumping === child) this.dumping = undefined
           resolve({ err: err ?? undefined, out: String(out) })
         })
@@ -371,7 +371,7 @@ export class DshBrain implements Brain {
     const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
     const desktop = this.desktopLayer().state === 'present' ? this.paths.desktopPatch : undefined
     const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--patch', this.paths.patch]
-    this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc = spawnProgram(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
     const proc = this.proc

@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6,7 +6,7 @@ import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
 import { appendAgyUsage } from '../usage/agy'
-import { brainEnv } from './locate'
+import { brainEnv, execFileProgram, spawnProgram } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
 import { freshHandoff } from './types'
@@ -170,7 +170,7 @@ export class AgyBrain implements Brain {
     if (this.infoCache && this.proc) return this.infoCache
     // 和另外三家一样权限全开：主对话、后台帮手都带官方的全开参数，要不要停下问由员工按说明自己判断
     const args = ['acp', ...(this.opts.dirs ?? []).flatMap((d) => ['--add-dir', d]), '--dangerously-skip-permissions']
-    this.proc = spawn(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc = spawnProgram(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
     const proc = this.proc
@@ -531,7 +531,7 @@ export class AgyBrain implements Brain {
    *  真机不在终端里跑时它用制表符分隔、刷新时间是 UTC（2026-12-13T08:29:06Z）；在终端里是「2026-12-13 16:29 CST」。统一写成北京时间。 */
   private usageLine(): Promise<string> {
     return new Promise((resolve) => {
-      execFile(this.program, ['usage'], { env: agyEnv(this.env), timeout: 30000, maxBuffer: 1024 * 1024 }, (_err, out) => {
+      execFileProgram(this.program, ['usage'], { env: agyEnv(this.env), timeout: 30000, maxBuffer: 1024 * 1024 }, (_err, out) => {
         const lines = String(out ?? '')
           .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
           .split(/[\r\n]+/)

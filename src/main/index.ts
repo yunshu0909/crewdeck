@@ -37,7 +37,7 @@ import { ClaudeBrain } from './brains/claude'
 import { dropZCodeState } from './cleanup'
 import fs from 'node:fs'
 import os from 'node:os'
-import { locateProgram } from './brains/locate'
+import { execFileProgram, locateProgram } from './brains/locate'
 import { BrainAccess } from './brains/access'
 import { BrainRefresh } from './brains/refresh'
 import { ClaudeModels } from './brains/claude-models'
@@ -1094,7 +1094,7 @@ function start(keys: ApiKeys): void {
   const providerVersion = () => new Promise<string | undefined>((resolve) => {
     const program = providerProgram()
     if (!program) return resolve(undefined)
-    execFile(program, ['--version'], { timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
+    execFileProgram(program, ['--version'], { timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
   })
   const providerList = () => ({
     providers: PROVIDER_IDS.map((id) => {

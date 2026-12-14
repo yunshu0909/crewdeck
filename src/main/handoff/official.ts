@@ -1,8 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
-import { brainEnv } from '../brains/locate'
+import { brainEnv, spawnProgram } from '../brains/locate'
 import type { BrainSetting } from '../employees/brain-settings'
 
 export interface HandoffRequest {
@@ -46,7 +45,7 @@ export async function officialDraft(kind: 'claude' | 'codex', program: string, e
       safeEnv.CLAUDE_CODE_DISABLE_PROJECT_MEMORY = '1'
     }
     const output = await new Promise<string | undefined>((resolve) => {
-      const child = spawn(program, args, { cwd: dir ?? request.cwd, env: safeEnv, stdio: ['pipe', 'pipe', 'ignore'] })
+      const child = spawnProgram(program, args, { cwd: dir ?? request.cwd, env: safeEnv, stdio: ['pipe', 'pipe', 'ignore'] })
       let result = ''
       const cleanup = () => {
         clearTimeout(timer)

@@ -1,12 +1,12 @@
 import { officialDraft, type HandoffRequest } from '../handoff/official'
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readProtocolLines } from '../lines'
 import { redactOutput } from '../conversation/redact'
-import { brainEnv } from './locate'
+import { brainEnv, execFileProgram, spawnProgram } from './locate'
 import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
@@ -118,7 +118,7 @@ export class ClaudeBrain implements Brain {
 
   private run(args: string[]): Promise<string | undefined> {
     return new Promise((resolve) => {
-      const p = execFile(this.program, args, { env: brainEnv(this.env), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
+      const p = execFileProgram(this.program, args, { env: brainEnv(this.env), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
       this.watchProcess?.(p.pid, false)
     })
   }
@@ -186,7 +186,7 @@ export class ClaudeBrain implements Brain {
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
-    const p = spawn(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: this.spawnEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+    const p = spawnProgram(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: this.spawnEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(p.pid, true)
     p.stderr.on('data', (d) => {
       this.stderrTail = (this.stderrTail + String(d)).slice(-2000)
@@ -312,7 +312,7 @@ export class ClaudeBrain implements Brain {
     const known = this.nativeEfforts.get(actualModel)
     if (known !== undefined) return known
     // 原进程写过等级覆盖后，只能看到覆盖值。只查未见过的型号，不发话、不存会话。
-    const p = spawn(this.program, [
+    const p = spawnProgram(this.program, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
       '--verbose', '--no-session-persistence', '--model', model
     ], { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })

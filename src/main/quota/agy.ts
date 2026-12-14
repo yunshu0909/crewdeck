@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process'
 import type { 额度卡, 额度窗口 } from '../../shared/quota'
+import type { ChildProcess } from 'node:child_process'
+import { spawnProgram } from '../brains/locate'
 import { agyEnv } from '../brains/agy'
 import { killQuotaChild, trackQuotaChild } from './children'
 import { whyOf } from './why'
@@ -81,7 +82,7 @@ export function parseAgyUsage(out: string): 额度窗口[] {
 export function queryAgy(program: string, env: NodeJS.ProcessEnv, opts: { timeoutMs: number; now: () => number }): Promise<额度卡> {
   return new Promise((resolve) => {
     let done = false
-    let child: ReturnType<typeof spawn> | undefined
+    let child: ChildProcess | undefined
     let stdout = ''
     let stderr = ''
     const finish = (card: 额度卡) => {
@@ -102,7 +103,7 @@ export function queryAgy(program: string, env: NodeJS.ProcessEnv, opts: { timeou
       } else if (stderr.length < 1024 * 1024) stderr += String(d)
     }
     try {
-      child = spawn(program, ['usage'], { env: agyEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      child = spawnProgram(program, ['usage'], { env: agyEnv(env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       trackQuotaChild(child)
     } catch {
       finish(cannot('agy 没起来'))

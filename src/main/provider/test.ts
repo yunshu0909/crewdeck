@@ -2,8 +2,8 @@
 // 起本机 claude 的一个不发话测试：环境走和正式会话同一套 launch.ts，结果按 cliVersion/Key 版本/模型 UID 绑定写回。
 // 固定提示词只读、不加载 MCP、不开浏览器；60 秒超时，重试 1 次（Key 错了不磨十几分钟）。
 
-import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import { spawnProgram } from '../brains/locate'
 import { classifyResult } from './classify'
 import { settingsOverlay, thirdPartyEnv } from './launch'
 import { PRESETS, modelDefaults, type ProviderId } from './presets'
@@ -21,7 +21,7 @@ function runOnce(input: {
   timeoutMs: number
 }): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(input.program, input.args, { env: input.env, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawnProgram(input.program, input.args, { env: input.env, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     let timedOut = false

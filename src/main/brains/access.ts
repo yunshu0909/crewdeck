@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,7 +5,7 @@ import { BRAIN_IDS, type BrainAccessRow, type BrainId } from '../../shared/types
 import { isBrain } from '../employees/format'
 import { queryAgy } from '../quota/agy'
 import { agyEnv } from './agy'
-import { brainEnv, locateProgram } from './locate'
+import { brainEnv, execFileProgram, locateProgram } from './locate'
 import { BrainRefresh, versionOf } from './refresh'
 
 const packages = {
@@ -71,7 +70,7 @@ async function latest(id: BrainId): Promise<string | undefined> {
 function run(id: BrainId, program: string, args: string[], timeout = 10000) {
   const env = id === 'agy' ? agyEnv(process.env) : brainEnv()
   return new Promise<{ ok: boolean; output: string; error: string }>((resolve) => {
-    const child = execFile(program, args, { env, timeout, maxBuffer: 1024 * 1024 }, (err, out, stderr) => {
+    const child = execFileProgram(program, args, { env, timeout, maxBuffer: 1024 * 1024 }, (err, out, stderr) => {
       resolve({ ok: !err, output: out, error: err ? [err.code, err.killed && 'timeout', stderr, out].join(' ') : '' })
     })
     child.stdin?.end()

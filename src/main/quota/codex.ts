@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process'
 import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { codex档位, codex窗口名, type 额度卡, type 额度窗口 } from '../../shared/quota'
-import { brainEnv } from '../brains/locate'
+import type { ChildProcess } from 'node:child_process'
+import { brainEnv, spawnProgram } from '../brains/locate'
 import { killQuotaChild, trackQuotaChild } from './children'
 import { whyOf } from './why'
 
@@ -69,7 +69,7 @@ export function queryCodex(
     let done = false
     let seq = 0
     const waiting = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
-    let proc: ReturnType<typeof spawn> | undefined
+    let proc: ChildProcess | undefined
     const finish = (card: 额度卡) => {
       if (done) return
       done = true
@@ -79,7 +79,7 @@ export function queryCodex(
     }
     const timer = setTimeout(() => finish(cannot('Codex 没回话')), opts.timeoutMs)
     try {
-      proc = spawn(program, ['app-server'], { env: brainEnv(env), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+      proc = spawnProgram(program, ['app-server'], { env: brainEnv(env), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       trackQuotaChild(proc)
     } catch {
       finish(cannot('Codex 没起来'))

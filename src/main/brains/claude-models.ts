@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { readProtocolLines } from '../lines'
-import { brainEnv } from './locate'
+import type { ChildProcess } from 'node:child_process'
+import { brainEnv, spawnProgram } from './locate'
 import type { BrainSetting } from '../employees/brain-settings'
 import { parsePick } from '../provider/guard'
 
@@ -80,7 +80,7 @@ export function parseClaudeModels(raw: unknown): { 列表: ClaudeChoice[]; 版�
 export function askClaudeModels(program: string, env: NodeJS.ProcessEnv, cwd: string, timeoutMs = ASK_TIMEOUT_MS): Promise<unknown> {
   return new Promise((resolve) => {
     let done = false
-    let p: ReturnType<typeof spawn>
+    let p: ChildProcess
     const finish = (v: unknown) => {
       if (done) return
       done = true
@@ -94,7 +94,7 @@ export function askClaudeModels(program: string, env: NodeJS.ProcessEnv, cwd: st
     }
     const timer = setTimeout(() => finish(undefined), timeoutMs)
     try {
-      p = spawn(program, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence'], {
+      p = spawnProgram(program, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence'], {
         cwd, env: brainEnv(env), stdio: ['pipe', 'pipe', 'ignore']
       })
     } catch {

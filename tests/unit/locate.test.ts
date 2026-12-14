@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { brainEnv, cleanEnv, locateProgram } from '../../src/main/brains/locate'
+import { brainEnv, cleanEnv, execFileProgram, launchOf, locateProgram, searchDirs } from '../../src/main/brains/locate'
 import { buildInstructions } from '../../src/main/brains/instructions'
 import { clearSession, loadSession, saveSession } from '../../src/main/brains/sessions'
 import { MASK, redact, redactDeep } from '../../src/main/conversation/redact'
@@ -13,7 +13,7 @@ describe('找程序、干净环境、说明、会话号', () => {
     expect(Object.keys(out).sort()).toEqual(['CODEX_HOME', 'HOME', 'HTTPS_PROXY', 'PATH'])
   })
 
-  it('L2 在 PATH 里找；测试用的替身只在测试模式认', () => {
+  it.skipIf(process.platform === 'win32')('L2 在 PATH 里找；测试用的替身只在测试模式认', () => {
     const dir = tempRoot()
     const prog = path.join(dir, 'codex')
     fs.writeFileSync(prog, '#!/bin/sh\n')
@@ -50,7 +50,7 @@ describe('找程序、干净环境、说明、会话号', () => {
 
 describe('审核后补的（找程序、打码、会话）', () => {
   it('L6 从桌面打开时 PATH 很短，给大脑的 PATH 补上常见安装位置', () => {
-    const p = brainEnv({ PATH: '/usr/bin:/bin' }).PATH!.split(':')
+    const p = brainEnv({ PATH: '/usr/bin:/bin' }, 'darwin').PATH!.split(':')
     expect(p).toContain('/opt/homebrew/bin')
     expect(p).toContain('/usr/local/bin')
   })
@@ -113,5 +113,90 @@ describe('0.1 留下的：命令输出打码', () => {
     expect(r.split('\n').at(-1)).toBe('最后一行照留')
     expect(r.split('\n').at(-2)).toBe(line)
     expect((cpu.user + cpu.system) / 1000).toBeLessThan(3000)
+  })
+})
+
+describe('Windows 上找程序', () => {
+  const win = process.platform === 'win32'
+
+  it('W1 PATH 用分号拆、键名不分大小写、带引号的目录照认，再补 npm 全局目录', () => {
+    const dirs = searchDirs({ Path: 'C:\\Tools;"C:\\Program Files\\Git\\cmd";;', APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, 'C:\\Users\\u', 'win32')
+    expect(dirs.slice(0, 2)).toEqual(['C:\\Tools', 'C:\\Program Files\\Git\\cmd'])
+    expect(dirs).toContain('C:\\Users\\u\\AppData\\Roaming\\npm')
+    expect(dirs).toContain('C:\\Users\\u\\.local\\bin')
+  })
+
+  it('W2 给大脑的环境只留一个 PATH、用分号连；Git Bash 的位置照留，换服务商的开关照去', () => {
+    const env = brainEnv({ Path: 'C:\\Tools', CLAUDE_CODE_GIT_BASH_PATH: 'C:\\Git\\bin\\bash.exe', CLAUDE_CODE_USE_BEDROCK: '1' }, 'win32')
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['PATH'])
+    expect(env.PATH!.split(';')[0]).toBe('C:\\Tools')
+    expect(env.CLAUDE_CODE_GIT_BASH_PATH).toBe('C:\\Git\\bin\\bash.exe')
+    expect(env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
+  })
+
+  it.runIf(win)('W3 按 PATHEXT 找 .exe/.cmd；npm 留给 Git Bash 的无扩展名脚本不认', () => {
+    const a = tempRoot()
+    const b = tempRoot()
+    // 用一个本机不会装的名字：常见安装位置里不会碰巧有它
+    const name = 'crewdeck-fake-brain'
+    const ext = '.COM;.EXE;.BAT;.CMD'
+    fs.writeFileSync(path.join(a, name), '#!/bin/sh\n')
+    expect(locateProgram(name, { Path: a, PATHEXT: ext })).toBeUndefined()
+    fs.writeFileSync(path.join(a, `${name}.cmd`), '@echo off\n')
+    fs.writeFileSync(path.join(b, `${name}.exe`), '')
+    expect(locateProgram(name, { Path: `${a};${b}`, PATHEXT: ext })).toBe(path.join(a, `${name}.cmd`))
+    fs.writeFileSync(path.join(a, `${name}.exe`), '')
+    expect(locateProgram(name, { Path: a, PATHEXT: ext })).toBe(path.join(a, `${name}.exe`))
+  })
+
+  const npmShim = (script: string) => [
+    '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
+    'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', '',
+    `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${script}" %*`
+  ].join('\r\n')
+
+  it.runIf(win)('W4 npm 的 .cmd 换成 node 加入口脚本；旁边有 node.exe 用它，没有用 PATH 里的', () => {
+    const bin = tempRoot()
+    const nodeDir = tempRoot()
+    const shim = path.join(bin, 'codex.cmd')
+    fs.writeFileSync(shim, npmShim('node_modules\\@openai\\codex\\bin\\codex.js'))
+    fs.writeFileSync(path.join(nodeDir, 'node.exe'), '')
+    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    expect(launchOf(shim, ['app-server'], { Path: nodeDir })).toEqual({ file: path.join(nodeDir, 'node.exe'), args: [script, 'app-server'], env: {} })
+    fs.writeFileSync(path.join(bin, 'node.exe'), '')
+    fs.appendFileSync(shim, '\r\n') // 改了脚本：缓存按修改时间重读
+    expect(launchOf(shim, ['--version'], { Path: nodeDir }).file).toBe(path.join(bin, 'node.exe'))
+  })
+
+  it.runIf(win)('W5 「set 变量，再起 .exe 跑脚本」的包装（DeepSeek Harness 桌面版的 dsh.cmd）', () => {
+    const root = tempRoot()
+    const bin = path.join(root, 'resources', 'runtime', 'cli', 'bin')
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(path.join(root, 'DeepSeek Harness.exe'), '')
+    const shim = path.join(bin, 'dsh.cmd')
+    fs.writeFileSync(shim, [
+      '@echo off', 'setlocal DisableDelayedExpansion', 'set "ELECTRON_RUN_AS_NODE=1"',
+      '"%~dp0..\\..\\..\\..\\DeepSeek Harness.exe" --expose-internals "%~dp0..\\..\\..\\app.asar\\dsh\\cli.js" %*',
+      'exit /b %errorlevel%'
+    ].join('\r\n'))
+    expect(launchOf(shim, ['--profile', 'acp'], {})).toEqual({
+      file: path.join(root, 'DeepSeek Harness.exe'),
+      args: ['--expose-internals', path.join(root, 'resources', 'app.asar', 'dsh', 'cli.js'), '--profile', 'acp'],
+      env: { ELECTRON_RUN_AS_NODE: '1' }
+    })
+  })
+
+  it.runIf(win)('W6 认不出的包装脚本：说清是哪个，不走 cmd.exe；execFile 那条路经回调报错', async () => {
+    const bin = tempRoot()
+    const shim = path.join(bin, 'agy.cmd')
+    fs.writeFileSync(shim, '@echo off\r\ncall "%LOCALAPPDATA%\\agy\\agy.exe" %*\r\n')
+    expect(() => launchOf(shim, [], {})).toThrow(/agy\.cmd.*批处理包装脚本/)
+    const error = await new Promise<Error | null>((resolve) => execFileProgram(shim, ['--version'], {}, (e) => resolve(e)))
+    expect(error?.message).toMatch(/认不出它实际要跑的程序/)
+  })
+
+  it('W7 别的平台、.exe 原样起', () => {
+    expect(launchOf('/usr/local/bin/codex', ['x'], {}, 'darwin')).toEqual({ file: '/usr/local/bin/codex', args: ['x'], env: {} })
+    expect(launchOf('C:\\bin\\claude.exe', ['x'], {}, 'win32')).toEqual({ file: 'C:\\bin\\claude.exe', args: ['x'], env: {} })
   })
 })
