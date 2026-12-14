@@ -58,6 +58,7 @@ import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
 import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
+import { createTray } from './tray'
 import { ModelCatalog } from './tasks/models'
 import { createUsageStatistics, type ScanResult } from './usage'
 import { UsagePageReader } from './usage/page-reader'
@@ -825,11 +826,9 @@ function start(keys: ApiKeys): void {
   // 在系统设置里改了通知权限，回到 Crewdeck 时让程序坞角标跟着出现或消失，不用重开。
   app.on('browser-window-focus', () => { void systemNotify.permission() })
 
+  // 再启动一次：把已经开着的窗口叫回来（关窗口后它是藏着的，光 focus 看不见）
   app.on('second-instance', () => {
-    if (mainWindow && !TEST) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
+    if (!TEST) showWindow()
   })
 
   // 不许页面里嵌别的网页、不许开新窗口、不许跳走。
@@ -1640,6 +1639,8 @@ function start(keys: ApiKeys): void {
     })
     // 测试时窗口一直不显示，也不进程序坞。
     if (!TEST) mainWindow.once('ready-to-show', () => mainWindow?.show())
+    // 没有程序坞的系统：托盘图标是关窗口后找回窗口、真正退出的唯一入口
+    if (!TEST && process.platform !== 'darwin') createTray({ show: showWindow, quit: () => app.quit() })
     // 关窗口只是藏起来（员工接着干）；真退出（⌘Q、关机）时才关
     // 窗口到前面、到后面：主进程自己知道你在不在看
     for (const ev of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore'] as const) mainWindow.on(ev as 'focus', () => tellViewing())
