@@ -145,28 +145,21 @@ export function discoverCodex(root: string, ledger: LedgerEntry[], state: UsageS
     changed = false
     for (const item of all) {
       const id = item.meta.id
+      // 已经认下的会话直接跳过。续写副本（文件名带「父_子」，session_meta.id 就是父）也在这里跳过：它算父会话本身。
       if (resolved.has(id)) continue
       const parentId = item.meta.forkedFrom ?? item.meta.父
-      // 同一 session_meta.id 的续写文件：已经是这个会话。
       if (parentId && resolved.has(parentId)) {
         const parent = resolved.get(parentId)!
         resolved.set(id, { id, entry: parent.entry, level: parent.level + 1, parent: parentId, ...(item.meta.forkedFrom ? { forkedFrom: item.meta.forkedFrom } : {}) })
         changed = true
         continue
       }
-      // 文件名提示父会话，但 meta.id 可能等于父（续写副本）：按续写算同一个会话。
-      // 这里不认新会话，别碰 changed：清成 false 会盖掉本轮前面认下的，不动点提前停。
-      if (item.meta.父 && resolved.has(item.meta.父) && item.meta.id === item.meta.父) continue
       if (item.meta.父 && resolved.has(item.meta.父)) {
         const parent = resolved.get(item.meta.父)!
         resolved.set(id, { id, entry: parent.entry, level: parent.level + 1, parent: item.meta.父 })
         changed = true
         continue
       }
-      // 文件名里带已知会话号：归到那个会话，避免把续写副本当成新会话。
-      const stem = path.basename(item.file).replace(/\.jsonl$/i, '')
-      const suffix = stem.match(UUID_AT_END)?.[1]?.toLowerCase()
-      if (suffix && resolved.has(suffix) && item.meta.id === suffix) continue
     }
   }
 
