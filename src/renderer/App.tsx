@@ -1,5 +1,7 @@
+import { KeyCard } from './components/KeyCard'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type TrayView } from '../shared/types'
+import type { Transfer } from './components/brainChoice'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
@@ -14,8 +16,8 @@ import { isChoice } from './components/Timeline'
 import type { CardContent } from './components/ApprovalCard'
 import type { SendFile } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
-import { ProgressTray } from './components/ProgressTray'
-import { doingParts, Timeline, type LiveView } from './components/Timeline'
+import { ProgressPanel, ProgressTray } from './components/ProgressTray'
+import { Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
 import { linkKind } from '../shared/markdown'
@@ -33,9 +35,6 @@ export class Boundary extends Component<{ children: ReactNode; label: string }, 
     return this.props.children
   }
 }
-
-/** 只发了附件、没打字的那条，侧栏上写什么。 */
-const attachLine = (e: LogEntry) => (e.附件?.length ? `[附件] ${e.附件.map((a) => a.名字).join('、')}` : '')
 
 /** 粘贴来的截图没有原文件：读出内容（base64）交给主进程存。 */
 function readBase64(file: File): Promise<string> {
@@ -130,19 +129,21 @@ export function App() {
   // 没看的员工（侧栏的点）：主进程记着，变了推过来
   const [unseen, setUnseen] = useState<string[]>([])
   // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
+  // 连接或交接时允许收起面板、切到另一位员工，结果仍归发起者。
+  const [transfers, setTransfers] = useState<Record<string, Transfer | undefined>>({})
   const pendingBrainSettings = useRef(new Map<string, Promise<void>>())
   const [runtimes, setRuntimes] = useState<Record<string, Runtime>>({})
   const [lives, setLives] = useState<Record<string, LiveView>>({})
   // 对话页输入框上方的「手上的活」：主进程按员工现读台账和帮手记录，这里只存最近一次
   const [trays, setTrays] = useState<Record<string, TrayView>>({})
-  // 两步之间只剩「刚做完的一步」时，侧栏那句也要每 5 秒跟着「已经多久」重算
-  const [, setClock] = useState(0)
-  const doneTicking = Object.values(lives).some((v) => !v.steps.length && !!v.last)
+  // 面板只记哪段对话的哪件活，标题和进度始终取这一刻的托盘。
+  const [selectedTask, setSelectedTask] = useState<{ who: string; id: number }>()
+  const activeTask = sel && selectedTask?.who === sel
+    ? trays[sel]?.任务.find(t => t.编号 === selectedTask.id)
+    : undefined
   useEffect(() => {
-    if (!doneTicking) return
-    const t = setInterval(() => setClock((x) => x + 1), 1000)
-    return () => clearInterval(t)
-  }, [doneTicking])
+    if (selectedTask && !activeTask) setSelectedTask(undefined)
+  }, [selectedTask, activeTask])
   // 每个员工一份没发出去的草稿，切走再回来还在
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   // 每个员工等着发的附件，也是切走再回来还在
@@ -276,7 +277,12 @@ export function App() {
   useEffect(() => {
     return api.onLive((l: Live) => {
       const id = l.员工
-      if (l.t === 'entry') {
+      if (l.t === 'handover') {
+        setTransfers(all => {
+          const t = all[id]
+          return t?.request === l.request ? { ...all, [id]: { ...t, phase: 'handover' } } : all
+        })
+      } else if (l.t === 'entry') {
         setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === l.entry.序号) ? { ...d, 对话: [...d.对话, l.entry] } : d))
         if (l.entry.类 === '员工') setLives((m) => ({ ...m, [id]: { ...m[id], text: '', steps: m[id]?.steps ?? [] } }))
         if (l.entry.类 === '过程') {
@@ -306,12 +312,6 @@ export function App() {
         }
         // 真开新的一轮：上一轮的「刚跑完…」和「进度：」不再算数（同轮答题插话不算新轮，见 onSent）
         if (l.entry.类 === '标记' && l.entry.内容 === '开始') setLives((m) => (m[id] ? { ...m, [id]: { ...m[id], last: undefined, 进度: undefined, 进度在第: undefined } } : m))
-        // 侧栏那一句跟着最新的话走
-        if ((l.entry.类 === '员工' || l.entry.类 === '你') && typeof l.entry.内容 === 'string') {
-          const 谁 = l.entry.类
-          const 一句 = `${谁 === '你' ? (l.entry.例行任务 ? '例行任务：' : '你：') : ''}${plainLine(l.entry.内容) || attachLine(l.entry)}`
-          setEmps((list) => list.map((e) => (e.id === id ? { ...e, 最后: { 谁, 一句 } } : e)))
-        }
         if (l.entry.类 === '确认' || l.entry.类 === '标记') api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
       } else if (l.t === 'delta') {
         setLives((m) => ({ ...m, [id]: { ...m[id], text: l.replace ? l.text : (m[id]?.text ?? '') + l.text, steps: m[id]?.steps ?? [] } }))
@@ -389,14 +389,17 @@ export function App() {
   }
   // 侧栏拖完松手：先在窗口里换顺序（松手马上看到），再交给主进程记下来；记不下就换回主进程那份
   const moveEmployee = useCallback(
-    async (id: string, to: number) => {
+    async (id: string, to: number, group: string[]) => {
       const chief = emps.find((e) => e.总管)
       const rest = emps.filter((e) => !e.总管 && !e.分身)
-      const from = rest.findIndex((e) => e.id === id)
-      if (from < 0 || to < 0 || to > rest.length) return
-      const nextRest = [...rest]
-      const [moved] = nextRest.splice(from, 1)
-      nextRest.splice(to > from ? to - 1 : to, 0, moved!)
+      // 只重排这一组占用的位置，另一组的员工仍留在原来的位置。
+      const subset = rest.filter(e => group.includes(e.id))
+      const from = subset.findIndex(e => e.id === id)
+      if (from < 0 || to < 0 || to > subset.length || from === to || from + 1 === to) return
+      const [moved] = subset.splice(from, 1)
+      subset.splice(to > from ? to - 1 : to, 0, moved!)
+      let index = 0
+      const nextRest = rest.map(e => group.includes(e.id) ? subset[index++]! : e)
       const ordered = nextRest.flatMap((owner) => [owner, ...emps.filter((e) => e.分身?.本人 === owner.id)])
       const next = chief ? [chief, ...ordered] : ordered
       setEmps(next)
@@ -478,6 +481,24 @@ export function App() {
     setDrafts((d) => (d[id]?.trim() ? d : { ...d, [id]: text }))
     setTimeout(() => (document.querySelector('textarea[aria-label="输入框"]') as HTMLTextAreaElement | null)?.focus(), 50)
   }
+  const askChief = useCallback((text: string) => {
+    const id = chiefId.current
+    if (!id) {
+      setError('请先在侧栏添加总管')
+      return
+    }
+    setSel(id)
+    setOverlay(undefined)
+    setPanel(false)
+    // 保留还没发出去的草稿，连点同一条请求不叠字。
+    setDrafts(d => {
+      const old = d[id] ?? ''
+      if (old.split('\n').includes(text)) return d
+      return { ...d, [id]: old.trim() ? old + '\n' + text : text }
+    })
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入框"]')?.focus(), 50)
+  }, [])
+  useEffect(() => api.onSkillRequest(askChief), [askChief])
   const goNew = () => {
     // 加号、⌘N：跳到总管，预填「我想要一个新员工：」
     const chief = emps.find((e) => e.总管)
@@ -537,9 +558,10 @@ export function App() {
       void refreshList().catch(() => undefined)
     }
   }
-  // 资料和文件卡抢同一个位置：开一个收另一个
+  // 资料、文件预览和进度共用右侧位置。
   const togglePanel = () => {
     if (!panel) {
+      setSelectedTask(undefined)
       cardSeq.current++
       opening.current = false
       setFileCard(undefined)
@@ -580,6 +602,7 @@ export function App() {
     // 再点同一张交付卡的「打开」：关
     if (!from && !back && fileCard && fileCard.who === who && same(fileCard.view.path)) return closeCard()
     setPanel(false)
+    setSelectedTask(undefined)
     setFileCard((cur) => {
       const keep = cur && cur.who === who ? cur : undefined
       const stack = back ? (keep?.stack.slice(0, -1) ?? []) : from && keep?.view.path ? [...keep.stack, keep.view.path].slice(-10) : []
@@ -616,6 +639,9 @@ export function App() {
       } else if (fileCard || opening.current) {
         e.preventDefault()
         closeCard()
+      } else if (activeTask) {
+        e.preventDefault()
+        setSelectedTask(undefined)
       } else if (panel) {
         e.preventDefault()
         setPanel(false)
@@ -747,15 +773,14 @@ export function App() {
         onReorder={moveEmployee}
         onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}
         closingClone={overlay === 'close-clone' && cloneClose?.anchor.classList.contains('clone-x') ? cloneClose.id : undefined}
-        doing={Object.fromEntries(
-          Object.entries(lives).map(([k, v]) => [k, doingParts(v, Date.now(), true)])
-        )}
-        onNew={goNew}
-        onFind={() => setOverlay('finder')}
+        onAction={(id, action) => {
+          goTo.current(id, action.seq)
+          if (action.page) void api.openLink(action.page, id).catch(e => setError(errText(e)))
+        }}
         onSettings={() => void api.openSettings()}
         onAddChief={() => void addChief()}
         addingChief={addingChief}
-        drafts={draftList}
+        drafts={draftFresh && draftsOk ? draftList : []}
         unseen={unseen}
       />
       <div className="main">
@@ -927,9 +952,20 @@ export function App() {
                   </ul>
                 )}
                 <ProgressTray
+                  key={`tray-${summary.id}`}
                   tasks={trays[summary.id]?.任务 ?? []}
+                  selected={activeTask?.编号}
+                  onSelect={(id) => {
+                    if (id === undefined) return setSelectedTask(undefined)
+                    cardSeq.current++
+                    opening.current = false
+                    setFileCard(undefined)
+                    setPanel(false)
+                    setSelectedTask({ who: summary.id, id })
+                  }}
                   onOpen={(href) => void api.openLink(href, summary.id)}
                 />
+                {rt?.请存密钥 && <KeyCard key={rt.请存密钥.id} employee={summary.id} request={rt.请存密钥} />}
                 <Composer
                   key={summary.id}
                   name={summary.名字}
@@ -992,10 +1028,13 @@ export function App() {
                         key={summary.id}
                         name={BRAIN_NAMES[rt?.现在 ?? summary.当前大脑 ?? summary.主脑]}
                         {...(rt?.大脑 ? { badge: rt.大脑 } : {})}
-                        {...(detail.工作目录 ? { workDir: detail.工作目录 } : {})}
+                        employee={summary.id}
+                        loginHelp={HOW_LOGIN}
+                        transfer={transfers[summary.id]}
+                        dismiss={() => setTransfers(all => ({ ...all, [summary.id]: undefined }))}
                         can={BRAIN_IDS}
                         {...(rt?.接上了 ? { ready: rt.接上了 } : {})}
-                        now={rt?.现在 ?? summary.当前大脑}
+                        now={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
                         idle={work === '空闲'}
                         blocked={!rt || !!blocked}
                         {...(rt?.选的 ? { picked: rt.选的 } : {})}
@@ -1013,7 +1052,9 @@ export function App() {
                           // 一打开就让它重新问一次能选的模型，问完换上最新的
                           if (v) {
                             const id = summary.id
-                            api.refreshModels(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
+                            api.refreshModels(id).then((r) => setRuntimes((m) =>
+                              m[id]?.现在 === r.现在 ? { ...m, [id]: { ...r, 选的: m[id]?.选的 } } : m
+                            ), () => undefined)
                           }
                         }}
                         onPick={async (s) => {
@@ -1028,13 +1069,26 @@ export function App() {
                           const r = await api.runtime(id)
                           setRuntimes((m) => ({ ...m, [summary.id]: r }))
                         }}
-                        onSwitchOptions={(to) => api.switchOptions(summary.id, to)}
-                        onSwitch={async (to, setting) => {
-                          await pendingBrainSettings.current.get(summary.id)
-                          await api.switchBrain(summary.id, to, setting)
-                          const [r, d] = await Promise.all([api.runtime(summary.id), api.detail(summary.id)])
-                          setRuntimes((m) => ({ ...m, [summary.id]: r }))
-                          if (selNow.current === summary.id) setDetail((old) => keepEarlier(old, d)) // 换的时候你切去别的员工了：不把它的对话盖上来
+                        onSwitch={async (draft, setting, request) => {
+                          const id = summary.id
+                          const update = (phase: Transfer['phase'], error?: string) => setTransfers(all => ({
+                            ...all, [id]: { draft, request, phase, error, retry: all[id]?.phase === 'connecting' }
+                          }))
+                          update('connecting')
+                          try {
+                            await pendingBrainSettings.current.get(id)
+                            const result = await api.switchBrain(id, draft.to, setting, request)
+                            if (result === 'cancelled') return update('cancelled')
+                          } catch (e) {
+                            return update('failed', errText(e))
+                          }
+                          // 交接已经提交。刷新失败也不能再提示没换成或重复交接。
+                          if (selNow.current === id) update('done')
+                          else setTransfers(all => ({ ...all, [id]: undefined }))
+                          void api.runtime(id).then(r => setRuntimes(m => ({ ...m, [id]: r })), () => undefined)
+                          void api.detail(id).then(d => {
+                            if (selNow.current === id) setDetail(old => keepEarlier(old, d))
+                          }, () => undefined)
                         }}
                       />
                     )
@@ -1049,9 +1103,20 @@ export function App() {
           </>
         )}
       </div>
+      {activeTask && summary && detail?.概要.id === summary.id && (
+        <ProgressPanel
+          key={activeTask.编号}
+          task={activeTask}
+          onClose={() => setSelectedTask(undefined)}
+          onOpen={(href) => void api.openLink(href, summary.id)}
+        />
+      )}
       {panel && summary && detail && detail.概要.id === summary.id && (
         <Boundary label="资料">
           <Profile
+            key={summary.id}
+            brain={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
+            onAskChief={() => askChief(`给${emps.find(e => e.id === summary.分身?.本人)?.名字 ?? summary.名字}加减技能：`)}
             detail={detail}
             face={summary}
             clones={profileClones}
@@ -1064,7 +1129,6 @@ export function App() {
               prefill(summary.id, '我想改一下你的设定：')
               if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
             }}
-            onHandoff={(f) => openHandoff(summary.id, f)}
             onToggleRoutine={async (task, on) => {
               const list = await api.setRoutine(summary.id, task, on)
               setDetail((d) => (d && d.概要.id === summary.id ? { ...d, 例行任务: list } : d))

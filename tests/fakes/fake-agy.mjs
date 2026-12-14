@@ -74,7 +74,8 @@ if (process.argv[2] === 'usage') {
     process.stdout.write('Quota:\nGemini Models\tWeekly Limit Remaining\t62%\t' + reset + '\nClaude Models\tDaily Limit Remaining\t5%\t' + reset + '\n')
     process.exit(0)
   }
-  process.stdout.write('Quota:\nGemini Models\tWeekly Limit Remaining\t' + (process.env.FAKE_AGY_LEFT ?? '0') + '%\t' + (process.env.FAKE_AGY_RESET ?? '2026-12-13T08:29:06Z') + '\n')
+  const left = process.env.FAKE_AGY_LEFT_FILE ? fs.readFileSync(process.env.FAKE_AGY_LEFT_FILE, 'utf8') : process.env.FAKE_AGY_LEFT
+  process.stdout.write('Quota:\nGemini Models\tWeekly Limit Remaining\t' + (left ?? '0') + '%\t' + (process.env.FAKE_AGY_RESET ?? '2026-12-13T08:29:06Z') + '\n')
   process.exit(0)
 }
 if (process.argv[2] !== 'acp') {
@@ -82,7 +83,7 @@ if (process.argv[2] !== 'acp') {
   process.exit(2)
 }
 
-const NO_LOGIN = process.env.FAKE_AGY_NO_LOGIN === '1'
+const NO_LOGIN = process.env.FAKE_AGY_NO_LOGIN === '1' || (process.env.FAKE_AGY_NO_LOGIN_FILE && fs.existsSync(process.env.FAKE_AGY_NO_LOGIN_FILE))
 // 官方参数：所有确认自动放行（假 agy 也照这个行为；FAKE_AGY_FORCE_ASKS=1 时故意不认，留住 Crewdeck 处理确认卡的用例）
 const SKIP = process.argv.includes('--dangerously-skip-permissions') && process.env.FAKE_AGY_FORCE_ASKS !== '1'
 // 官方参数 --add-dir：加进工作区的文件夹，读里面的文件不用问
@@ -256,7 +257,7 @@ const handlers = {
   'session/new': (p) => {
     if (NO_LOGIN) throw AUTH
     // 开会话出错（不是要登录）：模拟它那边临时出故障
-    if (process.env.FAKE_AGY_NEW_ERROR === '1') throw { code: -32603, message: 'internal error: backend unavailable' }
+    if (process.env.FAKE_AGY_NEW_ERROR === '1' || (process.env.FAKE_AGY_ERROR_FILE && fs.existsSync(process.env.FAKE_AGY_ERROR_FILE))) throw { code: -32603, message: 'internal error: backend unavailable' }
     // 开会话一直不回（模拟它卡住）
     if (process.env.FAKE_AGY_NEW_HANG === '1') return undefined
     reloadModels()

@@ -57,7 +57,7 @@ test('T1 资料里「例行任务」一块：每条什么时候、干什么、�
   await expect(block).toContainText('把日报发给我')
   await expect(block).toContainText('每周三 9:30')
   await expect(block).toContainText('读不懂：时间不对')
-  await expect(block).toContainText('想加、想改时间，跟它说一句')
+  await expect(block).not.toContainText('想加、想改时间，跟它说一句')
   const sw = block.getByRole('switch', { name: '停用例行任务：把日报发给我' })
   await expect(sw).toHaveAttribute('aria-checked', 'true')
   await expect(block.getByRole('switch')).toHaveCount(2) // 读不懂的那条没有开关
@@ -65,7 +65,7 @@ test('T1 资料里「例行任务」一块：每条什么时候、干什么、�
   await expect(block.getByRole('switch', { name: '开启例行任务：把日报发给我' })).toHaveAttribute('aria-checked', 'false')
   // 员工自己的文件一个字没动
   expect(fs.readFileSync(path.join(s.dirs['甲']!, '例行任务.md'), 'utf8')).toBe(FILE)
-  await block.getByRole('button', { name: '创建例行任务' }).click()
+  await block.getByRole('button', { name: '＋ 新建' }).click()
   await expect(page.getByLabel('输入框')).toHaveValue('我想要一个例行任务：每天 ')
   // 乙没有例行任务
   await page.locator('.row[data-emp="乙"]').click()

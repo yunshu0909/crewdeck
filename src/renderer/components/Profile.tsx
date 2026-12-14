@@ -1,11 +1,8 @@
 import { useState } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type EmployeeDetail, type EmployeeSummary } from '../../shared/types'
+import { ProfileTools } from './ProfileTools'
+import { type BrainId, type EmployeeDetail, type EmployeeSummary } from '../../shared/types'
 import { Avatar } from './Avatar'
-import { rowStatus } from './Sidebar'
-
-// 资料（设计规范 7.4）：从右边滑出来的第二张卡。关闭钮、大头像、名字（点一下改名）、头衔；
-// 它是谁（「我是谁」原文 +「想改？跟它说」）；它记住的；在访达里打开它的文件夹；最下面照实列出不在它文件夹里的、
-// 要装的软件、各家大脑全局共用的。例行任务这一版不出现（定时开工是 0.9）。
+import { rowStatus } from './sidebarModel'
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -24,11 +21,11 @@ export function Profile(props: {
   onCloseClone: (id: string, anchor: HTMLButtonElement) => void
   openingClone: boolean
   onOpenFolder: () => void
-  /** 「想改？跟它说」：往输入框里预填半句。 */
+  /** 「想改设定？跟它说」：往输入框里预填半句。 */
   onAskChange: () => void
   onRename?: (name: string) => Promise<void>
-  /** 点一份交接要点（换大脑时写的）。 */
-  onHandoff?: (file: string) => void
+  brain?: BrainId
+  onAskChief: () => void
   /** 例行任务开关。 */
   onToggleRoutine?: (id: string, on: boolean) => Promise<void>
   /** 「创建例行任务」：往输入框预填半句。 */
@@ -39,6 +36,9 @@ export function Profile(props: {
   busy?: boolean
 }) {
   const { detail } = props
+  const [expanded, setExpanded] = useState(false)
+  const [all, setAll] = useState(false)
+  const memories = [...detail.记忆].reverse()
   const [naming, setNaming] = useState<string>()
   const [nameErr, setNameErr] = useState<string>()
   const save = () => {
@@ -56,47 +56,35 @@ export function Profile(props: {
             <path d="m4 4 8 8M12 4l-8 8" />
           </svg>
         </button>
-        <Avatar e={props.face} size="huge" />
-        {naming === undefined ? (
-          props.onRename ? (
-            <button type="button" className="nm" onClick={() => (setNaming(detail.概要.名字), setNameErr(undefined))} title="点一下改名" aria-label="改名">
-              {detail.概要.名字}
-            </button>
+        <Avatar e={props.face} size="big" />
+        <div className="profile-title">
+          {naming === undefined ? (
+            props.onRename ? (
+              <button type="button" className="nm" onClick={() => (setNaming(detail.概要.名字), setNameErr(undefined))} title="点一下改名" aria-label="改名">
+                {detail.概要.名字}
+              </button>
+            ) : (
+              <div className="nm">{detail.概要.名字}{props.face.分身 && <small>当前分身</small>}</div>
+            )
           ) : (
-            <div className="nm">{detail.概要.名字}</div>
-          )
-        ) : (
-          <form
-            className="rename"
-            onKeyDown={(e) => {
-              // 改名时按 Esc：只退出改名，不关资料；输入法选字时的 Esc 归输入法
+            <form className="rename" onKeyDown={(e) => {
               if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
               e.stopPropagation()
               setNaming(undefined)
-            }}
-            onSubmit={(e) => {
+            }} onSubmit={(e) => {
               e.preventDefault()
               save()
-            }}
-          >
-            <input
-              aria-label="新名字"
-              value={naming}
-              autoFocus
-              onChange={(e) => setNaming(e.target.value)}
-            />
-            <div className="row-btns">
-              <button type="button" className="btn" onClick={() => setNaming(undefined)}>
-                算了
-              </button>
-              <button type="submit" className="btn pri">
-                保存名字
-              </button>
-            </div>
-          </form>
-        )}
-        {nameErr && <div className="bad-text">{nameErr}</div>}
-        {detail.概要.头衔 && <div className="ti">{detail.概要.头衔}</div>}
+            }}>
+              <input aria-label="新名字" value={naming} autoFocus onChange={(e) => setNaming(e.target.value)} />
+              <div className="row-btns">
+                <button type="button" className="btn" onClick={() => setNaming(undefined)}>算了</button>
+                <button type="submit" className="btn pri">保存名字</button>
+              </div>
+            </form>
+          )}
+          {nameErr && <div className="bad-text">{nameErr}</div>}
+          {detail.概要.头衔 && <div className="ti">{detail.概要.头衔}</div>}
+        </div>
       </div>
       {detail.概要.问题.length > 0 && (
         <section>
@@ -112,36 +100,31 @@ export function Profile(props: {
       )}
       {!props.face.总管 && (
         <section aria-label="分身">
-          <h4>分身</h4>
+          <h4>分身
+            {props.onOpenClone && <button disabled={props.openingClone} onClick={props.onOpenClone}>＋ 开分身</button>}
+          </h4>
           <div className="box">
             {props.clones.map((clone) => {
-              const state = rowStatus(clone, undefined, [])
+              const state = rowStatus(clone)
               return (
                 <div className="line profile-clone" key={clone.id}>
-                  <Avatar e={clone} state={state.av} size="sm" />
                   <span className="grow">
-                    <span className="profile-clone-name">
-                      {clone.名字}{clone.id === props.face.id && <small>这个</small>}
-                    </span>
-                    <span className="note">{clone.分身?.做完就关 ? '做完就关' : state.st ?? '空着'}</span>
+                    {clone.名字} <span className="muted">· {clone.id === props.face.id ? '当前' : clone.分身?.做完就关 ? '做完就关' : state.st ?? '空着'}</span>
                   </span>
                   <button type="button" className="btn clone-profile-close"
                     aria-label={`关掉 ${clone.名字}`} onClick={(ev) => props.onCloseClone(clone.id, ev.currentTarget)}>关掉</button>
                 </div>
               )
             })}
-            {props.onOpenClone && (
-              <button type="button" className="line clone-open" disabled={props.openingClone} onClick={props.onOpenClone}>
-                ＋ 开一个分身
-              </button>
-            )}
           </div>
-          <div className="note">分身和它共用记忆和做事方法，忙完关掉就行。</div>
         </section>
       )}
+      <ProfileTools owner={props.face.分身?.本人 ?? props.face.id} brain={props.brain} onAsk={props.onAskChief} />
       {!props.face.分身 && (
         <section aria-label="例行任务">
-          <h4>例行任务</h4>
+          <h4>例行任务
+            {props.onCreateRoutine && <button onClick={props.onCreateRoutine}>＋ 新建</button>}
+          </h4>
           <div className="box">
             {detail.例行任务.length ? (
               detail.例行任务.map((r) => (
@@ -174,40 +157,31 @@ export function Profile(props: {
                 <span className="grow muted">还没有</span>
               </div>
             )}
-            {props.onCreateRoutine && (
-              <button type="button" className="line" onClick={props.onCreateRoutine}>
-                <span className="grow">创建例行任务</span>
-                <Chev />
-              </button>
-            )}
           </div>
-          <div className="note">想加、想改时间，跟它说一句。</div>
         </section>
       )}
-      <section>
-        <h4>它是谁</h4>
+      <section aria-label="它是谁">
+        <h4>它是谁
+          <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起 ▴' : '展开全文 ▾'}</button>
+        </h4>
         <div className="box">
-          <div className="whoami">{detail.我是谁 || '（没有我是谁.md）'}</div>
-          <button type="button" className="line" onClick={props.onAskChange}>
-            <span className="grow">想改？跟它说</span>
+          <div className={expanded ? 'whoami' : 'whoami clamp'}>{detail.我是谁 || '（没有我是谁.md）'}</div>
+          <button type="button" className="line change-who" onClick={props.onAskChange}>
+            <span className="grow">想改设定？跟它说</span>
             <Chev />
           </button>
         </div>
       </section>
-      <section>
-        <h4>它记住的</h4>
+      <section aria-label="记忆">
+        <h4>它记住的{memories.length > 2 && <>
+          {all ? `（共 ${memories.length} 条）` : `（最近 2 / 共 ${memories.length} 条）`}
+          <button aria-expanded={all} onClick={() => setAll(!all)}>{all ? '收起 ▴' : `全部 ${memories.length} 条 ▾`}</button>
+        </>}</h4>
         <div className="box">
-          {detail.记忆.length ? (
-            [...detail.记忆].reverse().map((m) => (
-              <div className="line" key={m.文件}>
-                <span className="grow">{m.一句话}</span>
-              </div>
-            ))
-          ) : (
-            <div className="line">
-              <span className="grow muted">还没有。跟它说「记住：…」</span>
-            </div>
-          )}
+          {(all ? memories : memories.slice(0, 2)).map(m => (
+            <div className="line" key={m.文件}><span className={all ? 'grow' : 'grow clamp'}>{m.一句话}</span></div>
+          ))}
+          {!memories.length && <div className="line muted">还没有</div>}
         </div>
       </section>
       <section>
@@ -216,104 +190,14 @@ export function Profile(props: {
             <span className="grow">在访达里打开它的文件夹</span>
             <Chev />
           </button>
-        </div>
-      </section>
-      {detail.交接.length > 0 && (
-        <section aria-label="交接要点">
-          <h4>交接要点</h4>
-          <div className="box">
-            {detail.交接.map((f) =>
-              /^\d{4}-[^/\\]+\.md$/.test(f) ? (
-                <button type="button" className="line" key={f} onClick={() => props.onHandoff?.(f)}>
-                  <span className="grow">{f.replace(/\.md$/, '')}</span>
-                  <Chev />
-                </button>
-              ) : (
-                <div className="line" key={f} title="不是 Crewdeck 写的交接（名字不是编号开头），这里不打开；在员工文件夹里自己看">
-                  <span className="grow muted">{f}</span>
-                </div>
-              )
-            )}
-          </div>
-          <div className="note">换大脑时写给新大脑的。对话里「换成了…」那行也能点开。</div>
-        </section>
-      )}
-      <section aria-label="可选大脑">
-        <h4>可选大脑</h4>
-        <div className="box">
-          <div className="line col">
-            <span>{BRAIN_IDS.map((b) => `${BRAIN_NAMES[b]}${b === detail.概要.主脑 ? '（主脑）' : ''}`).join('、')}</span>
-            <span className="muted">都在输入框的「大脑」菜单里，点选才切换。</span>
-          </div>
-        </div>
-      </section>
-      {detail.文件夹外.length > 0 && (
-        <section aria-label="不在它文件夹里的">
-          <h4>不在它文件夹里的</h4>
-          <div className="box">
-            {detail.文件夹外.map((o) => (
-              <div className="line col" key={o.是什么 + o.在哪}>
-                <span>{o.是什么}</span>
-                <span className="path">{o.在哪}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-      {detail.要装的软件?.length ? (
-        <section aria-label="要装的软件">
-          <h4>要装的软件</h4>
-          <div className="box">
-            {detail.要装的软件.map((s) => (
-              <div className="line col" key={s.名字 + s.在哪}>
-                <span>
-                  {s.名字} {s.装了 ? <span className="muted">（装了）</span> : <span className="bad-text">（没找到）</span>}
-                </span>
-                <span className="path">{s.在哪}</span>
-              </div>
-            ))}
-          </div>
-          <div className="note">它要用、但不归 Crewdeck 管的软件：你自己装、自己升级。</div>
-        </section>
-      ) : null}
-      <section aria-label="全局共用、隔不开的">
-        <h4>全局共用、隔不开的</h4>
-        <div className="box">
-          {detail.全局共用.length ? (
-            detail.全局共用.map((o) => (
-              <div className="line col" key={o.是什么 + o.在哪}>
-                <span>{o.是什么}</span>
-                <span className="path">{o.在哪}</span>
-                {o.有?.length ? <span className="muted">有：{o.有.join('、')}</span> : null}
-              </div>
-            ))
-          ) : (
-            <div className="line">
-              <span className="grow muted">没有</span>
-            </div>
+          {props.onDelete && (
+            <button type="button" className="line danger" disabled={props.busy} onClick={props.onDelete}>
+              删除这个员工
+            </button>
           )}
         </div>
-        <div className="note">这些在你电脑上是所有员工共用的，Crewdeck 隔不开。大脑本身也能读你电脑上别的文件；Crewdeck 只把它自己的记忆和对话交给它。</div>
+        {props.onDelete && props.busy && <div className="note">它在干活，先让它停下</div>}
       </section>
-      {props.face.分身 && (
-        <section>
-          <div className="box">
-            <button type="button" className="line" onClick={(ev) => props.onCloseClone(props.face.id, ev.currentTarget)}>
-              关掉这个分身
-            </button>
-          </div>
-        </section>
-      )}
-      {props.onDelete && (
-        <section aria-label="删除">
-          <div className="box">
-            <button type="button" className="line danger" disabled={props.busy} onClick={props.onDelete}>
-              <span className="grow">删除这个员工</span>
-            </button>
-          </div>
-          {props.busy && <div className="note">它在干活，先让它停下</div>}
-        </section>
-      )}
     </aside>
   )
 }

@@ -6,7 +6,7 @@ import { readLog } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { addMemory } from '../../src/main/memory/store'
 import { Relay } from '../../src/main/relay'
-import { detail } from '../../src/main/service'
+import { scanCatalog } from '../../src/main/skills/catalog'
 import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
 import { goodConfig, tempPlace, tempRoot, writeEmployee } from './helpers'
 
@@ -27,7 +27,7 @@ afterEach(() => {
 })
 
 describe('全局共用、隔不开的', () => {
-  it('I1 主脑 Codex：列生效的全局说明、设置、两处全局技能（按 SKILL.md 认名字，嵌套、内置都算，坏链接空文件夹不算）', () => {
+  it('I1 主脑 Codex：列两处全局技能（按 SKILL.md 认名字，嵌套、内置都算，坏链接空文件夹不算装好）', async () => {
     const place = tempPlace()
     const codex = path.join(home, '.codex')
     const skill = (dir: string, name?: string) => {
@@ -55,34 +55,23 @@ describe('全局共用、隔不开的', () => {
     fs.writeFileSync(path.join(codex, 'AGENTS.md'), '  \n')
     writeEmployee(place.root, '甲', goodConfig({ 主脑: 'codex', 能换成: [] }))
     acceptGuard(place, '甲')
-    const g = () => detail(place, '甲').全局共用
-    expect(g().some((x) => /全局说明/.test(x.是什么))).toBe(false) // 全是空白的不算
-    expect(g().find((x) => x.在哪 === path.join(codex, 'config.toml'))?.是什么).toMatch(/设置/)
-    expect(g().find((x) => x.在哪 === path.join(codex, 'skills'))?.有).toEqual(['actual-name', 'builtin-skill', 'deep-nested', 'good-block', 'inner-skill', 'nested-skill'])
-    expect(g().find((x) => x.在哪 === path.join(home, '.agents', 'skills'))?.有).toEqual(['viral-title'])
-    expect(JSON.stringify(g())).not.toContain('sk-not-read') // 不读设置内容
-    fs.writeFileSync(path.join(codex, 'AGENTS.md'), '全局规矩')
-    expect(g().find((x) => /全局说明/.test(x.是什么))?.在哪).toBe(path.join(codex, 'AGENTS.md'))
-    fs.writeFileSync(path.join(codex, 'AGENTS.override.md'), '临时规矩')
-    expect(g().find((x) => /全局说明/.test(x.是什么))?.在哪).toBe(path.join(codex, 'AGENTS.override.md')) // 覆盖文件优先
+    const { catalog } = await scanCatalog(place, new Set(['codex']))
+    const names = catalog.items.filter(i => i.states.codex === '装好了').map(i => i.name).sort()
+    expect(names).toEqual(['actual-name', 'builtin-skill', 'deep-nested', 'good-block', 'inner-skill', 'nested-skill', 'viral-title'])
+    expect(catalog.items.some(i => i.name === 'empty')).toBe(false)
+    expect(JSON.stringify(catalog)).not.toContain('sk-not-read')
   })
 
-  it('I2 能换成 DeepSeek：列它的凭据文件，写明技能和会话隔开了', () => {
+  it('I2 DeepSeek 只认共享目录里的单个 md 和第一层技能', async () => {
     const place = tempPlace()
-    writeEmployee(place.root, '甲', goodConfig({ 主脑: 'codex', 能换成: ['dsh'] }))
-    acceptGuard(place, '甲')
-    const g = detail(place, '甲').全局共用
-    const cred = g.find((x) => x.在哪 === path.join(home, '.dsh', '.credentials.yaml'))
-    expect(cred?.是什么).toMatch(/凭据/)
-    expect(g.some((x) => /DeepSeek Harness 也会读/.test(x.是什么))).toBe(false) // ~/.agents/skills 没装技能时不列
     const sk = path.join(home, '.agents', 'skills')
     fs.mkdirSync(path.join(sk, 'x', 'deeper', 'y'), { recursive: true })
     fs.writeFileSync(path.join(sk, 'x', 'SKILL.md'), '---\nname: bundle-skill\ndescription: d\n---\n')
     fs.writeFileSync(path.join(sk, 'flat.md'), '---\nname: flat-skill\ndescription: d\n---\n')
     fs.writeFileSync(path.join(sk, 'bad.md'), '---\nname: Not a slug!\ndescription: d\n---\n') // 它认不了的名字
     fs.writeFileSync(path.join(sk, 'x', 'deeper', 'y', 'SKILL.md'), '---\nname: nested-skill\ndescription: d\n---\n')
-    const again = detail(place, '甲').全局共用.find((x) => /DeepSeek Harness 也会读/.test(x.是什么))
-    expect(again?.有).toEqual(['bundle-skill', 'flat-skill']) // 照它的规矩：单个 .md 算、下一层算、更深的不算
+    const { catalog } = await scanCatalog(place, new Set(['dsh']))
+    expect(catalog.items.filter(i => i.states.dsh === '装好了').map(i => i.name).sort()).toEqual(['bundle-skill', 'flat-skill'])
   })
 })
 

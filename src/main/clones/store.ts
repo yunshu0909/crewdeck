@@ -300,6 +300,16 @@ function readOwnerFile(place: Place, identity: string): CloneOwnerRecord | undef
 }
 
 /** 读全部归属；坏文件跳过。读的时候不补、不写。 */
+/** 仅读这一实例的永久归属，已关闭但文件仍在的分身也可核对。 */
+export function ownerOfInstance(place: Place, identity: string): CloneOwnerRecord | undefined {
+  const file = attributionFile(place, identity)
+  try {
+    if (!fs.lstatSync(path.dirname(file)).isDirectory() || !fs.lstatSync(file).isFile()) return
+    const row = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (validOwnerRecord(row) && row.分身身份 === identity) return row
+  } catch { /* 未知归属不能进入共享范围 */ }
+}
+
 export function readCloneOwners(place: Place): CloneOwnerRecord[] {
   let names: string[]
   try {

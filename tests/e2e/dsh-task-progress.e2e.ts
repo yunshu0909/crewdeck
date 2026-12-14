@@ -25,15 +25,17 @@ test('DeepSeek 后台轮不说话时托盘跟上工具步骤，主动进度优�
     await input.press('Enter')
     const tray = page.getByLabel('手上的活')
     const row = tray.locator('.t-row', { hasText: '后台步骤演练' })
-    const progress = row.locator('.t-prog')
+    await row.locator('.t-head').click()
+    const panel = page.getByRole('complementary', { name: '进度记录' })
+    const progress = panel.locator('.t-prog')
     const step = async (name: string) => {
       fs.writeFileSync(path.join(fake.mark, '后台步骤-' + name), '')
       await expect.poll(() => fake.read().some((event) => event.类 === '后台步骤' && event.阶段 === name)).toBe(true)
     }
     const status = async (text: string, file?: string, wait = 0) => {
       await expect(progress).toHaveText(before ? '在干活（没报进度）' : text)
-      await expect(tray).not.toContainText(/npm test|review\.py|演练项目\/说明|演练思考文字/)
-      if (evidence && file) await row.screenshot({ animations: 'disabled', path: path.join(evidence, file) })
+      await expect(panel).not.toContainText(/npm test|review\.py|演练项目\/说明|演练思考文字/)
+      if (evidence && file) await panel.screenshot({ animations: 'disabled', path: path.join(evidence, file) })
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
     }
 
@@ -58,15 +60,15 @@ test('DeepSeek 后台轮不说话时托盘跟上工具步骤，主动进度优�
     await expect(progress).toHaveText(before ? '在干活（没报进度）' : '在等帮手继续')
     await step('主动报')
     await expect(progress).toHaveText('已核对检查结果，正在改代码')
+    await expect(panel.locator('.tl-item').first()).toContainText('已核对检查结果，正在改代码')
     // 拨主进程时钟后让帮手安静停在同一个编辑步骤，验证无需新事件也会自动更新。
     await app.evaluate((_, at) => {
       const hooks = globalThis as unknown as { __crewdeckSetNow: (time: string) => void }
       hooks.__crewdeckSetNow(at)
     }, new Date(Date.now() + 90_000).toISOString())
     await expect(progress).toHaveText(before ? '已核对检查结果，正在改代码' : '在改文件')
-    if (evidence) await row.screenshot({ animations: 'disabled', path: path.join(evidence, '05-旧进度过期.png') })
-    await row.locator('.t-head').click()
-    const history = row.locator('.tl-box')
+    if (evidence) await panel.screenshot({ animations: 'disabled', path: path.join(evidence, '05-旧进度过期.png') })
+    const history = panel.locator('.tl-box')
     await expect(history).toContainText('已核对检查结果，正在改代码')
     await expect(history).not.toContainText(/演练思考文字|在跑全套测试|npm test|review\.py/)
     await step('结束')

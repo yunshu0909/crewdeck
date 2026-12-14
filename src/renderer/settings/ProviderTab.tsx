@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ProviderInfo, ProviderList } from '../../shared/types'
 
-// 模型接入：Claude Code 的第三方模型。Key 只写不读回（这里拿到的只有后四位）；
+// 大脑接入：Claude Code 的第三方模型。Key 只写不读回（这里拿到的只有后四位）；
 // 换 Key 后主进程先停掉用这家的进程，再自动重测：测通继续用，测不通停在原模型并写原因。
 
 const api = window.crewdeck
@@ -13,18 +13,10 @@ const REASON: Record<string, string> = {
   net: '连不上',
   other: '没测通'
 }
-const COLORS: Record<string, string> = {
-  deepseek: '#4d6bfe',
-  'zhipu-api': '#16a34a',
-  'kimi-api': '#7c3aed',
-  'zhipu-coding': '#0f766e',
-  'kimi-coding': '#5b21b6'
-}
-const GLYPH: Record<string, string> = { deepseek: 'D', 'zhipu-api': 'Z', 'kimi-api': 'K', 'zhipu-coding': 'Z', 'kimi-coding': 'K' }
-
 type Modal = { kind: 'key' | 'add'; id: string; name: string } | null
 
-export function ProviderTab() {
+export function ProviderTab({ focus }: { focus?: string }) {
+  const target = useRef<HTMLElement>(null)
   const [list, setList] = useState<ProviderList>()
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [modal, setModal] = useState<Modal>(null)
@@ -38,6 +30,13 @@ export function ProviderTab() {
   useEffect(() => {
     void load().catch(() => undefined)
   }, [])
+  const loaded = !!list
+  useEffect(() => {
+    if (loaded && target.current) {
+      target.current.focus()
+      target.current.scrollIntoView({ block: 'nearest' })
+    }
+  }, [loaded])
   const retesting = list?.retesting.length ?? 0
   useEffect(() => {
     if (!retesting) return
@@ -84,24 +83,18 @@ export function ProviderTab() {
   }
 
   return (
-    <div className="pv">
-      <div className="pv-head">
-        <h2>模型接入</h2>
-        <span className="pv-sub">Claude Code 第三方模型 · 由所选供应商按该账户或套餐结算</span>
-      </div>
-      <p className="pv-note">
-        官方模型和订阅原样保留；这里只加可选通道。<b>换 Key 后会自动用新 Key 重测</b>：测通继续用原来的模型，测不通停住、写原因，不偷偷换官方。
-      </p>
+    <div className="pv" role="tabpanel" aria-label="第三方模型">
       {retesting > 0 && <div className="pv-retest">正在用新 Key 重测这家的模型…</div>}
 
       {(list?.providers ?? []).map((p) => {
         const keyBusy = busy['key-' + p.id]
+        const icon = p.id.split('-')[0]
         return (
-          <section className="pv-card" key={p.id}>
+          <section className="pv-card" key={p.id} tabIndex={-1} ref={focus === p.id ? target : undefined}>
             <div className="pv-card-head">
-              <span className="pv-ico" style={{ background: COLORS[p.id] }}>{GLYPH[p.id]}</span>
+              <span className="access-icon"><img src={new URL(`./icons/${icon}.svg`, import.meta.url).href} alt="" /></span>
               <span className="pv-name">{p.name}</span>
-              <span className="pv-kind">{p.type}</span>
+              <span className="pv-kind">{p.id.endsWith('-coding') ? '套餐' : p.type}</span>
               {p.keyTail && <span className="pv-key">···{p.keyTail}</span>}
               <button type="button" className="pv-btn" disabled={keyBusy} onClick={() => openModal('key', p)}>
                 {p.keySet ? '更换 Key' : '添加 Key'}
@@ -109,7 +102,7 @@ export function ProviderTab() {
             </div>
 
             {!p.keyReadable ? (
-              <p className="pv-empty">{p.keySet ? 'Key 读不出，这家先停住。重新填一把。' : '还没配 Key。配上后才能添加模型、测通再选用。'}</p>
+              p.keySet && <p className="pv-empty">Key 读不出，这家先停住。重新填一把。</p>
             ) : (
               <>
                 {p.models.length === 0 && <p className="pv-empty">还没添加模型。点下面「+ 添加模型」。</p>}
@@ -163,15 +156,13 @@ export function ProviderTab() {
         )
       })}
 
-      <div className="pv-foot">Key 只存在这台电脑上（0600），不经过 Crewdeck 的中转服务；这一页不联网。</div>
-
       {modal && (
         <div className="pv-mask" onClick={(e) => { if (e.target === e.currentTarget) close() }}>
           <div className="pv-modal" role="dialog" aria-modal="true">
             <h3>{modal.kind === 'key' ? `${modal.name} 的 Key` : `给 ${modal.name} 添加模型`}</h3>
             <p className="pv-modal-sub">
               {modal.kind === 'key'
-                ? '保存后，这家已经测通的模型都会回到「待测试」，并自动用新 Key 重测；测通就继续用原来的模型。'
+                ? '到这家供应商的控制台创建并复制 Key。Key 只保存在本机。保存后自动重测这家的模型，测不通不会自动切回官方。'
                 : '填这家供应商官方文档里的模型名，不用带「' + modal.name + ' ·」前缀。添加后先落「待测试」。'}
             </p>
             <input

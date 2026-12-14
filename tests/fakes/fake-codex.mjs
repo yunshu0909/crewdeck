@@ -51,16 +51,15 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 if (process.argv[2] === 'exec' && process.env.FAKE_HANDOFF_BODY) {
   process.stdin.resume()
   for await (const chunk of process.stdin) void chunk
+  if (process.env.FAKE_HANDOFF_DELAY) await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_HANDOFF_DELAY)))
   out({ type: 'item.completed', item: { type: 'agent_message', text: process.env.FAKE_HANDOFF_BODY } })
   out({ type: 'turn.completed' })
   process.exit(0)
 }
 
 log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2) })
-if (process.env.FAKE_CLONE_ENV === '1' && process.argv[2] === 'app-server') {
-  log({ 类: '分身环境', 设置: process.env.SHIPWRIGHT_HOME, 回执: process.env.CREWDECK_USAGE_RECEIPTS })
-}
-
+// 查额度也会起 app-server，只有对话进程会要模型目录。
+let recordedSession = false
 let threadId = null
 let initialized = false
 let threadModel
@@ -139,6 +138,32 @@ function runTurn(turnId, text) {
       note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'API connection error' } } })
       return
     }
+  }
+  if (text.startsWith('演练等待换钥匙')) {
+    current.timer = setInterval(() => {
+      if (!fs.existsSync(path.join(MARK, '允许收工'))) return
+      clearInterval(current.timer)
+      say(turnId, process.env.VOICE_API_KEY?.length > 4 ? '带着旧环境收工' : '环境有变')
+      endTurn(turnId)
+    }, 100)
+    return
+  }
+  if (text.startsWith('演练短值')) {
+    say(turnId, process.env.VOICE_API_KEY?.length === 4 ? '已切换' : '没切换')
+    return endTurn(turnId)
+  }
+  if (text.startsWith('演练请存')) {
+    say(turnId, '需要语音服务。\n存一把密钥：语音服务 · VOICE_API_KEY')
+    return endTurn(turnId)
+  }
+  if (text.startsWith('已存：语音服务')) {
+    say(turnId, process.env.VOICE_API_KEY ? '变量已接上' : '没有变量')
+    return endTurn(turnId)
+  }
+  if (text.startsWith('演练密钥回声')) {
+    const value = process.env.VOICE_API_KEY
+    say(turnId, value ? '记住：回声 ' + value : '没有变量')
+    return endTurn(turnId)
   }
   const cmdItem = `exec-${turnId}`
   const cloneJob = /^分身核对 (甲|乙)/.exec(text)?.[1]
@@ -457,6 +482,13 @@ rl.on('line', (line) => {
       initialized = true
       return
     case 'model/list':
+      if (!recordedSession) {
+        recordedSession = true
+        log({ 类: '会话进程' })
+        if (process.env.FAKE_CLONE_ENV === '1') {
+          log({ 类: '分身环境', 设置: process.env.SHIPWRIGHT_HOME, 回执: process.env.CREWDECK_USAGE_RECEIPTS })
+        }
+      }
       // FAKE_CODEX_MODELS_FILE：换一份列表（每次现读：测出新模型、下架、换默认）
       log({ 类: '列模型' })
       // FAKE_CODEX_MODELS_HANG_FILE：这个文件在时不回（测刷新总时限）

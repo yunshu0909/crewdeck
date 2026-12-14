@@ -33,7 +33,7 @@ test('O1 窄窗口：盖在对话上的文件卡和资料不是拖窗口区，�
   await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(1000)
   await expect.poll(() => region(page, '.top')).toBe('drag') // 对话顶上那条本来就是拖动区
 
-  await page.locator('.card.deliver').getByRole('button', { name: /打开/ }).click()
+  await page.locator('.log').getByRole('link', { name: 'a.md', exact: true }).click()
   await expect(page.getByRole('complementary', { name: '文件卡' })).toBeVisible()
   expect(await region(page, '.filecard')).toBe('no-drag')
   expect(await region(page, '.filecard .round.x')).toBe('no-drag')

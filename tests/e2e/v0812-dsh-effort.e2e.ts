@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.12 #32：大脑是 DeepSeek Harness、模型选第三方供应商时，思考等级下拉要列出这个模型真正支持的档位；
 // 查不到要有中文说明；面板「实际在用」跟着真正用上的模型和档位变。
@@ -57,7 +57,7 @@ test('D1 选千帆模型：还没发话，思考等级就列出它自己的四�
   await effortSelect(page).selectOption('medium')
   await reply(page, '走千帆')
   await openPanel(page)
-  await expect(panel(page)).toContainText('实际在用 deepseek-v4.1-flash-1017 · 思考中')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'deepseek-v4.1-flash-1017', 思考: 'medium' })
   expect(turns().at(-1)).toMatchObject({ 供应商: 'baiduqianfan', 模型: 'deepseek-v4.1-flash-1017', 思考: 'medium' })
 })
 
@@ -101,7 +101,7 @@ test('D4 选回「照它自己的设置」：实际在用变回 deepseek-flash�
   await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'high', 'max'])
   await reply(page, '走官方')
   await openPanel(page)
-  await expect(panel(page)).toContainText('实际在用 deepseek-flash')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'deepseek-flash' })
   expect(turns().map((l) => [l.供应商, l.模型])).toEqual([
     ['baiduqianfan', 'deepseek-v4.1-flash-1017'],
     ['deepseek-official', 'deepseek-flash']
@@ -122,7 +122,7 @@ test('D5 已存的旧档位供应商已经取消：下拉里标「已下架」�
   await openPanel(page)
   await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'medium', 'high', 'max'])
   await expect(effortSelect(page).locator('option[value="max"]')).toBeDisabled()
-  await expect(effortSelect(page).locator('option[value="max"]')).toHaveText('max（已下架）')
+  await expect(effortSelect(page).locator('option[value="max"]')).toHaveText('最高（已下架）')
   await expect(panel(page)).toContainText('这个思考等级已下架，下一句起先用 DeepSeek Harness 自己的思考等级。')
   expect(turns()).toHaveLength(0)
 

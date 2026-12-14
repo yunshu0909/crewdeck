@@ -85,12 +85,12 @@ export async function launch(
 export async function openSettings(L: Pick<Launched, 'app' | 'page'>): Promise<Page> {
   const existing = L.app.windows().find((p) => !p.isClosed() && p.url().includes('settings.html'))
   if (existing) {
-    await L.page.getByRole('button', { name: '设置' }).click()
+    await L.page.getByRole('button', { name: '设置', exact: true }).click()
     return existing
   }
   // 先挂上「等新窗口」再点，免得窗口建出来得比等待还快
   const next = L.app.waitForEvent('window', { predicate: (p) => p.url().includes('settings.html') })
-  await L.page.getByRole('button', { name: '设置' }).click()
+  await L.page.getByRole('button', { name: '设置', exact: true }).click()
   const settings = await next
   await settings.waitForSelector('.sw-win')
   return settings
@@ -125,5 +125,11 @@ export const logLines = (dir: string) => {
 /** A candidate brain is a draft until a model is selected and applied. */
 export async function confirmBrainSwitch(page: Page, model = '$default'): Promise<void> {
   await page.getByLabel('切换模型', { exact: true }).selectOption(model)
-  await page.getByRole('button', { name: '确认切换', exact: true }).click()
+  await page.locator('.brain-pop').getByRole('button', { name: /^切换到 / }).click()
+  await page.locator('.brain-pop').waitFor({ state: 'hidden' })
+}
+
+/** 弹窗收起了详情，保留对实际程序、计费、模型和等级的核对。 */
+export async function demoBadge(page: Page) {
+  return page.evaluate(async () => (await window.crewdeck.runtime('演练员工')).大脑)
 }

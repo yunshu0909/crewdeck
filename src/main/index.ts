@@ -1,3 +1,8 @@
+import { ApiKeys } from './api-keys/store'
+import { keychain } from './api-keys/vault'
+import { maskKeys, maskFields } from './api-keys/mask'
+import type { KeyAction } from '../shared/api-keys'
+import { format } from 'node:util'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -5,6 +10,8 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot, type Place } from './paths'
+import { missingModules } from '../shared/skills'
+import { scanCatalog } from './skills/catalog'
 import * as service from './service'
 import { evidenceVersion, findClone, isClone, listClones } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
@@ -31,6 +38,7 @@ import { dropZCodeState } from './cleanup'
 import fs from 'node:fs'
 import os from 'node:os'
 import { locateProgram } from './brains/locate'
+import { BrainAccess } from './brains/access'
 import { BrainRefresh } from './brains/refresh'
 import { ClaudeModels } from './brains/claude-models'
 import type { Brain } from './brains/types'
@@ -48,6 +56,7 @@ import { deskHasWriter, DraftWatch } from './employees/draft-watch'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { TaskScheduler } from './tasks/scheduler'
+import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
 import { ModelCatalog } from './tasks/models'
 import { createUsageStatistics, type ScanResult } from './usage'
@@ -165,7 +174,13 @@ setQuotaDir(path.join(place.state, '额度'))
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  start()
+  protocol.registerSchemesAsPrivileged([{ scheme: 'crewdeck', privileges: { standard: true, secure: true } }])
+  const keys = new ApiKeys(place.state, keychain(TEST))
+  for (const method of ['error', 'warn', 'log'] as const) {
+    const report = console[method].bind(console)
+    console[method] = (...args) => report(maskKeys(format(...args)))
+  }
+  void keys.load().then(() => start(keys))
 }
 
 /** 窗口底色（设计规范的 --win）：浅色 #f5f3ee，深色 #17181a。 */
@@ -181,8 +196,7 @@ function shortHome(p: string): string {
   return p
 }
 
-function start(): void {
-  protocol.registerSchemesAsPrivileged([{ scheme: 'crewdeck', privileges: { standard: true, secure: true } }])
+function start(keys: ApiKeys): void {
   let mainWindow: BrowserWindow | undefined
   let settingsWindow: BrowserWindow | undefined
   let bootError: string | undefined
@@ -245,7 +259,8 @@ function start(): void {
       env = process.env
     }
     // 用量回执目录（#54）：员工另起的审核员靠它记到这位员工名下；外面继承来的同名变量一律不带
-    env = withReceipts(env, receipts)
+    env = { ...withReceipts(env, receipts), ...keys.environment() }
+    const track = (brain: Brain) => Object.assign(brain, { keyRevision: keys.revision })
     // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
     if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
     // 测试模式没指定假大脑，绝不回落到你真的程序（免得跑测试花你的额度）
@@ -254,7 +269,7 @@ function start(): void {
     if (b === 'codex') {
       const program = locateProgram('codex')
       if (!program) throw new Error('找不到 Codex：先装好，在终端里跑一次 codex login')
-      return new CodexBrain(program, env, watch)
+      return track(new CodexBrain(program, env, watch))
     }
     if (b === 'dsh') {
       const program = locateProgram('dsh')
@@ -267,43 +282,46 @@ function start(): void {
       const patch = path.join(dir, '覆盖层.yml')
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(patch, dshPatch(credentials))
-      return new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, desktopPatch }, watch)
+      return track(new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, desktopPatch }, watch))
     }
     if (b === 'agy') {
       const program = locateProgram('agy')
       if (!program) throw new Error('找不到 Antigravity（agy）：在终端里运行 curl -fsSL https://antigravity.google/cli/install.sh | bash 装好，再运行一次 agy 用 Google 账号登录')
       // 原样起官方 agy；用量逐句记在 Crewdeck 自己的状态目录。主对话和后台帮手一样权限全开（带它官方的全开参数）
       // 员工自己的文件夹加进它的工作区（官方 --add-dir）：读说明、方法、记忆不用每次弹卡
-      return new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs }, watch)
+      return track(new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs }, watch))
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
       if (!program) throw new Error('找不到 Claude Code（claude）：先装好，在终端里跑一次 claude 登录')
-      return new ClaudeBrain(program, env, watch, providerStore)
+      return track(new ClaudeBrain(program, env, watch, providerStore))
     }
     throw new Error(`不认识的大脑：${b}`)
   }
   const send = (msg: object) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', msg)
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('crewdeck:live', maskFields(msg))
   }
   // 测试模式不弹真的系统通知、不改程序坞、不弹退出确认框：写进 CREWDECK_NOTIFY_LOG 给测试核对
   const noteLog = (o: object) => {
-    if (TEST && process.env.CREWDECK_NOTIFY_LOG) fs.appendFileSync(process.env.CREWDECK_NOTIFY_LOG, JSON.stringify(o) + '\n')
+    if (TEST && process.env.CREWDECK_NOTIFY_LOG) fs.appendFileSync(process.env.CREWDECK_NOTIFY_LOG, JSON.stringify(maskFields(o)) + '\n')
   }
   let lastNotice: (() => void) | undefined
   const systemNotify = new SystemNotify(TEST)
   // 点最近一条通知（测试和演练用：真点系统通知走的是同一个回调）
   ;(globalThis as unknown as { __crewdeckClickNotice: () => void }).__crewdeckClickNotice = () => lastNotice?.()
   // 设置窗口：只在第一次点「设置」（或 ⌘,）时建，之后一直用这一个。
-  const openSettings = (tab?: unknown): void => {
-    const hash = tab === 'provider' ? '#provider' : ''
+  const openSettings = (tab?: unknown, focus?: string): void => {
+    // 连续检查同一家也要重新定位，避免只改 hash 时旧页仍停在别的分区。
+    const hash = tab === 'provider' ? `?visit=${crypto.randomUUID()}#provider${focus ? '/' + focus : ''}`
+      : tab === 'skills' ? `?visit=${crypto.randomUUID()}#skills`
+      : tab === 'quota' ? '#quota' : ''
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       if (!TEST) {
         if (settingsWindow.isMinimized()) settingsWindow.restore()
         settingsWindow.show()
         settingsWindow.focus()
       }
-      if (hash && !settingsWindow.webContents.isLoading()) void settingsWindow.loadURL(`${ORIGIN}/settings.html${hash}`)
+      if (hash) void settingsWindow.loadURL(`${ORIGIN}/settings.html${hash}`).catch(() => undefined)
       return
     }
     const w = new BrowserWindow({
@@ -335,6 +353,9 @@ function start(): void {
   }
   // 额度页：认出 Codex 换号、旧数作废时，叫开着的设置窗口当场把旧数字撤下来
   setQuotaInvalidNotifier((脑) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('crewdeck:quota-invalid', 脑)
+    }
     if (settingsWindow && !settingsWindow.isDestroyed() && !settingsWindow.webContents.isDestroyed()) {
       settingsWindow.webContents.send('crewdeck:quota-invalid', 脑)
     }
@@ -390,7 +411,7 @@ function start(): void {
       const click = () => identity && conversationIdentity(n.员工) === identity ? onClick() : showWindow()
       lastNotice = click
       noteLog({ 通知: n })
-      systemNotify.show(n, identity, click, shouldDeliver)
+      systemNotify.show(maskFields(n), identity, click, shouldDeliver)
     },
     badge: (n) => {
       noteLog({ 程序坞: n })
@@ -565,14 +586,20 @@ function start(): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices })
+  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
   scrubHooks.f = (employee, text) => relay.scrubFor(employee, text)
 
   // 对话页输入框上方的「手上的活」：按员工文件夹现读（总管、普通员工、分身都一样）。
   // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
-  const liveTrayProgress = (employee: string) => ({
-    dshStep: (uuid: string) => taskRunner.dshStep(employee, uuid),
+  const liveTrayProgress = (rec: ReturnType<typeof conversationRecord>) => ({
+    relatedDirs: () => {
+      const id = rec.clone?.ownerId ?? rec.id
+      const dir = rec.clone?.ownerDir ?? rec.dir
+      return [dir, ...listClones(place, id, dir).map(c => c.dir)]
+    },
+    opened: (page: string) => pageOpened(page),
+    dshStep: (uuid: string) => taskRunner.dshStep(rec.id, uuid),
     now: clock().getTime()
   })
   const trayTimers = new Map<string, NodeJS.Timeout>()
@@ -583,7 +610,7 @@ function start(): void {
       const brain = relay.effective(rec).脑
       if (!tasksEnabled(brain)) return
       const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work, liveTrayProgress(employee)) })
+      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work, liveTrayProgress(rec)) })
     } catch {
       // 员工可能正在被删除或换文件夹：这一下不推，下一次变化再说
     }
@@ -744,6 +771,16 @@ function start(): void {
       return
     }
     if (quitting) return
+    // 等在途的钥匙串操作和清单改名一起结束，避免正常退出只写完其中一份。
+    if (keys.busy) {
+      ev.preventDefault()
+      const timer = setInterval(() => {
+        if (keys.busy) return
+        clearInterval(timer)
+        app.quit()
+      }, 100)
+      return
+    }
     // 照带话那边真在干的算（文件夹刚被挪走的也算）
     const childBusy = tasks.busy()
     const cleaning = taskRunner.cleaning()
@@ -814,7 +851,10 @@ function start(): void {
     ipcMain.handle(channel, (event, ...args) => {
       if (!trusted(event)) throw new Error('不认这个来源')
       if (quitting) throw new Error('Crewdeck 正在退出')
-      return fn(...args)
+      return Promise.resolve().then(() => fn(...args)).then(maskFields, (error: unknown) => {
+        if (error instanceof Error && maskKeys(error.message) === error.message) throw error
+        throw new Error(maskKeys(String((error as Error)?.message ?? error)))
+      })
     })
   }
 
@@ -841,28 +881,22 @@ function start(): void {
   }
 
   const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
-    return list.map((s) => {
-      if (s.分身) {
-        const base: EmployeeSummary = {
-          ...s,
-          状态: relay.status(s.id),
-          等你回答: relay.queueState(s.id).等你回答,
-          分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) }
-        }
-        if (!tasksOn()) return base
-        const { 件数, 在做 } = tasks.summary(s.id)
-        return { ...base, 后台活: 件数, 后台在做: 在做 }
+    return list.map(s => {
+      // 开分身、入职、过目也会换整份名册，不能让其他员工因此变回待命。
+      const base: EmployeeSummary = {
+        ...s,
+        状态: relay.status(s.id),
+        等你回答: relay.queueState(s.id).等你回答,
+        ...(s.分身 ? { 分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) } } : {})
       }
-      if (!tasksOn() || !s.当前大脑 || !tasksEnabled(s.当前大脑)) return s
+      if (!tasksOn() || (!s.分身 && (!s.当前大脑 || !tasksEnabled(s.当前大脑)))) return base
       const { 件数, 在做 } = tasks.summary(s.id)
-      return { ...s, 后台活: 件数, 后台在做: 在做 }
+      return { ...base, 后台活: 件数, 后台在做: 在做 }
     })
   }
 
   handle('crewdeck:list', () => {
-    const list = withTaskCounts(service.list(place).map((s) => ({
-      ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答
-    })))
+    const list = withTaskCounts(service.list(place))
     syncChief(list)
     return list
   })
@@ -874,9 +908,7 @@ function start(): void {
   handle('crewdeck:close-clone', (id, mode) => relay.closeClone(String(id), mode))
   // 侧栏拖出来的先后：记在现有的 员工顺序.json 里；返回那份名册（带状态，跟 list 一样）
   handle('crewdeck:reorder', (ids) => {
-    const list = withTaskCounts(service.reorder(place, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []).map((s) => ({
-      ...s, 状态: relay.status(s.id), 等你回答: relay.queueState(s.id).等你回答
-    })))
+    const list = withTaskCounts(service.reorder(place, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []))
     syncChief(list)
     return list
   })
@@ -943,7 +975,7 @@ function start(): void {
     const brain = relay.effective(rec).脑
     if (!tasksEnabled(brain)) return { 任务: [] }
     const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-    return readTray(rec.dir, brain, work, liveTrayProgress(String(id)))
+    return readTray(rec.dir, brain, work, liveTrayProgress(rec))
   })
   const runtimeOf = async (id: unknown) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
@@ -965,6 +997,7 @@ function start(): void {
       if (item && item.档位 === undefined) void relay.effortsFor(String(id), dshTarget)
     }
     return {
+      请存密钥: relay.keyCard(String(id)),
       状态: relay.status(String(id)),
       待答: relay.pendingCards(String(id)),
       队列: relay.queueState(String(id)).队列,
@@ -990,16 +1023,53 @@ function start(): void {
     else if (brain) await relay.refreshModels(String(id))
     return runtimeOf(id)
   })
-  handle('crewdeck:switch-options', (id, to) => {
+  handle('crewdeck:switch-preview', (id, to) => {
     if (!isBrain(to)) throw new Error('不认识这个大脑')
-    return relay.switchOptions(String(id), to)
+    const rec = service.assertUsable(place, String(id))
+    if (!relay.effective(rec).能换.includes(to)) throw new Error('只能选择菜单里的大脑')
+    const setting = readBrainSettings(rec.dir)[to] ?? {}
+    if (to === 'claude') {
+      const { 列表, 版本, 问到 } = claudeChoices()
+      return { models: 列表, versions: 版本, known: 问到, setting }
+    }
+    // 这份公共目录只供预览，不能替代本员工、本工作目录的核实。
+    const models = (modelCatalog.get(to) ?? []).map(m => ({
+      ...m, 名字: m.名字 ?? m.id, 确认: !m.思考没问到
+    }))
+    return { models, setting }
   })
-  handle('crewdeck:switch', async (id, to, draft) => {
+  handle('crewdeck:switch-options', async (id, to, model) => {
+    if (!isBrain(to)) throw new Error('不认识这个大脑')
+    if (to === 'claude') await claudeModels.refresh().catch(() => undefined)
+    return relay.switchOptions(String(id), to, typeof model === 'string' ? model : undefined)
+  })
+  const connections = new Map<string, { request: string; controller: AbortController }>()
+  handle('crewdeck:cancel-connection', (id, request) => {
+    const current = connections.get(String(id))
+    if (!current || current.request !== request) return false
+    current.controller.abort()
+    return true
+  })
+  handle('crewdeck:switch', async (id, to, draft, request) => {
     const employee = String(id)
     if (draft !== undefined && (!draft || typeof draft !== 'object' || Array.isArray(draft))) throw new Error('请先选好模型')
     const selected = draft as Record<string, unknown> | undefined
     if (selected && (['模型', '思考'].some((key) => selected[key] !== undefined && typeof selected[key] !== 'string'))) throw new Error('模型或思考等级格式不对')
-    await relay.switchBrain(employee, to, selected as BrainSetting | undefined)
+    if (connections.has(employee)) throw new Error('正在换大脑')
+    const connection = typeof request === 'string' ? {
+      request, controller: new AbortController(),
+      handover() {
+        connections.delete(employee)
+        send({ t: 'handover', 员工: employee, request })
+      }
+    } : undefined
+    if (connection) connections.set(employee, connection)
+    try {
+      await relay.switchBrain(employee, to, selected as BrainSetting | undefined, connection)
+      if (connection?.controller.signal.aborted) return 'cancelled'
+    } finally {
+      if (connections.get(employee) === connection) connections.delete(employee)
+    }
     if (!isClone(employee) && tasksOn() && isBrain(to)) {
       const sum = tasksEnabled(to) ? tasks.summary(employee) : undefined
       send({ t: 'tasks', 员工: employee, 后台活: sum?.件数, 后台在做: sum?.在做 })
@@ -1062,6 +1132,26 @@ function start(): void {
       if (providerRetestSeq.get(id) === seq) providerRetesting.delete(id)
     }
   }
+  const access = new BrainAccess(brainRefresh, id => relay.busy().some(employee => relay.info(employee)?.脑 === id))
+  handle('crewdeck:api-keys', async raw => {
+    const input = raw as KeyAction
+    switch (input?.action) {
+      case 'list': break
+      case 'save': await keys.save({ ...input, by: undefined }); break
+      case 'delete': await keys.delete(input.variable, input.expected); break
+      case 'retry': await keys.retry(input.variable); break
+      default: throw new Error('不认识这个操作')
+    }
+    if (input.action !== 'list') relay.keysChanged()
+    return keys.list(rev => relay.keysPending(rev) || taskRunner.keysPending(rev))
+  })
+  handle('crewdeck:answer-key', (id, card, secret) => relay.answerKey(String(id), card, secret))
+  handle('crewdeck:brain-access', (action, id) => access.snapshot(action, id))
+  handle('crewdeck:inspect-brain', (id, provider) => {
+    if (!isBrain(id)) throw new Error('不认识这个大脑')
+    openSettings('provider', id === 'claude' && isProviderId(provider) ? provider : id)
+  })
+
   handle('crewdeck:provider-list', () => providerList())
   handle('crewdeck:provider-set-key', async (id, key) => {
     if (!isProviderId(id)) throw new Error('不认识的供应商')
@@ -1136,6 +1226,33 @@ function start(): void {
     await systemNotify.action(action)
     return systemNotify.notifyStatus()
   })
+  // 两个窗口同时打开只查一次。访达只接受本次清单里的编号，不接收页面传入的路径。
+  let scanning: ReturnType<typeof scanCatalog> | undefined
+  let latest: Awaited<ReturnType<typeof scanCatalog>> | undefined
+  handle('crewdeck:skills', async () => {
+    scanning ??= scanCatalog(place).finally(() => { scanning = undefined })
+    latest = await scanning
+    return latest.catalog
+  })
+  handle('crewdeck:reveal-skill', (id) => {
+    const target = typeof id === 'string' && latest?.targets.get(id)
+    if (!target || !fs.existsSync(target)) throw new Error('位置变了，请重新打开技能与插件')
+    if (TEST) logOpen({ 种类: '访达', 目标: target })
+    else shell.showItemInFolder(target)
+  })
+  handle('crewdeck:request-skill', (id) => {
+    const item = latest?.catalog.items.find(row => row.id === id)
+    if (!item) throw new Error('清单已变，请重新打开技能与插件')
+    if (!service.chiefOf(place)) throw new Error('请先在侧栏添加总管')
+    const missing = BRAIN_IDS.filter(b => !['装好了', '这家没装'].includes(item.states[b]))
+    if (!missing.length) return
+    const targets = missing.map(b => {
+      const modules = missingModules(item, b)
+      return modules.length ? `${BRAIN_NAMES[b]}（只缺 ${modules.join('、')}）` : BRAIN_NAMES[b]
+    })
+    showWindow()
+    mainWindow?.webContents.send('crewdeck:skill-request', `把${item.name}补装到${targets.join('、')}`)
+  })
   handle('crewdeck:open-settings', (tab) => openSettings(tab))
   // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
   // 读不出来（不是「名册是空的」）时窗口不标已离职。
@@ -1162,6 +1279,7 @@ function start(): void {
     throw new Error('用量正在补读，请稍后再试')
   })
   handle('crewdeck:quota', (脑) => quotaOf(脑))
+  handle('crewdeck:note-quota', (id, brain) => relay.noteQuota(String(id), brain))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))
   handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees) }))
   handle('crewdeck:latest-release', () => updater.status())
@@ -1196,7 +1314,7 @@ function start(): void {
     if (confirmed !== undefined && (!Array.isArray(confirmed) || confirmed.some((clone) => typeof clone !== 'string'))) throw new Error('关闭的分身名单不对')
     await relay.remove(String(id), confirmed)
     notifier.forget(String(id)) // 它的没看的点不留
-    return withTaskCounts(service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
+    return withTaskCounts(service.list(place))
   })
   handle('crewdeck:restore-chief', () => {
     const dir = path.join(rootDirs(place.root).employees, '总管') // 文件夹这会儿可能还没建，不能用 employeeDirOf
@@ -1208,7 +1326,7 @@ function start(): void {
       routines.forget('总管') // 旧总管的例行任务停用/队列不接给新总管
       notifier.forget('总管') // 以前那份没看的点不带过来
     }
-    const list = withTaskCounts(service.list(place).map((s) => ({ ...s, 状态: relay.status(s.id) })))
+    const list = withTaskCounts(service.list(place))
     syncChief(list)
     return { 员工: list, 新建 }
   })
@@ -1272,11 +1390,19 @@ function start(): void {
       if (found) target = { 种类: isLinkedImage(found) ? '图片' : '本机', 目标: found }
     }
     if (!target) return
+    // 侧栏和托盘都从文件卡记录判断是否看过，先记下，再通知两处刷新。
+    const opened = () => {
+      if (typeof who !== 'string') return
+      send({ t: 'page-opened', 员工: who })
+      sendTraySoon(who)
+    }
     // 本机网页（验收页）：交给系统默认浏览器，脚本照常能跑；对话里记一笔看的是哪一版
     if (target.种类 === '本机' && isViewable(target.目标)) {
       const v = versionOf(target.目标)
       const note = () => {
-        if (v) rememberOpened(who, target.目标, v.指纹, v.改于)
+        if (!v) return
+        rememberOpened(who, target.目标, v.指纹, v.改于)
+        opened()
       }
       if (TEST) {
         note()
@@ -1289,11 +1415,19 @@ function start(): void {
     }
     if (TEST) {
       if (process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(target) + '\n')
-      return
-    }
-    if (target.种类 === '网页') await shell.openExternal(target.目标)
+    } else if (target.种类 === '网页') await shell.openExternal(target.目标)
     else if (target.种类 === '图片') await shell.openPath(target.目标)
     else shell.showItemInFolder(target.目标)
+
+    // 老结案可能给的是网址。只记验收页，普通外链不留记录。
+    if (target.种类 === '网页' && typeof who === 'string') {
+      const key = webPageKey(target.目标)
+      if (pendingWebPages.delete(key)) {
+        seenText().set(key, '1')
+        saveSeen()
+        opened()
+      }
+    }
   })
 
   // 文件卡：员工话里的 md/txt/json/log 在窗口右边看。只读：路径和 open-link 一样解析（相对路径按 from 这份所在的文件夹算），
@@ -1338,7 +1472,7 @@ function start(): void {
     }
   }
   const logOpen = (o: object) => {
-    if (TEST && process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(o) + '\n')
+    if (TEST && process.env.CREWDECK_OPEN_LOG) fs.appendFileSync(process.env.CREWDECK_OPEN_LOG, JSON.stringify(maskFields(o)) + '\n')
   }
   handle('crewdeck:note-opened', (who, file, 指纹, 改于) => {
     if (typeof file !== 'string') return
@@ -1357,6 +1491,39 @@ function start(): void {
     }
     return seenMap
   }
+  // 同一张验收页可以从另一段对话打开。跨员工查旧键和带指纹的新键，
+  // 只对看过的文件核对内容，避免每次进度推送都重读大网页。
+  const webPageKey = (url: string) => '验收网址:' + crypto.createHash('sha256').update(url).digest('hex')
+  const pendingWebPages = new Set<string>()
+  const pageVersions = new Map<string, { changed: bigint; fingerprint: string }>()
+  const pageOpened = (page: string): boolean => {
+    if (/^https?:\/\//i.test(page)) {
+      const key = webPageKey(page)
+      if (seenText().has(key)) return true
+      pendingWebPages.add(key)
+      return false
+    }
+    const file = path.resolve(page)
+    const versions = new Set<string>()
+    for (const [key, fingerprint] of seenText()) {
+      if (key.split('\0')[1] === file) versions.add(fingerprint)
+    }
+    if (!versions.size) return false
+    try {
+      const changed = fs.lstatSync(file, { bigint: true }).ctimeNs
+      let version = pageVersions.get(file)
+      if (version?.changed !== changed) {
+        if (!isViewable(file)) return false
+        const fingerprint = versionOf(file)?.指纹
+        if (!fingerprint) return false
+        version = { changed, fingerprint }
+        pageVersions.set(file, version)
+      }
+      return versions.has(version.fingerprint)
+    } catch {
+      return false
+    }
+  }
   const saveSeen = () => {
     try {
       fs.mkdirSync(path.dirname(seenFile), { recursive: true })
@@ -1365,6 +1532,9 @@ function start(): void {
       // 存不下就只在这次运行里认
     }
   }
+
+  const sidebar = new SidebarState(place, pageOpened)
+  handle('crewdeck:sidebar', (id) => sidebar.read(String(id), relay))
 
   if (TEST) app.setActivationPolicy('accessory')
 
@@ -1475,6 +1645,7 @@ function start(): void {
       ev.preventDefault()
       // 主窗口收起来时设置窗口一起关：不留一个回不到主窗口的窗口
       if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close()
+      relay.dismissKeyCards()
       mainWindow?.hide()
       windowHidden = true
       tellViewing()

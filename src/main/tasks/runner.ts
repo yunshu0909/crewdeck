@@ -87,6 +87,7 @@ export interface TaskRunResult {
 export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess, token?: string) => Brain
 
 interface Lane {
+  keyRevision?: number
   employee: string
   token: string
   remind?: () => void
@@ -261,6 +262,10 @@ export class TaskRunner {
     const levels = list?.find((m) => m.id === named.模型)?.思考 ?? []
     const head = `派活点名的模型 ${named.模型} 没有思考等级 ${gone.思考}，这件没开工。`
     return levels.length ? fit(head, '它可选的等级：', levels) : `${head}${where}${fix}它没报可选的等级。`
+  }
+
+  keysPending(revision: number) {
+    return [...this.lanes.values()].some(lane => !lane.draining && lane.keyRevision !== undefined && lane.keyRevision < revision)
   }
 
   async run(input: TaskRequest): Promise<TaskRunResult | undefined> {
@@ -472,6 +477,7 @@ export class TaskRunner {
       if (kind === 'claude' && parsePick(pick.模型)) throw new Error('第三方模型一期不接后台活，先切成官方模型再派')
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
       brain = this.make(input.employee, kind, watched, token)
+      lane.keyRevision = brain.keyRevision
       brain.onEvent(onEvent)
       const info = await brain.open()
       noteInfo(info)

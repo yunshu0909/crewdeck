@@ -122,6 +122,7 @@ export interface SendReceipt {
 }
 
 export interface Brain {
+  keyRevision?: number
   readonly id: BrainId
   /** 这一组进程实际连的第三方供应商；官方模型没有这个值。 */
   readonly provider?: string

@@ -19,7 +19,7 @@ async function withEmployee(opts: { theme?: 'light' | 'dark' } = {}) {
   return L
 }
 
-test('V1 主窗口：总管在最上大头像；员工一行头像 + 名字 + 一句话；顶上胶囊；我说的是右边气泡，员工的话不加气泡、一串话前面一行小头像 + 名字', async () => {
+test('V1 主窗口：总管在最上大头像；员工一行头像 + 名字；顶上胶囊；我说的是右边气泡，员工的话不加气泡、一串话前面一行小头像 + 名字', async () => {
   const { page } = await withEmployee()
   const side = page.getByRole('navigation', { name: '员工' })
   const chief = side.locator('.chief')
@@ -37,7 +37,7 @@ test('V1 主窗口：总管在最上大头像；员工一行头像 + 名字 + �
   await box.fill('你好')
   await box.press('Enter')
   await expect(page.locator('.say').last()).toHaveText('收到：你好')
-  await expect(row.locator('.pv')).toHaveText('收到：你好')
+  await expect(row).not.toContainText('收到：你好')
   // 我说的靠右、有底色；员工说的通栏、没有底色
   const me = page.locator('.me').last()
   const say = page.locator('.say').last()
@@ -54,52 +54,51 @@ test('V1 主窗口：总管在最上大头像；员工一行头像 + 名字 + �
   await box.press('Enter')
   await expect(page.locator('.say').last()).toHaveText('收到：再说一句')
   await expect(page.locator('.who')).toHaveCount(2)
-  await expect(row.locator('.pv')).toHaveText('收到：再说一句')
+  await expect(row).not.toContainText('收到：再说一句')
 })
 
-test('V2 状态词：干活时「正在干活」头像在干活；失败后「出错了」+ 原因；回问句「等你回答」；卡挂着「等你回答」', async () => {
+test('V2 忙时有时长，出错看头像，回问句和确认卡放进要你做的', async () => {
   const { page } = await withEmployee()
   const row = page.locator('.row[data-emp="甲"]')
   await row.click()
   const box = page.getByLabel('输入框')
   await box.fill('慢慢说')
   await box.press('Enter')
-  await expect(row.locator('.pv .st')).toHaveText('正在干活')
+  await expect(row.locator('.busy-meta')).toContainText('1 件 ·')
   await expect(row.locator('.av')).toHaveClass(/working/)
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
-  await expect(row.locator('.pv .st')).toHaveCount(0)
+  await expect(row.locator('.busy-meta')).toHaveCount(0)
 
-  // 一步跑得久：侧栏写正在跑的那一步
+  // 一步跑得久：侧栏只写件数和时长
   await box.fill('长命令')
   await box.press('Enter')
-  await expect(row.locator('.pv')).toContainText('python3 review.py first x · 第 1 步')
+  await expect(row.locator('.busy-meta')).toHaveText(/1 件 · .*秒/)
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible({ timeout: 15000 })
 
   await box.fill('这次出错')
   await box.press('Enter')
-  await expect(row.locator('.pv .st')).toHaveText('出错了')
-  await expect(row.locator('.pv')).toContainText('找不到「笔记」文件夹')
-  await expect(row.locator('.pv')).toHaveClass(/bad/)
+  await expect(row).not.toContainText('找不到「笔记」文件夹')
   await expect(row.locator('.av')).toHaveClass(/error/)
 
   await box.fill('要什么颜色？')
   await box.press('Enter')
-  await expect(row.locator('.pv .st')).toHaveText('等你回答')
+  await expect(page.locator('.todo-row')).toContainText('要什么颜色')
   await expect(row.locator('.av')).toHaveClass(/asking/)
 
   await box.fill('越界')
   await box.press('Enter')
   await expect(page.locator('.card-ask')).toBeVisible()
-  await expect(row.locator('.pv .st')).toHaveText('等你回答')
+  await expect(page.locator('.todo-row')).toContainText('在工作目录以外')
 })
 
-test('V3 加号：跳到总管，输入框预填「我想要一个新员工：」', async () => {
+test('V3 ⌘N：跳到总管，输入框预填「我想要一个新员工：」', async () => {
   const { page } = await withEmployee()
   await page.locator('.row[data-emp="甲"]').click()
   await expect(page.locator('.pill')).toContainText('甲员工')
-  await page.getByRole('button', { name: '要个新员工' }).click()
+  await expect(page.getByRole('button', { name: '要个新员工' })).toHaveCount(0)
+  await page.keyboard.press('Meta+n')
   await expect(page.locator('.pill')).toContainText('总管')
   await expect(page.getByLabel('输入框')).toHaveValue('我想要一个新员工：')
 })

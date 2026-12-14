@@ -1,3 +1,4 @@
+import type { KeyAction, KeyRow, KeyRequest } from './api-keys'
 // 主进程和页面共用的约定。只放数据的样子，不放逻辑。
 
 import type { TurnOutcome } from './outcome'
@@ -27,7 +28,7 @@ export interface EmployeeConfig {
   颜色?: string
   /** 按大脑带给它的环境变量（只收路径，比如大脑是 Codex 时用另一套 Shipwright 设置）。 */
   环境变量?: Partial<Record<BrainId, Record<string, string>>>
-  /** 它要用、但不归 Crewdeck 管的软件（比如 Shipwright）：档案里列出装没装。 */
+  /** 它要用、但不归 Crewdeck 管的软件（比如 Shipwright）。 */
   要装的软件?: Array<{ 名字: string; 在哪: string }>
   主脑: BrainId
   能换成: BrainId[]
@@ -51,6 +52,22 @@ export interface GuardChange {
   之后?: string
 }
 
+export interface SidebarAction {
+  label: '回答' | '验收' | '看一眼' | '入职'
+  text: string
+  at: number
+  seq?: number
+  page?: string
+}
+
+/** 一段对话的侧栏摘要。时间都是毫秒，缺少开工记录时不从本次打开窗口算。 */
+export interface SidebarInfo {
+  actions: SidebarAction[]
+  started?: number
+  background?: number
+  spoke?: number
+}
+
 export interface EmployeeSummary {
   id: string
   分身?: { 本人: string; 编号: number; 做完就关?: boolean }
@@ -63,6 +80,7 @@ export interface EmployeeSummary {
   /** 记着的当前大脑（不用等它的大脑起来或过目就能显示）。 */
   当前大脑?: BrainId
   核对: GuardState
+  过目时间?: number
   /** 「要你过目」时，你看到的那一版的凭据；点「用这些」时原样带回去。 */
   核对凭据?: string
   /** 员工这会儿在干什么。 */
@@ -115,7 +133,15 @@ export interface BrainBadge {
   可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
 }
 
+export interface SwitchOptions {
+  models: NonNullable<BrainBadge['可选模型']>
+  setting: { 模型?: string; 思考?: string }
+  versions?: Record<string, string>
+  known?: boolean
+}
+
 export interface Runtime {
+  请存密钥?: KeyRequest
   状态: WorkStatus
   /** 还在等你的卡编号：只有这些卡显示按钮。 */
   待答: string[]
@@ -161,6 +187,8 @@ export interface TrayTask {
   卡住于?: string
   /** 做完的验收页：从结案内容里认出来的本机路径或网址。 */
   验收页?: string
+  /** 只标记还没打开、做完后也没在本人或分身发过话的验收页。 */
+  待验收?: true
   /** 展开时看的进度记录：开工、进度句、最后的等/卡/做完。 */
   记录: TrayRecord[]
 }
@@ -189,8 +217,10 @@ export type Live = { 员工: string } & (
   | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
+  | { t: 'page-opened' }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
+  | { t: 'handover'; request: string }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | { t: 'unseen'; 名单: string[] }
   | { t: 'go'; 序号?: number }
@@ -243,7 +273,21 @@ export interface QueuedMessage {
   可发: boolean
 }
 
+export interface DeliveryProof {
+  公开提问摘要?: string
+  实例: string
+  大脑: BrainId
+  会话摘要: string
+  消息: number
+  原文摘要: string
+  文件: Record<string, { 项目: string; 指纹: string }>
+}
+
 export interface LogEntry {
+  /** 记录当时的脑、第三方供应商和刷新时间，历史提示不跟当前选择或新额度变化。 */
+  额度用完?: { 脑: BrainId; 供应商?: string; 刷新于?: number; 已提醒?: true }
+  /** 仅在公开用户轮正常结束时，引用最后一条正式交付。 */
+  交付依据?: DeliveryProof
   分身开场?: true
   /** 此条对话所在的回合使用了第三方供应商。 */
   外部模型?: true
@@ -278,13 +322,6 @@ export interface MemoryItem {
   时间: string
 }
 
-export interface OutsideItem {
-  是什么: string
-  在哪: string
-  /** 这里面有哪些（比如全局技能的名字）。 */
-  有?: string[]
-}
-
 export interface EmployeeDetail {
   概要: EmployeeSummary
   我是谁: string
@@ -292,12 +329,6 @@ export interface EmployeeDetail {
   工作目录?: string
   文件夹: string
   记忆: MemoryItem[]
-  交接: string[]
-  文件夹外: OutsideItem[]
-  /** 各家大脑在你电脑上全局共用、Crewdeck 隔不开的东西（全局说明、设置、技能、凭据）。 */
-  全局共用: OutsideItem[]
-  /** 员工.json 里写的要装的软件，和装没装。 */
-  要装的软件?: Array<{ 名字: string; 在哪: string; 装了: boolean }>
   对话: LogEntry[]
   /** 它自己记的例行任务（读不出来的也列，带原因）。 */
   例行任务: RoutineItem[]
@@ -362,6 +393,19 @@ export type ReleaseUpdateStatus =
   | { version: string; phase: 'ready'; count: number }
   | { version: string; phase: 'manual'; reason?: string }
 
+export interface BrainAccessRow {
+  id: BrainId
+  current?: string
+  latest?: string
+  /** 由应用管理或只能手动升级时，设置页不能启动升级命令。 */
+  updateVia?: 'chatgpt' | 'manual'
+  connection?: '未安装' | '已连接' | '未登录' | '无法连接'
+  checking?: boolean
+  upgrading?: boolean
+  waiting?: boolean
+  failure?: string
+}
+
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
@@ -408,12 +452,15 @@ export interface CrewdeckApi {
   refreshModels(id: string): Promise<Runtime>
   /** 这位员工（含分身）手上的后台活：对话页输入框上方那块托盘。 */
   progress(id: string): Promise<TrayView>
+  sidebar(id: string): Promise<SidebarInfo>
   answer(id: string, 卡: string, a: CardAnswer): Promise<void>
   /** 点回话里的选择题：answers 是每道题选的那个选项；答案发回提问的那个 Codex 会话。 */
   pickChoice(id: string, 序号: number, answers: string[]): Promise<LogEntry>
   stop(id: string): Promise<void>
-  switchOptions(id: string, to: BrainId): Promise<{ models: NonNullable<BrainBadge['可选模型']>; setting: { 模型?: string; 思考?: string } }>
-  switchBrain(id: string, to: BrainId, setting?: { 模型?: string; 思考?: string }): Promise<void>
+  switchPreview(id: string, to: BrainId): Promise<SwitchOptions>
+  switchOptions(id: string, to: BrainId, model?: string): Promise<SwitchOptions>
+  switchBrain(id: string, to: BrainId, setting?: SwitchOptions['setting'], request?: string): Promise<'cancelled' | void>
+  cancelConnection(id: string, request: string): Promise<boolean>
   /** 给这个员工的某个大脑选模型、思考等级（不写那项就是照它自己的设置）；下一句起生效。 */
   setBrainSetting(id: string, brain: BrainId, s: { 模型?: string; 思考?: string }): Promise<void>
   /** 读员工文件夹里的一份交接要点。 */
@@ -431,9 +478,19 @@ export interface CrewdeckApi {
   setSettings(s: NotifySettings): Promise<NotifySettings>
   notificationPermission(): Promise<NotifyStatus>
   notificationAction(action: 'request' | 'settings' | 'test'): Promise<NotifyStatus>
-  /** 打开（或把已有的叫到前面）单独的设置窗口；带页签会切到「模型接入」。 */
-  openSettings(tab?: 'provider'): Promise<void>
+  /** 打开或唤起设置窗口，可直达「大脑接入」、「额度」或「技能与插件」。 */
+  openSettings(tab?: 'provider' | 'quota' | 'skills'): Promise<void>
+  skills(): Promise<import('./skills').Catalog>
+  revealSkill(id: string): Promise<void>
+  requestSkill(id: string): Promise<void>
+  onSkillRequest(cb: (text: string) => void): () => void
+  /** 检查接入时定位到官方大脑或第三方供应商。 */
+  inspectBrain(id: BrainId, provider?: string): Promise<void>
+  /** 不传动作只读进度。升级仅允许指定一家已查到新版的大脑。 */
+  brainAccess(action?: 'check' | 'upgrade', id?: BrainId): Promise<BrainAccessRow[]>
   /** 第三方模型接入：列表、存 Key、加/删模型、测一下。 */
+  apiKeys(action: KeyAction): Promise<KeyRow[]>
+  answerKey(id: string, card: string, secret?: string): Promise<void>
   providerList(): Promise<ProviderList>
   providerSetKey(id: string, key: string): Promise<ProviderList>
   providerAddModel(id: string, name: string): Promise<ProviderList>
@@ -448,6 +505,8 @@ export interface CrewdeckApi {
   onUsageInvalidated(cb: () => void): () => void
   /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 不查（按它配置的套餐或按量）；没装的是「没装」。 */
   quota(脑: 额度脑): Promise<额度卡>
+  /** 只由在看的对话请求，主进程核实当前大脑和额度后才记一行。 */
+  noteQuota(id: string, brain: BrainId): Promise<void>
   /** 打开额度页先问一句：先画哪张卡（旧数），要不要后台去问官方程序。 */
   quotaPreview(脑: 额度脑): Promise<额度预览>
   /** 主进程认出 Codex 换号、旧数作废时叫页面撤下旧数字；返回取消订阅。 */
@@ -469,6 +528,7 @@ export const AVATAR_COLORS = ['#4f7a74', '#6b6f9a', '#8a6b55', '#7a6b8f', '#5d7f
 
 /** 总管起草、还没入职的员工。 */
 export interface DraftSummary {
+  起草于?: number
   id: string
   名字: string
   头衔: string

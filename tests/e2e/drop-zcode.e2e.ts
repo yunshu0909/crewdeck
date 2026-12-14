@@ -34,7 +34,9 @@ test('E1 老员工主脑是 zcode：能打开、换成能换成里第一个大�
   await expect(pop).toBeVisible()
   const buttons = pop.getByRole('group', { name: '用哪个大脑' }).getByRole('button')
   await expect(buttons).toHaveCount(4)
-  expect(await buttons.allInnerTexts()).toEqual(['Claude Code', 'Codex', 'DeepSeek Harness', 'Antigravity'])
+  await expect(buttons.locator('.brain-product')).toHaveText(['Claude Code', 'Codex', 'DeepSeek Harness在用', 'Antigravity'])
+  await expect(buttons.locator('.nowtag')).toHaveCount(1)
+  await expect(buttons.nth(2).locator('.nowtag')).toHaveText('在用')
   await expect(pop).not.toContainText('ZCode')
   await page.getByRole('button', { name: '大脑' }).click()
 

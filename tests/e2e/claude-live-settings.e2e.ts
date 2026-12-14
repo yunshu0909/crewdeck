@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -40,7 +40,7 @@ test('Claude Code 原会话每轮用新的模型与等级，恢复默认也不�
   await pick(page, '思考等级', 'high')
   await say(page, '新设置')
   await brain(page).click()
-  await expect(panel(page)).toContainText('实际在用 opus')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'opus' })
   await pick(page, '思考等级', '')
   await say(page, '恢复等级')
   await pick(page, '模型', '')

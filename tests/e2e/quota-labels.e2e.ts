@@ -20,7 +20,7 @@ const card = (s: Page, name: string) => s.locator('.quota-card').filter({ has: s
 async function openQuota(): Promise<Page> {
   const settings = await openSettings(L!)
   const nav = settings.locator('.sw-nav button')
-  await expect(nav).toHaveText(['用量', '额度', '模型接入', '通知', '关于'])
+  await expect(nav).toHaveText(['用量', '额度', '大脑接入', '技能与插件', 'API 密钥', '通知', '关于'])
   await settings.getByRole('button', { name: '额度', exact: true }).click()
   await expect(settings.locator('.sw-head h2')).toHaveText('额度')
   return settings

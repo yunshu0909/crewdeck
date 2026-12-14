@@ -24,7 +24,7 @@ function segments(dir: string): string[] {
 
 const segName = (n: number) => `${String(n).padStart(4, '0')}.jsonl`
 
-function parseLine(line: string): LogEntry | undefined {
+export function parseLine(line: string): LogEntry | undefined {
   try {
     const o = JSON.parse(line) as Record<string, unknown>
     if (!Number.isSafeInteger(o.序号) || (o.序号 as number) < 1 || typeof o.时间 !== 'string' || typeof o.类 !== 'string' || !('内容' in o)) return undefined
@@ -75,7 +75,7 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 分身开场?: true; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
+  extra: { 额度用完?: LogEntry['额度用完']; 交付依据?: LogEntry['交付依据']; 分身开场?: true; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
 ): LogEntry {
   const safeContent = redactDeep(content)
   const rawText = typeof content === 'string' ? content : ''
@@ -93,6 +93,8 @@ export function appendEntry(
     时间: now.toISOString(),
     类: kind,
     内容: safeContent,
+    ...(extra.额度用完 ? { 额度用完: extra.额度用完 } : {}),
+    ...(extra.交付依据 ? { 交付依据: extra.交付依据 } : {}),
     ...(extra.分身开场 ? { 分身开场: true } : {}),
     ...(extra.外部模型 ? { 外部模型: true } : {}),
     ...(extra.交接起点 !== undefined ? { 交接起点: extra.交接起点 } : {}),

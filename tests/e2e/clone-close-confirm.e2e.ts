@@ -25,7 +25,7 @@ async function start() {
   const openClone = async () => {
     await row(page, '研发员工').click()
     await page.locator('.pill').click()
-    await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '开一个分身' }).click()
+    await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '开分身' }).click()
   }
   return { ...run, profile, openClone }
 }
@@ -71,7 +71,7 @@ test('空闲分身点侧栏 × 先问一句：先不关、Esc 都不关，点关
   await expect(page.locator('.pill')).toHaveText('研发员工')
 })
 
-test('资料里的「关掉」和「关掉这个分身」也先问一句', async () => {
+test('本人和分身资料里的「关掉」都先问一句', async () => {
   const { page, profile, openClone } = await start()
   await openClone()
   await openClone()
@@ -79,7 +79,7 @@ test('资料里的「关掉」和「关掉这个分身」也先问一句', async
 
   // 分身自己的资料：关掉这个分身
   await page.locator('.pill').click()
-  await profile.getByRole('button', { name: '关掉这个分身' }).click()
+  await profile.getByRole('button', { name: '关掉 研发员工 · 3' }).click()
   const three = page.getByRole('dialog', { name: '关掉 研发员工 · 3？' })
   await expect(three).toBeVisible()
   await three.getByRole('button', { name: '关掉', exact: true }).click()

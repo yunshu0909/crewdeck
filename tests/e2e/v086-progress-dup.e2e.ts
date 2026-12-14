@@ -63,7 +63,7 @@ test('P3 干活中间只留一处：员工那段话只有正文，进度在「�
   expect(await logText(page)).not.toContain('读了首页的代码')
 })
 
-test('P8 进度行里写的报告链接：气泡里不显示这句，但交付卡照旧出、能打开', async () => {
+test('P8 进度行里写的报告链接：气泡里不显示这句，仍有可点的文字链接、不出白卡', async () => {
   const root = tmp('root')
   const state = tmp('state')
   const report = path.join(root, '报告.md')
@@ -86,10 +86,8 @@ test('P8 进度行里写的报告链接：气泡里不显示这句，但交付�
   L = await launch({ root, state })
   await L.page.locator('.row[data-emp="甲"]').click()
   await expect(L.page.locator('.log .say').last()).toHaveText('做完了。')
-  const card = L.page.locator('.card.deliver')
-  await expect(card).toHaveCount(1)
-  await expect(card).toContainText('打开报告')
-  await card.getByRole('button', { name: '打开 打开报告' }).click()
+  await expect(L.page.locator('.card.deliver')).toHaveCount(0)
+  await L.page.getByRole('link', { name: '打开报告' }).click()
   await expect(L.page.getByRole('complementary', { name: '文件卡' })).toContainText('一切正常')
 })
 

@@ -258,7 +258,7 @@ describe('复查后补的回归（员工）', () => {
     fs.writeFileSync(path.join(target, '交接', '外面的.md'), 'x')
     fs.mkdirSync(path.join(place.root, '员工'), { recursive: true })
     fs.symlinkSync(target, path.join(place.root, '员工', '链接员工'))
-    expect(detail(place, '链接员工').交接).toEqual([])
+    expect(detail(place, '链接员工')).not.toHaveProperty('交接')
   })
 })
 
@@ -270,6 +270,6 @@ describe('体检后补的回归（员工）', () => {
     const target = tempPlace().root
     fs.writeFileSync(path.join(target, '外面的.md'), 'x')
     fs.symlinkSync(target, path.join(dir, '交接'))
-    expect(detail(place, '演练员工').交接).toEqual([])
+    expect(detail(place, '演练员工')).not.toHaveProperty('交接')
   })
 })

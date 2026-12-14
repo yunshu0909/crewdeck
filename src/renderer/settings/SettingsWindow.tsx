@@ -1,27 +1,45 @@
 import { useEffect, useState } from 'react'
 import { AboutTab } from './AboutTab'
-import { ProviderTab } from './ProviderTab'
+import { AccessTab } from './AccessTab'
+import { ApiKeysTab } from './ApiKeysTab'
 import { NotifyTab } from './NotifyTab'
 import { QuotaTab } from './QuotaTab'
+import { SkillsTab } from './SkillsTab'
 import { UsageTab } from './UsageTab'
 
-// 设置窗口（像 Mac 系统设置）：左边五个分区，右边一张卡。窗口用 hiddenInset 标题栏：
+// 设置窗口（像 Mac 系统设置）：左边各分区，右边一张卡。窗口用 hiddenInset 标题栏：
 // 左栏顶上留出红绿灯的位置并作为拖动区，右边标题那一条也能拖；里面的按钮都不跟着拖。
 
 const api = window.crewdeck
 
-type Tab = 'usage' | 'quota' | 'provider' | 'notify' | 'about'
+type Tab = 'usage' | 'quota' | 'provider' | 'skills' | 'apiKeys' | 'notify' | 'about'
 
 const TABS: Array<[Tab, string]> = [
   ['usage', '用量'],
   ['quota', '额度'],
-  ['provider', '模型接入'],
+  ['provider', '大脑接入'],
+  ['skills', '技能与插件'],
+  ['apiKeys', 'API 密钥'],
   ['notify', '通知'],
   ['about', '关于']
 ]
 
 export function SettingsWindow() {
-  const [tab, setTab] = useState<Tab>(() => (window.location.hash === '#provider' ? 'provider' : 'usage'))
+  const [tab, setTab] = useState<Tab>(() => window.location.hash === '#quota' ? 'quota'
+    : window.location.hash === '#skills' ? 'skills'
+    : window.location.hash.startsWith('#provider') ? 'provider' : 'usage')
+
+  // 只清掉额度定位，让下一次“看额度”仍能触发 hashchange。大脑接入自己读取要定位的那一家。
+  useEffect(() => {
+    const locate = () => {
+      if (window.location.hash !== '#quota') return
+      setTab('quota')
+      history.replaceState(null, '', window.location.pathname)
+    }
+    locate()
+    window.addEventListener('hashchange', locate)
+    return () => window.removeEventListener('hashchange', locate)
+  }, [])
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -52,7 +70,9 @@ export function SettingsWindow() {
       <section className="sw-main">
         {tab === 'usage' && <UsageTab />}
         {tab === 'quota' && <QuotaTab />}
-        {tab === 'provider' && <ProviderTab />}
+        {tab === 'provider' && <AccessTab />}
+        {tab === 'skills' && <SkillsTab />}
+        {tab === 'apiKeys' && <ApiKeysTab />}
         {tab === 'notify' && <NotifyTab />}
         {tab === 'about' && <AboutTab />}
       </section>

@@ -1,3 +1,4 @@
+import { hasProtectedKeys, safeStream } from '../api-keys/mask'
 import { officialDraft, type HandoffRequest } from '../handoff/official'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
@@ -539,9 +540,12 @@ export class CodexBrain implements Brain {
       case 'item/commandExecution/outputDelta':
         {
           const s = this.steps.get(String(p.itemId))
-          if (s) s.输出 = (s.输出 + String(p.delta ?? '')).slice(-1_000_000)
+          const chunk = String(p.delta ?? '')
+          if (s) s.输出 = (s.输出 + chunk).slice(-1_000_000)
+          // 窗口只用最后一行。用拼好的输出判断跨分片的密钥，不把半把密钥发出去。
+          const text = hasProtectedKeys() ? safeStream(s?.输出 ?? '').trimEnd().split('\n').at(-1) : chunk
+          if (text) this.emit({ t: 'step-output', itemId: String(p.itemId), text })
         }
-        this.emit({ t: 'step-output', itemId: String(p.itemId), text: String(p.delta ?? '') })
         return
       case 'serverRequest/resolved': {
         // 它那边不等了（超时、被别处处理）：卡作废

@@ -34,10 +34,10 @@ test('P1 大脑那一行在输入框里；顶上没有大脑标签；面板里�
   await expect(page.locator('.say').last()).toHaveText('收到：你好')
   await line.click()
   const pop = page.getByRole('dialog', { name: '大脑详情' })
-  await expect(pop).toContainText('走订阅')
+  await expect(line).toHaveAttribute('data-bill', '订阅')
   await pop.getByLabel('模型').selectOption('gpt-fake-mini')
   await pop.getByLabel('思考等级').selectOption('low')
-  await expect(line).toHaveText('Codex · gpt-fake-mini · 思考低 ▾')
+  await expect(line).toContainText('Fake Mini · 低')
 })
 
 test('P2 面板里换大脑：对话里显示交接卡，点开能看交接要点原文', async () => {
@@ -58,7 +58,7 @@ test('P2 面板里换大脑：对话里显示交接卡，点开能看交接要�
   await expect(sheet).toHaveCount(0)
 })
 
-test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在访达里打开；点名字改名；「想改？跟它说」预填；Esc 收起；⌘I 开关', async () => {
+test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在访达里打开；点名字改名；「想改设定？跟它说」预填；Esc 收起；⌘I 开关', async () => {
   const { page } = await setup()
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
@@ -67,13 +67,13 @@ test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在�
   await expect(panel).toContainText('试做一件小事')
   await expect(panel).toContainText('往外发东西先问老板')
   await expect(panel.getByRole('button', { name: '在访达里打开它的文件夹' })).toBeVisible()
-  await expect(panel).toContainText('全局共用')
+  await expect(panel).not.toContainText('全局共用')
   await expect(panel).toContainText('例行任务') // 0.8.2 起资料里有「例行任务」一块
   await panel.getByRole('button', { name: '改名' }).click()
   await panel.getByLabel('新名字').fill('小甲')
   await panel.getByRole('button', { name: '保存名字' }).click()
   await expect(page.locator('.row[data-emp="甲"] .name')).toHaveText('小甲')
-  await panel.getByRole('button', { name: '想改？跟它说' }).click()
+  await panel.getByRole('button', { name: '想改设定？跟它说' }).click()
   await expect(page.getByLabel('输入框')).toHaveValue('我想改一下你的设定：')
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
@@ -100,7 +100,7 @@ test('P4 设置：侧栏底部打开单独的设置窗口；三个开关默认�
   await expect(settings.getByRole('switch', { name: '要你回的事' })).toHaveAttribute('aria-checked', 'true')
 })
 
-test('P5 找员工：⌘K 出输入框，打字过滤，回车跳到第一位；放大镜钮也能开', async () => {
+test('P5 找员工：⌘K 出输入框，打字过滤，回车跳到第一位；不再显示放大镜钮', async () => {
   const { page } = await setup()
   await page.locator('.row[data-emp="甲"]').click()
   await page.keyboard.press('Meta+K')
@@ -110,7 +110,8 @@ test('P5 找员工：⌘K 出输入框，打字过滤，回车跳到第一位；
   await box.getByLabel('找员工').press('Enter')
   await expect(page.locator('.pill')).toContainText('乙员工')
   await expect(box).toHaveCount(0)
-  await page.getByRole('button', { name: '找员工' }).click()
+  await expect(page.getByRole('button', { name: '找员工' })).toHaveCount(0)
+  await page.keyboard.press('Meta+k')
   await expect(page.getByRole('dialog', { name: '找员工' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: '找员工' })).toHaveCount(0)

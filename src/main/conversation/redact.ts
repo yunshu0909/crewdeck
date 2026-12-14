@@ -1,3 +1,4 @@
+import { maskKeys, KEY_MASK } from '../api-keys/mask'
 // 钥匙打码：所有写进员工文件夹的字都先过这里。宁可多打。
 
 export const MASK = '［已打码］'
@@ -82,13 +83,13 @@ const RULES: Rule[] = [
   // 键值（不带引号）：名字里带 key / token / secret / password 这类，后面跟 : 或 =，值 4 位以上，打到行尾的空白或分隔符。
   // 名字是用量类（tokenUsage、inputTokens……）而值是纯数字的，照留。
   [
-    /(?<![A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)[A-Za-z0-9_.-]*)["']?[ \t]*[:=][ \t]*)(?![\s"'［])([^\s"',;，；。、）]{4,})/gi,
+    /(?<![A-Za-z0-9_.-])(([A-Za-z0-9_.-]*(?:api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|pwd)[A-Za-z0-9_.-]*)["']?[ \t]*[:=][ \t]*)(?![\s"'［•])([^\s"',;，；。、）]{4,})/gi,
     (m: string, head: string, name: string, value: string) => (isUsageName(name) && /^\d+[.,]?$/.test(value) ? m : `${head}${MASK}`)
   ]
 ]
 
 export function redact(text: string): string {
-  let out = text
+  let out = maskKeys(text)
   for (const [re, to] of RULES) out = typeof to === 'string' ? out.replace(re, to) : out.replace(re, to as (...a: string[]) => string)
   return out
 }
@@ -101,6 +102,7 @@ const USAGE_KEY = {
 
 /** 字段名像钥匙时用：下面每个 4 位以上的字或数都打掉。 */
 function maskAll(v: unknown): unknown {
+  if (typeof v === 'string' && maskKeys(v).includes(KEY_MASK)) return KEY_MASK
   if ((typeof v === 'string' || typeof v === 'number') && String(v).length >= 4) return MASK
   if (Array.isArray(v)) return v.map(maskAll)
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskAll(x)]))
@@ -133,7 +135,7 @@ const LINE_LIMIT = 2000
  * 再把超长的一行换成「太长没记」，只留最后 200 行做其余打码（免得卡住窗口），最后取 40 行。
  */
 export function redactOutput(out: string, keep = 40): string {
-  const lines = out
+  const lines = maskKeys(out)
     .replace(PRIVATE_KEY, MASK)
     .split('\n')
     .slice(-200)

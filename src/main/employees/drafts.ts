@@ -15,6 +15,7 @@ import type { BrainId } from '../../shared/types'
 // Crewdeck 才把它挪进员工名册——你看的这一版就算过目了。Crewdeck 只查格式、挪文件，不替你定要不要。
 
 export interface DraftSummary {
+  起草于?: number
   id: string
   名字: string
   头衔: string
@@ -226,6 +227,7 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
   if (fixedBrief) settings.push(`── ${FIXED_BRIEF_FILE} ──\n${redact(fixedBrief)}`)
   return {
     id,
+    起草于: fs.lstatSync(dir, { throwIfNoEntry: false })?.birthtimeMs,
     名字: redact(name ?? id),
     头衔: redact(rec.config?.头衔 ?? ''),
     ...(rec.config ? { 主脑: rec.config.主脑, 能换成: allowedBrains(rec.config).filter((brain) => brain !== rec.config?.主脑), 工作目录: rec.config.工作目录 } : {}),

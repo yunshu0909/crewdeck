@@ -37,15 +37,23 @@ const clock = (iso: string): string => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-/** 对话页输入框上方「手上的活」：每件一行，点开看进度记录；没有排着/在做/等着的活时整块不出现。 */
-export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (href: string) => void }) {
-  const [收起, set收起] = useState(false)
-  const [展开, set展开] = useState<number>()
+function useClock() {
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(t)
   }, [])
+  return now
+}
+
+export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
+  tasks: TrayTask[]
+  selected?: number
+  onSelect: (id?: number) => void
+  onOpen: (href: string) => void
+}) {
+  const [收起, set收起] = useState(false)
+  const now = useClock()
   if (!tasks.length) return null
   // 主进程已经按「等你回答、卡住、被打断、在做、等员工定、排着、做完」排好，界面不再另排一套
   const sorted = tasks
@@ -65,7 +73,10 @@ export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (hr
           <span className="tray-title">{`手上的活（${sorted.length} 件）`}</span>
           {!!汇总.length && <span className="tray-stat">{汇总.map((bit, i) => <span key={i}>{i > 0 ? ' · ' : ''}{bit}</span>)}</span>}
         </div>
-        <button type="button" className="tray-toggle" onClick={() => set收起((v) => !v)} aria-expanded={!收起}>
+        <button type="button" className="tray-toggle" onClick={() => {
+          if (!收起) onSelect()
+          set收起(!收起)
+        }} aria-expanded={!收起}>
           {收起 ? '展开 ▴' : '收起 ▾'}
         </button>
       </div>
@@ -73,58 +84,26 @@ export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (hr
         <div className="tray-body">
           {sorted.map((task) => {
             const look = LOOK[task.状态]
-            const open = 展开 === task.编号
+            const open = selected === task.编号
+            const label = task.待验收 ? '待验收' : look.标签
             return (
               <div key={task.编号} className={`t-row${task.状态 === '卡住' ? ' is-bad' : task.状态 === '等你回答' ? ' is-ask' : ''}${open ? ' open' : ''}`}>
-                <div
+                <button
+                  type="button"
                   className="t-head"
-                  role="button"
-                  tabIndex={0}
                   aria-expanded={open}
-                  aria-label={`${task.标题}，${look.标签}，${open ? '收起' : '展开'}进度记录`}
-                  onClick={() => set展开(open ? undefined : task.编号)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return
-                    if (e.key !== 'Enter' && e.key !== ' ') return
-                    e.preventDefault()
-                    set展开(open ? undefined : task.编号)
-                  }}
+                  aria-label={`${task.标题}，${label}，${open ? '收起' : '展开'}进度记录`}
+                  onClick={() => onSelect(open ? undefined : task.编号)}
                 >
-                  <span className={`st-tag ${look.类}`}>{look.标签}</span>
+                  <span className={`st-tag ${look.类}${task.待验收 ? ' pending' : ''}`}>{label}</span>
                   <span className="t-name" title={task.标题}>{task.标题}</span>
-                  <span className="t-prog" title={task.进度}>{task.进度}</span>
-                  <span className="t-meta">
-                    <span className="t-helper">{task.大脑}</span>
-                    <span>{taskTime(task, now)}</span>
-                  </span>
-                  <span className="t-side">
-                    {task.验收页 && (
-                      <button
-                        type="button"
-                        className="t-verify"
-                        title={task.验收页}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onOpen(task.验收页!)
-                        }}
-                      >
-                        验收页 ↗
-                      </button>
-                    )}
-                  </span>
+                  <span className="t-meta"><span>{taskTime(task, now)}</span></span>
                   <span className="t-chev" aria-hidden="true">›</span>
-                </div>
-                {open && (
-                  <div className="t-logs">
-                    <div className="tl-box">
-                      {task.记录.length ? task.记录.map((r, i) => (
-                        <div className="tl-item" key={`${r.时间}-${i}`}>
-                          <span className="tl-time">{clock(r.时间)}</span>
-                          <span>{r.一句}</span>
-                        </div>
-                      )) : <div className="tl-item"><span className="tl-time">—</span><span>还没有进度记录</span></div>}
-                    </div>
-                  </div>
+                </button>
+                {task.待验收 && task.验收页 && (
+                  <button type="button" className="t-verify" title={task.验收页} onClick={() => onOpen(task.验收页!)}>
+                    验收
+                  </button>
                 )}
               </div>
             )
@@ -132,5 +111,42 @@ export function ProgressTray({ tasks, onOpen }: { tasks: TrayTask[]; onOpen: (hr
         </div>
       )}
     </section>
+  )
+}
+
+/** 只读进度。自动步骤和结果摘要可能不在正式记录里，单独放在标题下。 */
+export function ProgressPanel({ task, onClose, onOpen }: {
+  task: TrayTask
+  onClose: () => void
+  onOpen: (href: string) => void
+}) {
+  const now = useClock()
+  const logs = task.记录.toReversed()
+  const inLog = logs[0]?.一句 === task.进度
+  const repeatsResult = logs[0]?.一句 === `做完：${task.进度}`
+  return (
+    <aside className="progress-panel" aria-label="进度记录">
+      <div className="progress-head">
+        <div>
+          <h2>{task.标题}</h2>
+          <div className="progress-meta">{task.大脑} · {taskTime(task, now)}</div>
+          {task.验收页 && (
+            <button type="button" className="btn primary" onClick={() => onOpen(task.验收页!)}>
+              打开验收页 ↗
+            </button>
+          )}
+          {!inLog && !repeatsResult && task.进度 && <div className="t-prog">{task.进度}</div>}
+        </div>
+        <button type="button" className="round" onClick={onClose} aria-label="关闭进度记录">✕</button>
+      </div>
+      <div className="tl-box">
+        {logs.length ? logs.map((r, i) => (
+          <div className="tl-item" key={`${r.时间}-${logs.length - i}`}>
+            <time className="tl-time">{clock(r.时间)}</time>
+            <span className={i === 0 && inLog ? 't-prog' : undefined}>{r.一句}</span>
+          </div>
+        )) : <div className="tl-item">还没有进度记录</div>}
+      </div>
+    </aside>
   )
 }

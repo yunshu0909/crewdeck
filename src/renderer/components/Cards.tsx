@@ -355,26 +355,16 @@ export function RawSteps({ steps }: { steps: LogEntry[] }) {
   )
 }
 
-/** 一段话里指向本机文件的链接（去重，照出现的先后）。 */
-export function localLinks(text: string): Array<{ href: string; 名字: string }> {
-  const out = new Map<string, string>()
+/** 先按本机路径去重，再限制网页卡数量。正文里的普通文档不占名额。 */
+function localLinks(text: string) {
+  const out = new Map<string, { href: string; 名字: string }>()
   const inl = (xs: Inline[]) => {
     for (const x of xs) {
       if (x.t === 'link') {
         const k = linkKind(x.href)
-        // 员工明写的 [文字](路径) 才出卡；话里顺手提到的路径（自动认出来的、反引号里的）只有本机网页、PDF 出卡
-        const text = flat(x.c)
-        const named = text.trim() !== x.href.trim()
-        // 同一个文件写成路径和 file:// 网址：网址解码后再比
-        const same = (h: string) => {
-          if (!/^file:\/\//i.test(h)) return h
-          try {
-            return decodeURIComponent(new URL(h).pathname)
-          } catch {
-            return h
-          }
-        }
-        if (k.种类 === '本机' && ![...out.keys()].some((h) => same(h) === same(x.href)) && (named || /\.(html?|pdf)$/i.test(x.href.replace(/(#.*|:\d+(:\d+)?)$/, '')))) out.set(x.href, text)
+        if (k.种类 !== '本机') continue
+        const file = k.路径.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
+        if (!out.has(file)) out.set(file, { href: x.href, 名字: flat(x.c) })
       } else if (x.t === 'b' || x.t === 'i') inl(x.c)
     }
   }
@@ -385,7 +375,7 @@ export function localLinks(text: string): Array<{ href: string; 名字: string }
     else if (b.t === 'table') for (const r of [b.head, ...b.rows]) r.forEach(inl)
   }
   parseMarkdown(text).forEach(block)
-  return [...out].slice(0, 3).map(([href, 名字]) => ({ href, 名字 })) // 一句话最多三张，多了只是链接
+  return out
 }
 
 const baseName = (href: string) => {
@@ -397,13 +387,30 @@ const baseName = (href: string) => {
   }
 }
 
-/** 交付卡：员工的话里每个本机文件、本机页面一张（名字 + 文件名 +「打开」）。 */
-export function DeliveryCards(props: { text: string; onOpen: (href: string) => void }) {
-  const links = localLinks(props.text)
-  if (!links.length) return null
+/** 只有本机 .html 单独出卡。被进度或选项折掉的文档链接保留文字入口。 */
+export function DeliveryCards(props: { text: string; body: string; onOpen: (href: string) => void }) {
+  const all = localLinks(props.text)
+  if (!all.size) return null
+  const shown = props.body === props.text ? all : localLinks(props.body)
+  const links = []
+  const hidden = []
+  for (const [file, link] of all) {
+    if (/\.html$/i.test(file)) links.push(link)
+    else if (!shown.has(file)) hidden.push(link)
+  }
   return (
     <>
-      {links.map((l) => {
+      {hidden.length > 0 && (
+        <div className="hidden-links">
+          {hidden.map(l => (
+            <a key={l.href} href={l.href} onClick={e => {
+              e.preventDefault()
+              props.onOpen(l.href)
+            }}>{l.名字 || baseName(l.href)}</a>
+          ))}
+        </div>
+      )}
+      {links.slice(0, 3).map((l) => {
         const file = baseName(l.href)
         const title = l.名字.trim() && l.名字.trim() !== l.href ? l.名字.trim() : file
         return (

@@ -35,14 +35,14 @@ test('R3/R4/R5 两个分身同时工作，各自汇报，下一轮共享刚记�
     await expect.poll(() => jobs().length).toBe(2)
     expect(new Set(jobs().map((item) => item.线程)).size).toBe(2)
     expect(new Set(jobs().map((item) => item.进程)).size).toBe(2)
-    await expect(row(first)).toContainText('正在干活')
-    await expect(row(second)).toContainText('正在干活')
+    await expect(row(first)).toContainText(/\d+ 秒/)
+    await expect(row(second)).toContainText(/\d+ 秒/)
     await screenshot('01-两个分身同时干活')
 
     fs.writeFileSync(path.join(fake.mark, '放行甲'), '')
     await row(first).click()
     await expect(page.locator('.say').last()).toHaveText('甲的材料已核完。')
-    await expect(row(second)).toContainText('正在干活')
+    await expect(row(second)).toContainText(/\d+ 秒/)
     await screenshot('02-甲汇报时乙仍在干活')
 
     fs.writeFileSync(path.join(fake.mark, '放行乙'), '')

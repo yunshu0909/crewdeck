@@ -47,11 +47,11 @@ test('P1 配 Key 自动测通；面板只列测通的；发话走这家；换 Ke
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Claude Code')
   await page.getByRole('button', { name: '大脑' }).click()
   const model = page.getByLabel('模型', { exact: true })
-  await expect(model.locator('optgroup[label="DeepSeek"] option')).toHaveCount(1)
+  await expect(model.locator('optgroup[label="第三方 · DeepSeek"] option')).toHaveCount(1)
   await model.selectOption('deepseek/deepseek-flash')
   // 第三方模型也有思考档位：照它自己的 + 这家报的几档
   const effort = page.getByLabel('思考等级', { exact: true })
-  await expect(effort.locator('option')).toHaveText(['照它自己的设置', 'low', 'high', 'max'])
+  await expect(effort.locator('option')).toHaveText(['跟随默认', '低', '高', '最高'])
   await effort.selectOption('high')
   await page.getByRole('button', { name: '大脑' }).click()
 

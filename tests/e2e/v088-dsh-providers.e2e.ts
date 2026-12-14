@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 0.8.8 DeepSeek Harness 的模型下拉按桌面版接好的供应商分组，并在原会话里切。
 let app: Launched | undefined
@@ -43,9 +43,9 @@ test('P5 面板按供应商分组：不发第一句也能看到官方、别的�
   await expect(menu(page)).toHaveAttribute('data-bill', '按量扣钱')
   await menu(page).click()
   const p = panel(page)
-  await expect(p.locator('optgroup[label="DeepSeek"]')).toHaveCount(1)
-  await expect(p.locator('optgroup[label="Other Vendor"]')).toHaveCount(1)
-  await expect(p.locator('optgroup[label="百度千帆"]')).toHaveCount(1)
+  await expect(p.locator('optgroup[label="官方"]')).toHaveCount(1)
+  await expect(p.locator('optgroup[label="第三方 · Other Vendor"]')).toHaveCount(1)
+  await expect(p.locator('optgroup[label="第三方 · 百度千帆"]')).toHaveCount(1)
   await expect(p.locator(`option[value="${qianfan}"]`)).toHaveText('DeepSeek-V4.1-Flash-1017')
   await expect(p.locator('option[value="other-vendor/other-model"]')).toHaveText('Other Model')
   expect(fake.read().filter((l) => l.类 === '一轮')).toHaveLength(0)
@@ -66,13 +66,13 @@ test('P6 选千帆发一句真的走千帆；再选回照它自己的设置走�
   await expect(p.getByLabel('模型')).toHaveValue(qianfan)
   await reply(page, '走千帆')
   await menu(page).click()
-  await expect(p).toContainText('DeepSeek Harness（百度千帆）走订阅')
-  await expect(p).toContainText('实际在用 deepseek-v4.1-flash-1017')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 脑: 'dsh', 供应商: '百度千帆', 计费: '订阅' })
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'deepseek-v4.1-flash-1017' })
   await p.getByLabel('模型').selectOption('')
   await reply(page, '走官方')
   await menu(page).click()
-  await expect(p).toContainText('DeepSeek Harness 走按量扣钱')
-  await expect(p).toContainText('实际在用 deepseek-flash')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 脑: 'dsh', 计费: '按量扣钱' })
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'deepseek-flash' })
   const turns = fake.read().filter((l) => l.类 === '一轮')
   expect(turns.map((l) => [l.供应商, l.模型])).toEqual([
     ['baiduqianfan', 'deepseek-v4.1-flash-1017'],

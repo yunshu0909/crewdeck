@@ -318,12 +318,12 @@ describe('首审补的', () => {
     expect(first).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789')
   })
 
-  it('X13 主脑是 DeepSeek、能换成 Codex 的：档案里也列出 Codex 自己存会话的地方', () => {
+  it('X13 主脑是 DeepSeek、能换成 Codex 的：资料不再附上会话路径', () => {
     const w = world()
     writeEmployee(w.place.root, '丙', goodConfig({ 名字: '丙', 主脑: 'dsh', 能换成: ['codex'], 工作目录: '{根}/项目' }), '我是丙')
     acceptGuard(w.place, '丙')
     const d = detail(w.place, '丙')
-    expect(d.文件夹外.some((x) => x.是什么.startsWith('Codex 自己存的会话记录'))).toBe(true)
+    expect(d).not.toHaveProperty('文件夹外')
   })
 
   it('X16 换完第一句被服务报错（一个字没回）：待交接还在，下一句照样带上', async () => {

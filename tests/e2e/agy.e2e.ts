@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 用例 U1～U4、U9（任务材料 cd-antigravity/计划.md）：在窗口里把演练员工换成 Antigravity，选模型和思考等级、对话、确认卡；没登录时说清怎么登。
 // 大脑是照 agy acp 格式说话的假程序（tests/fakes/fake-agy.mjs）。
@@ -42,13 +42,11 @@ test('AG1 换成 Antigravity：模型、思考等级列 agy 报的；说明写�
   await toAgy(page)
   await expect(menu(page)).toHaveAttribute('data-bill', '账号额度', BRAIN_UP)
   await menu(page).click()
-  await expect(panel(page)).toContainText('走你的 Google 账号额度（Antigravity Starter Quota）')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 计费: '账号额度', 额度档: 'Antigravity Starter Quota' })
   await expect.poll(() => values(page, '模型'), BRAIN_UP).toEqual(['', 'gemini-4-hydrogen'])
   expect(await values(page, '思考等级')).toEqual(['', 'low', 'medium', 'high', 'xhigh'])
-  // 详情里的权限说明跟主对话的实际情况一致：全开，不再写「改文件、跑命令先问你」
-  await panel(page).locator('summary').click()
-  await expect(panel(page).locator('.kv')).toContainText('全开（什么事要先问你，看它自己的说明和插件）')
-  await expect(panel(page).locator('.kv')).not.toContainText('改文件、跑命令先问你')
+  // 权限仍由下方实际启动参数与写文件行为验证。
+  await expect(panel(page).locator('details')).toHaveCount(0)
   await panel(page).getByLabel('思考等级', { exact: true }).selectOption('low')
   await say(page, '你好')
   await expect(page.locator('.say').last()).toHaveText('收到：你好', BRAIN_UP)
@@ -71,7 +69,8 @@ test('AG2 没登录：点换成 Antigravity 不换，面板写清怎么登', asy
   await expect(menu(page)).toHaveAttribute('data-bill', '订阅', BRAIN_UP)
   await menu(page).click()
   await panel(page).getByRole('button', { name: '换成 Antigravity' }).click()
-  await expect(panel(page)).toContainText('Antigravity 没登录：在终端里运行一次 agy，用 Google 账号登录，好了再换', BRAIN_UP)
+  await panel(page).getByRole('button', { name: '重新登录' }).click()
+  await expect(panel(page)).toContainText('在终端里运行一次 agy，用 Google 账号登录', BRAIN_UP)
   await expect(menu(page)).toContainText('Codex')
 })
 
@@ -95,6 +94,6 @@ test('AG4 换过去时开会话出错（不是要登录）：不换，留在原�
   await expect(menu(page)).toHaveAttribute('data-bill', '订阅', BRAIN_UP)
   await menu(page).click()
   await panel(page).getByRole('button', { name: '换成 Antigravity' }).click()
-  await expect(panel(page)).toContainText('Antigravity 开会话没成，没换：internal error: backend unavailable，请稍后再试', BRAIN_UP)
+  await expect(panel(page).locator('.brain-slot > div')).toHaveAttribute('title', 'Antigravity 开会话没成，没换：internal error: backend unavailable，请稍后再试', BRAIN_UP)
   await expect(menu(page)).toContainText('Codex')
 })

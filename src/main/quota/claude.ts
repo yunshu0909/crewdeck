@@ -1,3 +1,4 @@
+import { noteAvailableCard } from './available'
 import type { 额度卡, 额度窗口 } from '../../shared/quota'
 import { readQuotaFile, writeQuotaFile } from './store'
 
@@ -63,7 +64,10 @@ export function parseRateLimitEvent(m: unknown, at: number, prev?: Claude记录)
 export function noteClaudeRateLimit(m: unknown, at = Date.now()): void {
   try {
     const next = parseRateLimitEvent(m, at, readQuotaFile<Claude记录>(FILE))
-    if (next) writeQuotaFile(FILE, next)
+    if (next) {
+      writeQuotaFile(FILE, next)
+      noteAvailableCard('claude', claudeCard(), at)
+    }
   } catch {
     // 记不下只是页面少一份数
   }

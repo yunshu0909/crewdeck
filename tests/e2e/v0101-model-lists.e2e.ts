@@ -41,7 +41,7 @@ test('L1 出新系列：打开面板重新问就多一项；选的被下架：�
   // 关上再打开：打开时重新问
   await reopen(page, () => write([item('nova', 'claude-nova-1-0', 'Nova 1', ['low', 'high'])]))
   await expect.poll(() => values(page)).toEqual(['', 'opus', 'sonnet', 'nova'])
-  await expect(select(page).locator('option[value="nova"]')).toHaveText('nova（claude-nova-1-0）')
+  await expect(select(page).locator('option[value="nova"]')).toHaveText('Nova 1.0')
   await select(page).selectOption('nova')
   await expect.poll(() => panel(page).getByLabel('思考等级').locator('option').evaluateAll((nodes) => nodes.map((n) => (n as HTMLOptionElement).value))).toEqual(['', 'low', 'high'])
 

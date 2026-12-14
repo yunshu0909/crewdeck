@@ -28,7 +28,9 @@ test('E1 空根目录：还没有员工，建演练员工后侧栏出现、档�
 test('E2 对话、我是谁、名字、头衔里的网页代码都当文字显示，不运行', async () => {
   const root = (await import('./helpers')).tmp('root')
   const state = (await import('./helpers')).tmp('state')
-  seedEmployee(root, '演练员工', config({ 名字: `坏名字${EVIL}`.slice(0, 40), 头衔: EVIL }), `我是谁\n${EVIL}`, [
+  // 名字最多 40 字，留两段完整标签，避免截断后即使用网页方式渲染也碰不到问题。
+  const name = '<img src=x><script>__pwned=3</script>'
+  seedEmployee(root, '演练员工', config({ 名字: name, 头衔: EVIL }), `我是谁\n${EVIL}`, [
     { 序号: 1, 时间: '2026-11-27T15:00:00Z', 类: '你', 内容: '第一句' },
     { 序号: 2, 时间: '2026-11-27T15:00:05Z', 类: '员工', 内容: EVIL },
     { 序号: 3, 时间: '2026-11-27T15:00:09Z', 类: '你', 内容: '第三句' },
@@ -41,10 +43,15 @@ test('E2 对话、我是谁、名字、头衔里的网页代码都当文字显�
   await expect(page.locator('.say').last()).toHaveText(EVIL)
   await expect(page.locator('.me').nth(1)).toHaveText('第三句')
   await expect(page.getByText('这一条记录这版不认识')).toBeVisible()
+  await expect(page.locator('.pill')).toContainText(name)
   await page.locator('.pill').click()
+  await expect(page.locator('.panel .nm')).toHaveText(name)
   await expect(page.locator('.panel .ti')).toHaveText(EVIL)
   await expect(page.locator('.panel .whoami')).toContainText(EVIL)
-  expect(await page.locator('#root img, #root script').count()).toBe(0)
+  await expect(page.getByRole('button', { name: '大脑', exact: true }).getByAltText('Codex').first()).toBeVisible()
+  // 只查来自上述文字的图片、事件和脚本，即使浏览器拦住了执行也不能生成元素。
+  await expect(page.locator('img[src="x"], [onerror*="__pwned"]')).toHaveCount(0)
+  expect(await page.evaluate(() => Array.from(document.scripts).some(s => s.textContent?.includes('__pwned')))).toBe(false)
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined()
 })
 

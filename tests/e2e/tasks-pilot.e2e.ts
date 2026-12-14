@@ -63,7 +63,7 @@ async function watchRow(page: Page, employee: string): Promise<() => Promise<str
     const seen: string[] = []
     ;(window as unknown as { __rowSeen: string[] }).__rowSeen = seen
     const look = () => {
-      const text = document.querySelector(`.row[data-emp="${employee}"]`)?.textContent ?? ''
+      const text = document.querySelector(`.row[data-emp="${employee}"]`)?.getAttribute('title') ?? ''
       if (seen.at(-1) !== text) seen.push(text)
     }
     look()
@@ -72,7 +72,7 @@ async function watchRow(page: Page, employee: string): Promise<() => Promise<str
   return () => page.evaluate(() => (window as unknown as { __rowSeen: string[] }).__rowSeen.join('\n'))
 }
 
-test('边聊边派：派几件就同时做几件（不设上限），侧栏写在做的事名，主聊天继续，结果由员工汇报', async () => {
+test('边聊边派：派几件就同时做几件（不设上限），侧栏写件数和时长，主聊天继续，结果由员工汇报', async () => {
   const { page, app, a, b, fake, notices } = await start()
   await app.evaluate(() => {
     const testApi = globalThis as unknown as { __crewdeckSetFront: (value: boolean) => void }
@@ -82,7 +82,7 @@ test('边聊边派：派几件就同时做几件（不设上限），侧栏写�
   await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
   await say(page, '试派 甲读')
   await expect(page.getByLabel('待发消息')).toContainText('排队中')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做3 件：甲写一、甲写二、甲读')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('3 件 ·')
   await expect.poll(() => states(a)).toEqual(['在做', '在做', '在做'])
   await page.locator('.row[data-emp="乙"]').click()
   await expect(page.locator('.pill-name')).toHaveText('临时乙')
@@ -100,7 +100,7 @@ test('边聊边派：派几件就同时做几件（不设上限），侧栏写�
   await expect.poll(() => states(a), BACKGROUND_DONE).toEqual(['做完', '做完', '做完'])
   await expect.poll(() => states(b), BACKGROUND_DONE).toEqual(['做完'])
   await expect(page.getByText(/员工汇报：.*结果-甲/).first()).toBeVisible(BACKGROUND_DONE)
-  await expect(page.locator('.row[data-emp="甲"]')).not.toContainText('件在做')
+  await expect(page.locator('.row[data-emp="甲"]')).not.toContainText('件 ·')
   expect(JSON.stringify(logLines(a))).not.toContain('这是内部子活文字')
   expect(readNotices(notices)).not.toContain('这是内部子活文字')
 })
@@ -117,9 +117,9 @@ test('员工自行接题和静默，换大脑时后台照做，拦删除和退�
   expect(JSON.stringify(logLines(a))).not.toMatch(/这个题面只给员工|无需打扰/)
   await say(page, '试派 别自动重开')
   await expect.poll(() => states(a)).toEqual(['做完', '在做'])
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做1 件：别自动重开')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('1 件 ·')
   await page.evaluate(() => window.crewdeck.switchBrain('甲', 'codex', {}))
-  await expect(page.locator('.handoff-card')).toContainText('交接 1 件活')
+  await expect(page.locator('.handoff-card')).toHaveAttribute('title', /交接 1 件活/)
   expect(states(a)).toEqual(['做完', '在做'])
   const refusal = await page.evaluate(() => window.crewdeck.removeEmployee('甲').catch(String))
   expect(refusal).toContain('后台')
@@ -152,7 +152,7 @@ for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', fal
     await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
     await say(page, '忙时照样排队')
     await expect(page.getByLabel('待发消息')).toContainText('忙时照样排队')
-    await expect(page.locator('.row[data-emp="甲"]')).not.toContainText('件在做')
+    await expect(page.locator('.row[data-emp="甲"]')).toContainText('1 件 ·')
     expect(fs.existsSync(pending)).toBe(true)
     expect(rows(f.a)).toEqual([])
     expect(JSON.stringify(fake.read())).not.toContain('## 派活')
@@ -162,7 +162,7 @@ for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', fal
 test('普通聊天只回答当前问题时，刚完成的子活仍会补报', async () => {
   const { page, a, fake } = await start()
   await say(page, '试派 保留汇报')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做1 件：保留汇报')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('1 件 ·')
   fs.writeFileSync(path.join(fake.mark, '放行-保留汇报'), '')
   await expect.poll(() => states(a), { intervals: [30, 60] }).toEqual(['做完'])
   await say(page, '单问一句前台问题')
@@ -173,7 +173,7 @@ test('普通聊天只回答当前问题时，刚完成的子活仍会补报', as
 test('普通聊天合报两件的结果并标已交代，两件都记为已交代', async () => {
   const { page, app, a, fake, notices } = await start()
   await say(page, '试派 甲对照、乙对照')
-  await expect(page.locator('.row[data-emp="甲"]')).toContainText('在做2 件：甲对照、乙对照')
+  await expect(page.locator('.row[data-emp="甲"]')).toContainText('2 件 ·')
   for (const title of ['甲对照', '乙对照']) fs.writeFileSync(path.join(fake.mark, '放行-' + title), '')
   await expect.poll(() => states(a), { intervals: [30, 60] }).toEqual(['做完', '做完'])
   await app.evaluate(() => (globalThis as unknown as { __crewdeckSetFront(value: boolean): void }).__crewdeckSetFront(false))

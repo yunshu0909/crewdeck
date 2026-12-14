@@ -38,16 +38,31 @@ const api: CrewdeckApi = {
   noteOpened: (id, file, 指纹, 改于) => ipcRenderer.invoke('crewdeck:note-opened', id, file, 指纹, 改于),
   runtime: (id) => ipcRenderer.invoke('crewdeck:runtime', id),
   refreshModels: (id) => ipcRenderer.invoke('crewdeck:refresh-models', id),
+  sidebar: (id) => ipcRenderer.invoke('crewdeck:sidebar', id),
   progress: (id) => ipcRenderer.invoke('crewdeck:progress', id),
   answer: (id, card, a) => ipcRenderer.invoke('crewdeck:answer', id, card, a),
   pickChoice: (id, 序号, answers) => ipcRenderer.invoke('crewdeck:pick-choice', id, 序号, answers),
   stop: (id) => ipcRenderer.invoke('crewdeck:stop', id),
-  switchOptions: (id, to) => ipcRenderer.invoke('crewdeck:switch-options', id, to),
-  switchBrain: (id, to, setting) => ipcRenderer.invoke('crewdeck:switch', id, to, setting),
+  switchPreview: (id, to) => ipcRenderer.invoke('crewdeck:switch-preview', id, to),
+  switchOptions: (id, to, model) => ipcRenderer.invoke('crewdeck:switch-options', id, to, model),
+  cancelConnection: (id, request) => ipcRenderer.invoke('crewdeck:cancel-connection', id, request),
+  switchBrain: (id, to, setting, request) => ipcRenderer.invoke('crewdeck:switch', id, to, setting, request),
   setBrainSetting: (id, brain, s) => ipcRenderer.invoke('crewdeck:brain-setting', id, brain, s),
   handoff: (id, file) => ipcRenderer.invoke('crewdeck:handoff', id, file),
   settings: () => ipcRenderer.invoke('crewdeck:settings'),
   openSettings: (tab) => ipcRenderer.invoke('crewdeck:open-settings', tab),
+  skills: () => ipcRenderer.invoke('crewdeck:skills'),
+  revealSkill: (id) => ipcRenderer.invoke('crewdeck:reveal-skill', id),
+  requestSkill: (id) => ipcRenderer.invoke('crewdeck:request-skill', id),
+  onSkillRequest: (cb) => {
+    const fn = (_e: unknown, text: string) => cb(text)
+    ipcRenderer.on('crewdeck:skill-request', fn)
+    return () => ipcRenderer.removeListener('crewdeck:skill-request', fn)
+  },
+  inspectBrain: (id, provider) => ipcRenderer.invoke('crewdeck:inspect-brain', id, provider),
+  brainAccess: (action, id) => ipcRenderer.invoke('crewdeck:brain-access', action, id),
+  apiKeys: action => ipcRenderer.invoke('crewdeck:api-keys', action),
+  answerKey: (id, card, secret) => ipcRenderer.invoke('crewdeck:answer-key', id, card, secret),
   providerList: () => ipcRenderer.invoke('crewdeck:provider-list'),
   providerSetKey: (id, key) => ipcRenderer.invoke('crewdeck:provider-set-key', id, key),
   providerAddModel: (id, name) => ipcRenderer.invoke('crewdeck:provider-add-model', id, name),
@@ -62,6 +77,7 @@ const api: CrewdeckApi = {
     return () => ipcRenderer.removeListener('crewdeck:usage-invalidated', fn)
   },
   quota: (脑) => ipcRenderer.invoke('crewdeck:quota', 脑),
+  noteQuota: (id, brain) => ipcRenderer.invoke('crewdeck:note-quota', id, brain),
   quotaPreview: (脑) => ipcRenderer.invoke('crewdeck:quota-preview', 脑),
   onQuotaInvalid: (cb) => {
     const fn = (_e: unknown, 脑: 额度脑) => cb(脑)

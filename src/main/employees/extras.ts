@@ -1,4 +1,3 @@
-import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types'
@@ -62,13 +61,4 @@ export function parseSoftware(raw: unknown): { 值?: Software[]; 问题: string[
     out.push({ 名字: o.名字.trim(), 在哪: o.在哪.trim() })
   }
   return { 值: out, 问题: [] }
-}
-
-/** 档案里：每样要装的软件装没装（看那个位置在不在）。 */
-export function softwareStatus(list: Software[] | undefined, home = os.homedir()): Array<Software & { 装了: boolean }> | undefined {
-  if (!list) return undefined
-  return list.map((s) => {
-    const where = s.在哪.startsWith('~/') ? path.join(home, s.在哪.slice(2)) : s.在哪
-    return { ...s, 装了: path.isAbsolute(where) && fs.existsSync(where) }
-  })
 }

@@ -65,6 +65,10 @@ if (argv.includes('--print') || (argv.includes('-p') && argv.includes('json'))) 
     }
     if (m.type === 'user') {
       init()
+      const fault = process.env.FAKE_PROVIDER_TURN_ERROR_FILE
+      if (fault && process.env.ANTHROPIC_BASE_URL && fs.existsSync(fault)) {
+        return out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: fs.readFileSync(fault, 'utf8') })
+      }
       const id = `msg_${crypto.randomUUID().slice(0, 8)}`
       out({ type: 'assistant', session_id: session, message: { id, role: 'assistant', model: native, content: [{ type: 'text', text: '收到' }] } })
       out({ type: 'result', subtype: 'success', is_error: false, session_id: session, result: '' })

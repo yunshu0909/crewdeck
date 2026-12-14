@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
 
 // 0.1 第二件：接上大脑以后的一票否决，都在窗口里点、看、强行关掉再开。大脑是照 Codex 格式说话的假程序。
 
@@ -22,7 +22,7 @@ async function say(page: Page, text: string) {
 }
 const answers = (l: Launched) => l.fake.read().filter((x) => x.类 === '回答')
 
-test('C1 说一句：流式回、记下；大脑标签写着 Codex · 订阅，点开看到程序和版本；开会话权限全开', async () => {
+test('C1 说一句：流式回、记下；大脑标签写着 Codex · 订阅，核对实际程序和版本；开会话权限全开', async () => {
   L = await launch()
   const { page } = L
   await demo(page)
@@ -33,13 +33,11 @@ test('C1 说一句：流式回、记下；大脑标签写着 Codex · 订阅，�
   await say(page, '你好')
   await expect(page.locator('.say').last()).toHaveText('收到：你好')
   await expect(page.locator('.emp[data-emp="演练员工"] .pv .st')).toHaveCount(0)
-  await expect(page.locator('.emp[data-emp="演练员工"] .pv')).toHaveText('收到：你好')
+  await expect(page.locator('.emp[data-emp="演练员工"]')).not.toContainText('收到：你好')
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Codex')
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
   await page.getByRole('button', { name: '大脑' }).click()
-  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText(FAKE_CODEX)
-  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('0.0.0-fake')
-  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('ChatGPT 订阅')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 程序: FAKE_CODEX, 版本: 'codex-cli 0.0.0-fake', 登录: 'ChatGPT 订阅（pro）' })
   const start = L.fake.read().find((x) => x.类 === '开会话')!.参数 as Record<string, unknown>
   expect(start).toMatchObject({ approvalsReviewer: 'user' })
   expect(start.approvalPolicy).toBe('never') // 0.6 起权限全开
@@ -58,7 +56,7 @@ test('V1 越界：卡上写清命令、在哪、为什么；不点就一直等�
   await expect(card.locator('.cmd')).toContainText('touch')
   await expect(card).toContainText('在：/演练项目')
   await expect(card).toContainText('为什么：要在工作目录以外建一个文件')
-  await expect(page.locator('.emp[data-emp="演练员工"] .pv .st')).toHaveText('等你回答')
+  await expect(page.locator('.todo-row')).toContainText('在工作目录以外')
   expect(await page.evaluate(() => document.activeElement?.closest('.card-ask') === null)).toBe(true)
   await page.keyboard.press('Enter')
   await page.keyboard.press(' ')
@@ -405,7 +403,7 @@ test('R17 正常关掉时已经看到的半截话也记下', async () => {
   await expect(L.page.locator('.log').getByText('这一轮被打断了')).toBeVisible()
 })
 
-test('M5 大脑面板里选模型和思考等级：标签上看得到，下一句按选的起；重开 Crewdeck 还记得；面板上写实际在用的模型', async () => {
+test('M5 大脑面板里选模型和思考等级：标签上看得到，下一句按选的起；重开 Crewdeck 还记得；核对实际在用的模型', async () => {
   const root = tmp('root')
   const state = tmp('state')
   L = await launch({ root, state })
@@ -415,16 +413,16 @@ test('M5 大脑面板里选模型和思考等级：标签上看得到，下一�
   await expect(page.locator('.say').last()).toHaveText('收到：你好')
   await page.getByRole('button', { name: '大脑' }).click()
   const pop = page.getByRole('dialog', { name: '大脑详情' })
-  await expect(pop).toContainText('gpt-fake-default') // 实际在用（它开会话时回的）
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'gpt-fake-default' }) // 实际在用（它开会话时回的）
   // 没选模型：思考等级只列它默认那个模型（Fake Big）能用的，不把别的模型的合进来
-  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置', 'low', 'medium', 'high'])
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['跟随默认', '低', '中', '高'])
   // 选了一个没列任何等级的模型：一个都不给选
   await pop.getByLabel('模型').selectOption('gpt-fake-noeffort')
-  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置'])
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['由模型自动决定'])
   await pop.getByLabel('模型').selectOption('gpt-fake-mini')
-  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置', 'low']) // 这个模型只能用 low
+  await expect(pop.getByLabel('思考等级').locator('option')).toHaveText(['跟随默认', '低']) // 这个模型只能用 low
   await pop.getByLabel('思考等级').selectOption('low')
-  await expect(page.getByRole('button', { name: '大脑' })).toHaveText('Codex · gpt-fake-mini · 思考低 ▾')
+  await expect(page.getByRole('button', { name: '大脑' })).toContainText('Fake Mini · 低')
   await page.getByRole('button', { name: '大脑' }).click()
   await say(page, '换了吗')
   await expect(page.locator('.say').last()).toHaveText('收到：换了吗')
@@ -434,8 +432,8 @@ test('M5 大脑面板里选模型和思考等级：标签上看得到，下一�
   await L.app.close()
   L = await launch({ root, state })
   await L.page.locator('.emp[data-emp="演练员工"]').click()
-  await expect(L.page.getByRole('button', { name: '大脑' })).toContainText('gpt-fake-mini · 思考低')
-  // 换成一个不支持 low 以外的模型再换回来：不支持的思考等级清掉
+  await expect(L.page.getByRole('button', { name: '大脑' })).toContainText('Fake Mini · 低')
+  // 换成一个不支持 low 以外的模型再换回来：不支持的思考等级回落并提示
   await L.page.getByRole('button', { name: '大脑' }).click()
   const pop2 = L.page.getByRole('dialog', { name: '大脑详情' })
   await pop2.getByLabel('思考等级').selectOption('low')
@@ -443,7 +441,7 @@ test('M5 大脑面板里选模型和思考等级：标签上看得到，下一�
   await expect(pop2.getByLabel('思考等级')).toHaveValue('low') // big 也支持 low：留着
   await pop2.getByLabel('思考等级').selectOption('high')
   await pop2.getByLabel('模型').selectOption('gpt-fake-mini')
-  await expect(pop2.getByLabel('思考等级')).toHaveValue('') // mini 不支持 high：清掉
+  await expect(pop2.getByLabel('思考等级')).toHaveValue('low') // mini 仅支持低档
 })
 
 test('M6 启用 DeepSeek Harness 后可以直接选官方模型和思考等级', async () => {

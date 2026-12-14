@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'electron-vite'
 
@@ -5,6 +6,14 @@ import { defineConfig } from 'electron-vite'
 // 扫库单独一个入口：打包后 out/main/usageScan.js 要在，父进程扫库时 fork 它。
 export default defineConfig({
   main: {
+    plugins: [{
+      name: 'crewdeck-keychain',
+      writeBundle() {
+        if (process.platform !== 'darwin') return
+        execFileSync('/usr/bin/clang', ['-fobjc-arc', '-framework', 'Foundation', '-framework', 'Security',
+          'src/main/native/api-keys.m', '-o', 'out/main/crewdeck-keychain'])
+      }
+    }],
     build: {
       rollupOptions: {
         input: { index: 'src/main/index.ts', usageScan: 'src/main/usage/scan-process.ts', usagePage: 'src/main/usage/page-process.ts' }

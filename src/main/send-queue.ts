@@ -136,6 +136,11 @@ export class SendQueue {
     }
   }
 
+  /** 与待发队列使用同一条未答问题，避免把后来的进度当成题面。 */
+  get questionSeq(): number | undefined {
+    return this.data.question
+  }
+
   get waiting(): boolean {
     return this.data.question !== undefined
   }

@@ -1,3 +1,5 @@
+import { restrictedTask } from '../continuity/sharing'
+import { projectAt } from '../continuity/project'
 import fs from 'node:fs'
 import path from 'node:path'
 import { employeeIdentity } from '../brains/current'
@@ -53,6 +55,7 @@ export interface TaskReport {
 }
 
 export interface TaskTurn {
+  restricted?: boolean
   ref: EmployeeTasks
   origin: Origin
   writable: boolean
@@ -158,7 +161,7 @@ export class TaskScheduler {
     if (!this.live(ref)) throw new Error('员工已换')
     const book = structuredClone(ref.book)
     const result = change(book)
-    writeBook(ref.target.dir, book)
+    writeBook(ref.target.dir, book, ref.book)
     ref.book = book
     ref.storageBlocked = false
     ref.recoveryPending = false
@@ -253,13 +256,21 @@ export class TaskScheduler {
     // 重启记录还存不下：这次只告诉员工存储出了问题，别按磁盘上还不成立的状态安排续做
     if (ref.recoveryPending) return '后台活的重启记录暂时存不下：这次先不接后台活的稿件，等存储恢复再说'
     const tasks = ref.book.活.filter((task) => isOpen(task) || task.未交代 || task.状态 === '被打断' || this.undelivered(task))
+    // 限用任务尚在排队或运行时不作无关轮次的背景。需要转达时，普通追问与内部汇报同样限用。
+    const visible = tasks.filter(task => {
+      if (!restrictedTask(task)) return true
+      if (!needsEmployee(task)) return false
+      if (turn.origin === 'internal' && !this.undelivered(task) && !task.未交代 && task.状态 !== '被打断') return false
+      turn.restricted = true
+      return true
+    })
     const notes = [...ref.notes]
     turn.delivered = {
       notes,
-      tasks: tasks.filter(needsEmployee).map((task) => ({ uuid: task.UUID, step: task.子轮 }))
+      tasks: visible.filter(needsEmployee).map((task) => ({ uuid: task.UUID, step: task.子轮 }))
     }
-    if (!tasks.length && !notes.length) return ''
-    const lines = tasks.map((t) => [
+    if (!visible.length && !notes.length) return ''
+    const lines = visible.map((t) => [
       `「${t.标题}」${t.状态}（编号 ${t.编号}，只在稿件里用，对老板说事名）`,
       t.目录 && `目录 ${t.目录}`,
       t.大脑 && `交给 ${brainName(t.大脑)}`,
@@ -417,7 +428,16 @@ export class TaskScheduler {
           try { writtenAt = fs.statSync(path.join(ref.target.dir, POSTS, submitted.file)).mtime.toISOString() } catch { /* 用现在 */ }
           // 已交代记收轮这一刻：员工常先写稿再说汇报，记稿件时刻会让老板中途插话就提前收起
           const at = draft.操作 === '已交代' ? new Date().toISOString() : writtenAt
-          const task = this.edit(ref, (book) => applyDraft(book, draft, ++this.order, turn.origin === 'internal', at))
+          const task = this.edit(ref, (book) => {
+            const row = applyDraft(book, draft, ++this.order, turn.origin === 'internal', at, ref.target.work)
+            const receipt = draft.操作 === '已交代'
+            if ((turn.restricted && !receipt) || (turn.origin !== 'user' && draft.操作 === '派出')) {
+              if (turn.restricted) row.接续限用 = true
+              delete row.接续项目
+              delete row.接续共享
+            }
+            return row
+          })
           if (draft.操作 === '撤掉') {
             if (task.停止) this.runner.stop(task.UUID)
             else wakeFor.push(task.UUID)
@@ -551,6 +571,7 @@ export class TaskScheduler {
     if (!ref.book.活.some(current)) return undefined
     return this.edit(ref, (book) => {
       const lines = book.活.filter(current).map((task) => {
+        if (restrictedTask(task)) turn.restricted = true
         task.卡住复查!.已发起 = true
         const completion = book.活.findLast((other) => other.状态 === '做完' && other.结果 && !other.推断 &&
           other.接替?.编号 === task.编号 && other.接替.子轮 === task.子轮)
@@ -708,6 +729,7 @@ export class TaskScheduler {
       update((t) => {
         t.状态 = '在做'
         t.实际大脑 = queued.大脑 ?? target.brain
+        if (t.接续项目 && projectAt(queued.目录 ?? target.work)?.key !== t.接续项目) delete t.接续项目
         noteStage(t, '在做')
       })
       clearVerdict(target.dir, uuid)

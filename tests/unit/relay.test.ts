@@ -303,10 +303,17 @@ describe('带话：体检后补的', () => {
     await until(() => kinds('甲').includes('标记:结束'))
     const rt = (relay as unknown as { rt: Map<string, { brain: unknown; turnOpen: boolean }> }).rt.get('甲')!
     const handler = (relay as unknown as { onEvent: (id: string, b: unknown, e: unknown) => void }).onEvent.bind(relay)
-    rt.turnOpen = true
+    // 再开一个真实的公开回合，保密答案在这一轮仍需打码。笔记直到结束才落盘。
+    await relay!.send('甲', '越界')
+    await until(() => lastCard(dirs['甲']!)?.状态 === '等你')
     handler('甲', rt.brain, { t: 'say', itemId: 'm', text: '记住：口令是 SyntheticPin55\n进度：用 SyntheticPin55 登录了' })
+    relay!.answer('甲', lastCard(dirs['甲']!).卡, { 允许: false })
+    await until(() => kinds('甲').filter(e => e === '标记:结束').length === 2)
     const mem = fs.readFileSync(path.join(dirs['甲']!, '记忆', 'MEMORY.md'), 'utf8') + fs.readFileSync(path.join(dirs['甲']!, '工作记录', '记录.md'), 'utf8')
+    expect(mem).toContain('口令是')
+    expect(mem).toContain('登录了')
     expect(mem).not.toContain('SyntheticPin55')
+    rt.turnOpen = true
     const f = path.join(dirs['甲']!, '对话', '0001.jsonl')
     fs.chmodSync(f, 0o444)
     try {

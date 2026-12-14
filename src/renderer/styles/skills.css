@@ -1,0 +1,30 @@
+.tool-body, .tool-reader { font-size: 13px; padding-top: 10px; }
+.tool-head { justify-content: space-between; padding-bottom: 12px; }
+.tool-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.tool-tabs button, .tool-users span { border-radius: 8px; background: var(--bubble); padding: 5px 12px; }
+.tool-tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.tool-list { overflow-y: auto; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 14px; }
+.tool-list li { position: relative; display: flex; align-items: center; gap: 12px; padding: 11px 14px; color: var(--text3); }
+.tool-list li + li { border-top: 1px solid var(--border); }
+.tool-list li:hover { background: var(--hover); }
+.tool-summary { flex: 1; min-width: 0; text-align: left; }
+.tool-summary::after { content: ''; position: absolute; inset: 0; }
+.tool-summary b, .tool-summary span { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.tool-summary small { color: var(--text2); font-size: 11px; padding: 2px 5px; background: var(--bubble); border-radius: 6px; margin-left: 6px; }
+.tool-summary b { display: inline-block; max-width: 100%; vertical-align: middle; color: var(--text); font-size: 14px; }
+.tool-summary span { margin-top: 3px; color: var(--text2); font-size: 12px; }
+.tool-status { overflow-wrap: anywhere; flex: none; max-width: 53%; font-size: 12px; display: grid; justify-items: end; text-align: right; gap: 3px; color: var(--accent); }
+.tool-request, .tool-head button { color: var(--accent); font-weight: 600; font-size: 12px; }
+.tool-request { position: relative; width: fit-content; align-self: flex-start; }
+.tool-request:hover, .tool-head button:hover { text-decoration: underline; }
+.tool-reader { overflow-wrap: anywhere; user-select: text; gap: 12px; }
+.tool-reader > * { flex-shrink: 0; }
+.tool-reader h2 { margin: 0; font-size: 20px; }
+.tool-states { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.tool-states div { font-size: 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); padding: 10px; text-align: center; }
+.tool-states b { display: block; margin-bottom: 4px; }
+.tool-states .lack { background: var(--bad-soft); color: var(--bad); }
+.tool-states .muted { background: var(--bubble); color: var(--text2); }
+.tool-users { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--text2); }
+.tool-users span { color: var(--text); }
+.tool-reader pre { white-space: pre-wrap; font: inherit; line-height: 1.65; margin: 0; padding: 16px; border-radius: 12px; border: 1px solid var(--border); }

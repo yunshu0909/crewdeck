@@ -122,9 +122,7 @@ test('三家大脑所有人都能用：名单里没写 Claude Code 也能点过�
   await brain(instance.page).click()
   await instance.page.locator('.pill').click()
   const profile = instance.page.getByRole('complementary', { name: '员工资料' })
-  await expect(profile).toContainText('可选大脑')
-  await expect(profile).toContainText('DeepSeek Harness')
-  await expect(profile).toContainText('Claude Code')
+  await expect(profile).not.toContainText('可选大脑')
 })
 
 

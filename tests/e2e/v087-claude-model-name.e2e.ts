@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
-// Claude Code 的模型在输入框那一行和面板里，除了简称也写出它开会话时报的实际版本
+// Claude Code 的模型在输入框那一行和面板里，显示人话简称和实际版本
 
 let app: Launched | undefined
 test.afterEach(async () => {
@@ -35,34 +35,34 @@ async function say(page: Page, text: string) {
   await expect(page.locator('.say').last()).toHaveText('收到：' + text)
 }
 
-test('P1 选着简称也看得到全名，实际选的还是简称', async () => {
+test('P1 选着简称也看得到版本，实际选的还是简称', async () => {
   const { page, fake } = await setup({ FAKE_CLAUDE_REPORT_MODEL: 'claude-fable-5-2' })
   await pick(page, 'fable')
   await say(page, '你好')
-  await expect(brain(page)).toContainText('Claude Code · fable（claude-fable-5-2）')
+  await expect(brain(page)).toContainText('Fable 5.2')
   await brain(page).click()
   const select = panel(page).getByLabel('模型', { exact: true })
   await expect(select).toHaveValue('fable')
-  await expect(select.locator('option[value="fable"]')).toHaveText('fable（claude-fable-5-2）')
-  await expect(panel(page)).toContainText('实际在用 claude-fable-5-2')
+  await expect(select.locator('option[value="fable"]')).toHaveText('Fable 5.2')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'claude-fable-5-2' })
   const turn = fake.read().filter((row) => row.类 === '一轮').at(-1)
   expect(turn?.模型).toBe('fable')
 })
 
-test('P2 没选模型也先简称后全名，下拉选中项也看得到', async () => {
+test('P2 没选模型也显示简称和版本，下拉选中项也看得到', async () => {
   const { page } = await setup({ FAKE_CLAUDE_REPORT_MODEL: 'claude-fable-5-2' })
   await say(page, '你好')
-  await expect(brain(page)).toContainText('Claude Code · fable（claude-fable-5-2）')
+  await expect(brain(page)).toContainText('Fable 5.2')
   await brain(page).click()
   const select = panel(page).getByLabel('模型', { exact: true })
   await expect(select).toHaveValue('')
-  await expect(select.locator('option[value=""]')).toHaveText('照它自己的设置 · fable（claude-fable-5-2）')
+  await expect(select.locator('option[value=""]')).toHaveText('跟随默认 · Fable 5.2')
 })
 
 test('P3 它还没报过实际模型时不编版本号', async () => {
   const { page } = await setup()
   await pick(page, 'fable')
-  await expect(brain(page)).toContainText('Claude Code · fable')
+  await expect(brain(page)).toContainText('Fable')
   await expect(brain(page)).not.toContainText('（')
 })
 test('P4 带日期的官方型号在默认窗口和窄窗口都完整显示，不截掉版本', async () => {
@@ -72,7 +72,7 @@ test('P4 带日期的官方型号在默认窗口和窄窗口都完整显示，�
   await l.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1100, 760))
   await pick(page, 'haiku')
   await say(page, '你好')
-  await expect(brain(page)).toContainText('haiku（claude-haiku-4-5-20251001）')
+  await expect(brain(page)).toContainText('Haiku 4.5')
   // 输入的标签在框里要能看全：没有横向溢出
   const overflow = async () => page.evaluate(() => {
     const el = document.querySelector('.brain') as HTMLElement

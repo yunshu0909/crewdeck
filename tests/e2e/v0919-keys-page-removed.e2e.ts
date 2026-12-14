@@ -62,7 +62,7 @@ test('K1 设置左栏没有键盘页；⌘1～⌘9、⌘K、⌘N、⌘I、⌘,�
   await page.keyboard.up('Meta')
   const settings = await wait
   await settings.waitForSelector('.sw-win')
-  await expect(settings.locator('.sw-nav button')).toHaveText(['用量', '额度', '模型接入', '通知', '关于'])
+  await expect(settings.locator('.sw-nav button')).toHaveText(['用量', '额度', '大脑接入', '技能与插件', 'API 密钥', '通知', '关于'])
   await expect(settings.getByRole('button', { name: '键盘', exact: true })).toHaveCount(0)
   await expect(settings.locator('.sw-main')).toContainText('用量')
   await settings.close()

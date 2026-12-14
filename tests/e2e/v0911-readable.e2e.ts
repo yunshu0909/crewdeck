@@ -173,7 +173,7 @@ test('R1～R10 对话里的话：圆点、缩进、行高、段距、列表、�
   expect(await say.locator('.table-wrap').evaluate((el) => getComputedStyle(el).overflowX)).toBe('auto')
 
   // 文件卡（不在 .log 里）：没有圆点、padding 还是原来的 0
-  await page.locator('.card.deliver').first().getByRole('button', { name: /打开/ }).click()
+  await page.locator('.log').getByRole('link', { name: '说明.md', exact: true }).click()
   const card = page.getByRole('complementary', { name: '文件卡' })
   await expect(card).toContainText('说明.md')
   const fc = card.locator('.fc-body .say.md').first()
@@ -558,7 +558,7 @@ test('R16 深色：圆点、灰字跟深色变量；文件卡和我说的话照�
   expect(await page.locator('.steps').evaluate((el) => getComputedStyle(el).color)).toBe(await colorVar(page, '--text3'))
   expect(await page.locator('.me').first().evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await colorVar(page, '--me'))
 
-  await page.locator('.card.deliver').first().getByRole('button', { name: /打开/ }).click()
+  await page.locator('.log').getByRole('link', { name: '说明.md', exact: true }).click()
   const fc = page.getByRole('complementary', { name: '文件卡' }).locator('.fc-body .say.md').first()
   await expect(fc).toBeVisible()
   expect(await fc.evaluate((el) => getComputedStyle(el).paddingLeft)).toBe('0px')

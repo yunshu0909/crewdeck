@@ -40,16 +40,14 @@ describe('研发员工要的两样', () => {
     expect(envFor(cfg, 'claude', { ...base, SHIPWRIGHT_HOME: '/elsewhere' }, '/home/me')).toEqual({ PATH: '/usr/bin' })
   })
 
-  it('D3 要装的软件：档案里列出名字、在哪、装没装；写错了算设置有问题', () => {
+  it('D3 要装的软件：只保留配置、不查安装路径；写错了算设置有问题', () => {
     const place = tempPlace()
     const there = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'))
     writeEmployee(place.root, '研发', JSON.parse(cfgWith({ 要装的软件: [{ 名字: 'Shipwright', 在哪: there }, { 名字: '别的', 在哪: '/nope/x' }] })))
     acceptGuard(place, '研发')
     const d = detail(place, '研发')
-    expect(d.要装的软件).toEqual([
-      { 名字: 'Shipwright', 在哪: there, 装了: true },
-      { 名字: '别的', 在哪: '/nope/x', 装了: false }
-    ])
+    expect(d).not.toHaveProperty('要装的软件')
+    expect(d.配置?.要装的软件?.[0]?.名字).toBe('Shipwright')
     writeEmployee(place.root, '坏的', JSON.parse(cfgWith({ 要装的软件: [{ 名字: 1 }] })))
     writeEmployee(place.root, '相对', JSON.parse(cfgWith({ 要装的软件: [{ 名字: 'x', 在哪: './工具' }] })))
     expect(list(place).find((e) => e.id === '坏的')!.问题.join('')).toMatch(/要装的软件/)

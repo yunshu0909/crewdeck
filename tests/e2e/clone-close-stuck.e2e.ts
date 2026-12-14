@@ -47,7 +47,7 @@ async function start() {
   await row(page, '研发员工').click()
   await page.locator('.pill').click()
   await page.getByRole('complementary', { name: '员工资料' }).getByRole('region', { name: '分身' })
-    .getByRole('button', { name: '开一个分身' }).click()
+    .getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('研发员工 · 2')
   return place
 }

@@ -1,61 +1,20 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import type { DraftSummary, EmployeeSummary } from '../../shared/types'
-import type { DoingParts } from './Timeline'
-import { Avatar, type AvState } from './Avatar'
+import type { DraftSummary, EmployeeSummary, SidebarAction } from '../../shared/types'
+import { since } from './Timeline'
+import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
+import { actionsFor, rowStatus, useSidebarInfo, workload } from './sidebarModel'
 
-// 侧栏（设计规范 7.1）：直接坐在窗口底色上。顶上右边加号；总管在最上（大头像居中）；
-// 员工照入职先后排，每行头像 + 名字 + 一句话，有状态先写加粗的状态词。
-
-export interface RowStatus {
-  /** 加粗的状态词（正在干活、等你回答、等你入职、出错了……）。 */
-  st?: string
-  text: string
-  /** 正在干活时后面那截「第 N 步（已经 N 秒）」：不省略，命令太长只省略 text。 */
-  tail?: string
-  bad?: boolean
-  av: AvState
-  /** 鼠标放上去看的全文（后台在做的事名）。 */
-  full?: string
-}
-
-/** 一个员工这会儿在侧栏写什么（状态词先到先得，见 0.8 计划 v08-look）。doing 是正在干的那一步。 */
-export function rowStatus(e: EmployeeSummary, doing: DoingParts | undefined, drafts: DraftSummary[]): RowStatus {
-  const last = e.最后?.一句 ?? e.头衔
-  if (e.问题.length) return { st: '设置有问题', text: e.问题[0]!, bad: true, av: 'error' }
-  if (e.核对.状态 === '新来的') return { st: '等你看一眼', text: e.头衔, av: 'asking' }
-  if (e.核对.状态 === '改过') return { st: '设定被改了', text: e.核对.变化.map((c) => c.文件).join('、'), av: 'asking' }
-  // 员工本人在忙时，后台在做的事也留着：放在后面，鼠标放上去看全名
-  const bg = e.后台在做?.length ? { tail: `后台 ${e.后台在做.length} 件`, full: e.后台在做.join('\n') } : {}
-  if (e.状态 === '在看后台的活') return { st: e.状态, text: e.后台在做?.join('、') ?? '', av: 'working', ...(bg.full ? { full: bg.full } : {}) }
-  if (e.状态 === '在干活') return { st: doing?.st ?? '正在干活', text: doing?.what ?? '', ...(doing?.tail ? { tail: doing.tail } : {}), ...bg, ...(doing?.tail && bg.tail ? { tail: `${doing.tail} · ${bg.tail}` } : {}), av: 'working' }
-  if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { st: '等你回答', text: last, av: 'asking', ...bg }
-  if (e.结果?.结果 === '出错停住') return { st: '出错了', text: e.结果.一句 ?? '', bad: true, av: 'error' }
-  const ready = e.总管 ? drafts.filter((d) => d.出卡 ?? !d.问题.length) : []
-  if (ready.length) return { st: '等你入职', text: ready.map((d) => d.名字).join('、'), av: 'asking' }
-  if (e.后台活) {
-    const names = e.后台在做 ?? []
-    const rest = e.后台活 - names.length
-    // 件数在前，名字截断也看得出几件；鼠标放上去看全名
-    if (!names.length) return { st: '排着', text: `${e.后台活} 件`, av: 'idle', full: `${e.后台活} 件排着，还没开工` }
-    const text = `${names.length} 件：${names.join('、')}` + (rest > 0 ? `，${rest} 件排着` : '')
-    return { st: '在做', text, av: 'working', full: names.join('\n') + (rest > 0 ? `\n还有 ${rest} 件排着` : '') }
-  }
-  return { text: last, av: 'idle' }
-}
-
-const Plus = () => (
-  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-    <path d="M8 3v10M3 8h10" />
-  </svg>
-)
-
-function Preview({ s }: { s: RowStatus }) {
+function BusyTime({ work, clone }: { work: ReturnType<typeof workload>; clone?: boolean }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const ms = work.start ? Math.max(0, now - work.start) : 0
   return (
-    <span className={`pv${s.bad ? ' bad' : ''}`} {...(s.full ? { title: s.full } : {})}>
-      {s.st && <b className="st">{s.st}</b>}
-      <span className="what">{s.text}</span>
-      {s.tail && <span className="tail">{s.text ? ' · ' : ''}{s.tail}</span>}
+    <span className={`busy-meta${ms > 7200000 ? ' long' : ''}`}>
+      <i />{!clone && `${work.count} 件 · `}{work.start ? since(ms).replace('分钟', '分') : '—'}
     </span>
   )
 }
@@ -66,12 +25,7 @@ export function Sidebar(props: {
   onSelect: (id: string) => void
   closingClone?: string
   onCloseClone?: (id: string, anchor: HTMLButtonElement) => void
-  /** 每个员工正在干的那一步（侧栏「正在干活」后面那句），拆成可省略的前半截和不省略的后半截。 */
-  doing: Record<string, DoingParts>
-  /** 加号：跳到总管、预填「我想要一个新员工：」。没有总管时不出现。 */
-  onNew?: () => void
-  /** 找员工（⌘K）、设置。 */
-  onFind?: () => void
+  onAction: (id: string, action: SidebarAction) => void
   onSettings?: () => void
   /** 没有总管时侧栏底下的「+ 总管」：点了照模板把总管叫回来。 */
   onAddChief?: () => void
@@ -81,12 +35,19 @@ export function Sidebar(props: {
   /** 有没看的新消息的员工：右边一个主色的点，点开就消失。 */
   unseen?: string[]
   /** 拖完一行：把它插到第 to 位（to 是拖之前在列表里的落点，0 是第一个员工上面）再松手。 */
-  onReorder?: (id: string, to: number) => void
+  onReorder?: (id: string, to: number, group: string[]) => void
 }) {
   const drafts = props.drafts ?? []
   const chief = props.emps.find((e) => e.总管)
   const rest = props.emps.filter((e) => !e.总管 && !e.分身)
-  const cs = chief ? rowStatus(chief, props.doing[chief.id], drafts) : undefined
+  const info = useSidebarInfo(props.emps)
+  const actions = actionsFor(props.emps, info, drafts)
+  const [folded, setFolded] = useState<string[]>([])
+  const families = rest.map(e => {
+    const clones = props.emps.filter(c => c.分身?.本人 === e.id)
+    const busy = [e, ...clones].some(c => workload(c).count > 0)
+    return { e, clones, busy }
+  })
   // 按住员工一行上下拖：只认指针事件，不引第三方库。4 像素以内算单击，照常选中。
   // 落点是「插到第几行上面」：0 就是第一个员工上面（总管在另一个块里，拖不到它上面）。
   // 提示线是列表里的一条绝对定位细线，跟着滚动；松手永远按最后一帧同一个落点算，不按松手时的旧坐标重算。
@@ -107,7 +68,8 @@ export function Sidebar(props: {
   const spotAt = (y: number): { over: number; top: number } => {
     const el = list.current
     if (!el) return { over: 0, top: 0 }
-    const rows = Array.from(el.querySelectorAll<HTMLElement>('.employee-family'))
+    const group = press.current?.el.closest('section')
+    const rows = Array.from(group?.querySelectorAll<HTMLElement>('.employee-family') ?? [])
     const lr = el.getBoundingClientRect()
     const boxes = rows.map((r) => r.getBoundingClientRect())
     // 看得见的第一行和最后一行：落在边缘时只能插到这两条线之间，不能插到视口外面
@@ -166,13 +128,18 @@ export function Sidebar(props: {
   const endDrag = (e: ReactPointerEvent<HTMLButtonElement>, commit: boolean) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
+    const over = spotAt(e.clientY).over
+    const group = p.el.closest('section')
     press.current = undefined
     if (p.el.hasPointerCapture(e.pointerId)) p.el.releasePointerCapture(e.pointerId)
     setDrag(undefined)
     setDrop(undefined)
     if (!p.moved) return
     // 拖到侧栏外面（右边对话区、窗口外）松手算取消；拖到总管身上算插到列表最上面，总管还是第一
-    if (commit && inside(e.clientX, e.clientY)) props.onReorder?.(p.id, spotAt(e.clientY).over)
+    if (commit && group && inside(e.clientX, e.clientY)) {
+      const ids = Array.from(group.querySelectorAll<HTMLElement>('.employee-family > .row'), row => row.dataset.emp!)
+      props.onReorder?.(p.id, over, ids)
+    }
     // 拖完松手浏览器可能还会补一个 click：吞掉；没有补也没关系，下一次按下会清掉
     swallow.current = p.id
   }
@@ -212,90 +179,118 @@ export function Sidebar(props: {
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [dragging])
+  // 分组变化会卸载原来的按钮，指针捕获随之失效，不能再提交旧落点。
+  useEffect(() => {
+    if (press.current && !press.current.el.isConnected) {
+      press.current = undefined
+      setDrag(undefined)
+      setDrop(undefined)
+    }
+  })
   const rowCls = (e: EmployeeSummary) =>
     `row emp${e.id === props.sel ? ' sel' : ''}${drag?.id === e.id ? ' dragging' : ''}`
-  return (
-    <nav className="side" aria-label="员工" ref={side}>
-      <div className="side-top">
-        {props.onFind && (
-          <button type="button" className="round" onClick={props.onFind} aria-label="找员工" title="找员工  ⌘K">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="m10.5 10.5 3.5 3.5" strokeLinecap="round" />
-            </svg>
+  const dot = (e: EmployeeSummary) => props.unseen?.includes(e.id) &&
+    <i className={`dot${rowStatus(e).av === 'error' ? ' bad' : ''}`} aria-label="有没看的" />
+
+  const contents = (e: EmployeeSummary) => {
+    const work = workload(e, info[e.id])
+    return (
+      <>
+        <Avatar e={e} state={rowStatus(e).av} />
+        <span className="name">{e.名字}</span>
+        {dot(e)}
+        {work.count > 0 && <BusyTime work={work} clone={!!e.分身} />}
+      </>
+    )
+  }
+
+  function renderFamily({ e, clones }: typeof families[number]) {
+    const collapsed = folded.includes(e.id)
+    return (
+      <div className="employee-family" key={e.id}>
+        <button
+          type="button"
+          className={rowCls(e)}
+          title={[e.名字, rowStatus(e).st, ...(e.后台在做 ?? [])].filter(Boolean).join(' · ')}
+          onClick={() => {
+            if (swallow.current) {
+              const id = swallow.current
+              swallow.current = undefined
+              if (id === e.id) return
+            }
+            props.onSelect(e.id)
+          }}
+          onPointerDown={(ev) => onDown(ev, e.id)}
+          onPointerMove={onMove}
+          onPointerUp={(ev) => endDrag(ev, true)}
+          onPointerCancel={(ev) => endDrag(ev, false)}
+          onDragStart={(ev) => ev.preventDefault()}
+          data-emp={e.id}
+        >
+          {contents(e)}
+        </button>
+        {!!clones.length && (
+          <button type="button" className="fold" aria-expanded={!collapsed}
+            aria-label={collapsed ? '展开分身' : '收起分身'}
+            onClick={() => setFolded(ids => collapsed ? ids.filter(id => id !== e.id) : [...ids, e.id])}>
+            {collapsed ? '▸' : '▾'}
           </button>
         )}
-        {props.onNew && chief && (
-          <button type="button" className="round" onClick={props.onNew} aria-label="要个新员工" title="跟总管说要个新员工  ⌘N">
-            <Plus />
-          </button>
+        {!!clones.length && !collapsed && (
+          <div className="clone-rows">
+            {clones.map(clone => (
+              <div className="clone-slot" key={clone.id}>
+                <button type="button" className={`${rowCls(clone)} clone-row`} data-emp={clone.id}
+                  title={clone.名字 + (clone.分身?.做完就关 ? ' · 做完就关' : '')} onClick={() => props.onSelect(clone.id)}>
+                  {contents(clone)}
+                </button>
+                <button type="button" className="clone-x" aria-label={`关掉 ${clone.名字}`}
+                  aria-haspopup="dialog" aria-expanded={props.closingClone === clone.id} onClick={(ev) => props.onCloseClone?.(clone.id, ev.currentTarget)}>×</button>
+              </div>
+            ))}
+          </div>
         )}
       </div>
-      {chief && cs && (
+    )
+  }
+
+  return (
+    <nav className="side" aria-label="员工" ref={side}>
+      <div className="side-top" />
+      {chief && (
         <button type="button" className={`chief emp${chief.id === props.sel ? ' sel' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
-          <Avatar e={chief} state={cs.av} size="big" />
-          <span className="name">
-            {chief.名字}
-            {props.unseen?.includes(chief.id) && <i className={`dot${cs.bad ? ' bad' : ''}`} aria-label="有没看的" />}
-          </span>
-          <Preview s={cs} />
+          <Avatar e={chief} state={rowStatus(chief).av} size="big" />
+          <span className="name">{chief.名字}{dot(chief)}</span>
         </button>
       )}
       <div className="list" ref={list}>
         {drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
-        {rest.map((e) => {
-          const s = rowStatus(e, props.doing[e.id], drafts)
-          const clones = props.emps.filter((clone) => clone.分身?.本人 === e.id)
-          return (
-            <div className="employee-family" key={e.id}>
-              <button
-                type="button"
-                className={rowCls(e)}
-                onClick={() => {
-                  if (swallow.current) {
-                    const id = swallow.current
-                    swallow.current = undefined
-                    if (id === e.id) return
-                  }
-                  props.onSelect(e.id)
-                }}
-                onPointerDown={(ev) => onDown(ev, e.id)}
-                onPointerMove={onMove}
-                onPointerUp={(ev) => endDrag(ev, true)}
-                onPointerCancel={(ev) => endDrag(ev, false)}
-                onDragStart={(ev) => ev.preventDefault()}
-                data-emp={e.id}
-              >
-                <Avatar e={e} state={s.av} />
-                <span className="txt">
-                  <span className="name">{e.名字}</span>
-                  <Preview s={s} />
+        <section aria-label="要你做的">
+          <h2>要你做的<span>{actions.length}</span></h2>
+          <div className="todo-box">
+            {!actions.length && <div className="todo-empty">现在没有要你做的</div>}
+            {actions.map((a, i) => (
+              <button type="button" className={`todo-row${a.employee.id === props.sel ? ' sel' : ''}`}
+                key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
+                <Avatar e={a.employee} size="sm" />
+                <span className="todo-main">
+                  <span className="todo-top">
+                    <span className="todo-name">{a.employee.名字}</span>
+                    <span className={`todo-kind${a.label === '回答' ? ' ask' : ''}`}>{a.label}</span>
+                  </span>
+                  <span className="todo-what">{a.text}</span>
                 </span>
-                {props.unseen?.includes(e.id) && <i className={`dot${s.bad ? ' bad' : ''}`} aria-label="有没看的" />}
               </button>
-              {!!clones.length && (
-                <div className="clone-rows">
-                  {clones.map((clone) => {
-                    const state = rowStatus(clone, props.doing[clone.id], drafts)
-                    const preview = clone.分身?.做完就关 ? { ...state, st: '做完就关' } : state
-                    return (
-                      <div className="clone-slot" key={clone.id}>
-                        <button type="button" className={`${rowCls(clone)} clone-row`} data-emp={clone.id} onClick={() => props.onSelect(clone.id)}>
-                          <Avatar e={clone} state={state.av} />
-                          <span className="txt">
-                            <span className="name">{clone.名字}</span>
-                            <Preview s={preview} />
-                          </span>
-                          {props.unseen?.includes(clone.id) && <i className={`dot${state.bad ? ' bad' : ''}`} aria-label="有没看的" />}
-                        </button>
-                        <button type="button" className="clone-x" aria-label={`关掉 ${clone.名字}`}
-                          aria-haspopup="dialog" aria-expanded={props.closingClone === clone.id} onClick={(ev) => props.onCloseClone?.(clone.id, ev.currentTarget)}>×</button>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+            ))}
+          </div>
+        </section>
+        {['在忙', '待命'].map(label => {
+          const group = families.filter(f => f.busy === (label === '在忙'))
+          return group.length > 0 && (
+            <section key={label} aria-label={label}>
+              <h2>{label}<span>{group.length}</span></h2>
+              {group.map(renderFamily)}
+            </section>
           )
         })}
       </div>
@@ -313,7 +308,6 @@ export function Sidebar(props: {
             </button>
           )}
         </span>
-        <span>Crewdeck</span>
       </div>
     </nav>
   )

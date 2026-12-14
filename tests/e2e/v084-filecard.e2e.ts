@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
-// 0.8.4：点交付卡的「打开」，md/txt/json/log 在窗口右边看（文件卡）
+// 0.8.4：点正文里的文件链接，md/txt/json/log 在窗口右边看（文件卡）
 
 let L: Launched | undefined
 test.afterEach(async () => {
@@ -15,7 +15,7 @@ test.afterEach(async () => {
 
 const T = (min: number) => new Date(Date.now() - min * 60000).toISOString()
 
-/** 两个员工：甲的对话里有一句带文件链接的话（出交付卡），乙是另一位。 */
+/** 两个员工：甲的对话里有一句带文件链接的话，乙是另一位。 */
 async function setup(files: string[], extra: { more?: number; early?: boolean } = {}) {
   const root = tmp('root')
   const state = tmp('state')
@@ -37,19 +37,21 @@ async function setup(files: string[], extra: { more?: number; early?: boolean } 
   return { ...L, openLog }
 }
 const card = (page: Launched['page']) => page.getByRole('complementary', { name: '文件卡' })
-const open = (page: Launched['page'], file: string) => page.locator(`.card.deliver[data-deliver="${file}"]`).getByRole('button', { name: /打开/ }).click()
+const open = (page: Launched['page'], file: string) =>
+  page.locator(`.log .say a[href="${file}"]`).click()
 const docs = () => {
   const d = tmp('docs')
   const w = (n: string, t: string) => (fs.writeFileSync(path.join(d, n), t), path.join(d, n))
   return { d, w }
 }
 
-test('C1 点「打开」：md 排好版、txt/log 原样、json 缩进；点另一张卡卡里换成那份', async () => {
+test('C1 点正文链接：md 排好版、txt/log 原样、json 缩进；点另一张卡卡里换成那份', async () => {
   const { d, w } = docs()
   const md = w('计划.md', '# 大标题\n\n- 第一条\n- 第二条\n\n正文 **加粗**\n\n![封面](./a.png) ![](https://example.test/b.png)')
   const txt = w('笔记.txt', 'a\n  b')
   const js = w('数据.json', '{"a":1,"b":[1]}')
   const { page } = await setup([md, txt, js])
+  await expect(page.locator('.card.deliver')).toHaveCount(0)
   await open(page, md)
   const c = card(page)
   await expect(c).toBeVisible()
@@ -72,10 +74,11 @@ test('C1b .html 交给系统默认程序，不进卡也不开查看窗口；开�
   const { w } = docs()
   const md = w('计划.md', '# 计划')
   const html = w('页.html', '<h1>页</h1>')
-  const { page, app, openLog } = await setup([md, html])
+  const { page, app, openLog } = await setup([md, html, html])
+  await expect(page.locator('.card.deliver')).toHaveCount(1)
   await open(page, md)
   await expect(card(page)).toContainText('计划.md')
-  await open(page, html)
+  await page.locator('.card.deliver').getByRole('button', { name: '打开 页.html' }).click()
   await expect.poll(() => (fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8') : '')).toContain(html)
   await page.waitForTimeout(400)
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
@@ -97,7 +100,7 @@ test('C2 和资料同一个位置：开卡收资料，开资料收卡', async ()
   await expect(card(page)).toHaveCount(0)
 })
 
-test('C3 关：关闭钮、Esc（先关盖上来的再关卡）、再点同一张卡的「打开」；关后输入框里的草稿和对话滚动位置都在、光标回输入框', async () => {
+test('C3 关：关闭钮、Esc（先关盖上来的再关卡）、再点同一条链接；关后输入框里的草稿和对话滚动位置都在、光标回输入框', async () => {
   const { w } = docs()
   const md = w('a.md', '# 甲')
   const { page } = await setup([md], { more: 60 })
@@ -126,7 +129,7 @@ test('C3 关：关闭钮、Esc（先关盖上来的再关卡）、再点同一�
   await page.keyboard.press('Escape')
   await expect(c).toHaveCount(0)
   await expect(input).toHaveValue('还没发出去的话')
-  // 3 再点同一张卡的「打开」：关
+  // 3 再点同一条链接：关
   await open(page, md)
   await expect(c).toBeVisible()
   await open(page, md)
@@ -275,7 +278,7 @@ test('C8b 升级前存的是「员工＋文件」的旧指纹：重新打开内�
   await expect(note).toHaveCount(1)
 })
 
-test('C9 从很早的一条交付卡点开：对话不被拽到底（滚动位置不丢），关了也还在', async () => {
+test('C9 从很早的一条链接点开：对话不被拽到底（滚动位置不丢），关了也还在', async () => {
   const { w } = docs()
   const md = w('a.md', '# 早')
   const { page } = await setup([md], { early: true, more: 80 })
@@ -336,7 +339,7 @@ test('C12 重开应用后同一份同一版不再重复记', async () => {
   await expect(L.page.getByText(/你打开了 .*a\.md（这一版指纹/)).toHaveCount(1)
 })
 
-test('C13 文件不在了：点「打开」写「文件已不在」，再点同一张能关；卡里 md 里的图带 % 的名字、代码块里的图语法都不坏', async () => {
+test('C13 文件不在了：点正文链接写「文件已不在」，再点同一张能关；卡里 md 里的图带 % 的名字、代码块里的图语法都不坏', async () => {
   const { d, w } = docs()
   const md = w('图.md', '![](进度100%.png)\n\n```\n![封面](photo.png)\n```\n\n![带括号](a(1).png) 后面的字')
   const gone = path.join(d, '早没了.md')

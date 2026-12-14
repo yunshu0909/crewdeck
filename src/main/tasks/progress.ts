@@ -8,7 +8,12 @@ import { viewablePage } from './pages'
 
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 const KEEP_REPORTED_PROGRESS_MS = 60_000
-type LiveProgress = { dshStep: (uuid: string) => string | undefined; now: number }
+type LiveProgress = {
+  dshStep: (uuid: string) => string | undefined
+  now: number
+  relatedDirs?: () => string[]
+  opened?: (page: string) => boolean
+}
 const FILE_LINE = /(?:^|[\s（(【「：:=])((?:~\/|\/)[^\s，。；、）)】」'"]+)/g
 const URL_LINE = /https?:\/\/[^\s，。；、）)】」'"]+/g
 const ORDER: Record<TrayStatus, number> = { 等你回答: 0, 卡住: 1, 被打断: 2, 在做: 3, 等员工定: 4, 排着: 5, 做完: 6 }
@@ -234,7 +239,7 @@ function helperDir(dir: string, task: TaskRecord): string {
 }
 
 /** 做了多久从这件第一条帮手记录算；旧活没有开工时间也一样。读一次就记住，刷新时不用回回重读整份。 */
-function firstTime(dir: string, task: TaskRecord): string | undefined {
+export function firstTime(dir: string, task: TaskRecord): string | undefined {
   const key = helperDir(dir, task)
   const known = firstSeen.get(key)
   if (known) return known
@@ -351,7 +356,7 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
           : task.状态 === '做完' && task.内容
             ? resultLine(task.内容)
             : automatic ?? latest?.一句 ?? (task.状态 === '排队' ? '等开工' : task.状态 === '在做' ? '在干活（没报进度）' : '')
-  const 开始 = firstTime(dir, task)
+  const 开始 = firstTime(dir, task) ?? task.经过?.find(row => row.状态 === '在做')?.时间
   const 卡住于 = 状态 === '卡住' ? stuckSince(task) : undefined
   const 结束 = task.状态 === '做完' || task.状态 === '被打断' || task.状态 === '卡住' ? doneAt : undefined
   const history = historyOf(task)
@@ -423,5 +428,23 @@ export function readTray(dir: string, ownBrain: BrainId, work?: string, live?: L
     .map((task) => trayTask(dir, task, ownBrain, bossAt, work, live))
     .filter((task): task is TrayTask => !!task)
     .sort((a, b) => (ORDER[a.状态] - ORDER[b.状态]) || (a.编号 - b.编号))
+  // 同一员工的发话只影响「待验收」，不替另一段对话收起整行。没有候选项就不读其他台账。
+  const completed = tasks.filter(task => task.状态 === '做完' && task.验收页)
+  if (completed.length) {
+    let replied = bossAt
+    for (const other of live?.relatedDirs?.() ?? []) {
+      if (other === dir) continue
+      try {
+        const at = readBook(other).老板上次发话 ?? lastBossAt(other)
+        if (at && (!replied || at > replied)) replied = at
+      } catch {
+        // 一份分身台账读不了，不影响当前对话。
+      }
+    }
+    for (const task of completed) {
+      if (replied && task.结束 && replied >= task.结束) continue
+      if (!live?.opened?.(task.验收页!)) task.待验收 = true
+    }
+  }
   return { 任务: tasks }
 }

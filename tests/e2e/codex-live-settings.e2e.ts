@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { launch, tmp, type Launched } from './helpers'
+import { demoBadge, launch, tmp, type Launched } from './helpers'
 
 let launched: Launched | undefined
 
@@ -44,18 +44,18 @@ test('Codex 改模型、改等级、恢复工作目录默认值时一直用原�
   const { page, fake } = await demo()
   await say(page, '第一句')
   await choose(page, '模型', 'gpt-fake-mini')
-  await expect(panel(page)).toContainText('实际在用 gpt-fake-big')
-  expect(fake.read().filter((l) => l.类 === '环境')).toHaveLength(1)
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'gpt-fake-big' })
+  expect(fake.read().filter((l) => l.类 === '会话进程')).toHaveLength(1)
   await say(page, '第二句')
   await brainButton(page).click()
-  await expect(panel(page)).toContainText('实际在用 gpt-fake-mini')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'gpt-fake-mini' })
   await choose(page, '思考等级', 'low')
   await say(page, '第三句')
   await choose(page, '模型', '')
-  await expect(panel(page).getByLabel('思考等级').locator('option')).toHaveText(['照它自己的设置', 'low', 'medium', 'high'])
+  await expect(panel(page).getByLabel('思考等级').locator('option')).toHaveText(['跟随默认', '低', '中', '高'])
   await say(page, '第四句')
   const logs = fake.read()
-  expect(logs.filter((l) => l.类 === '环境')).toHaveLength(1)
+  expect(logs.filter((l) => l.类 === '会话进程')).toHaveLength(1)
   expect(logs.filter((l) => l.类 === '开会话' || l.类 === '接会话').map((l) => l.类)).toEqual(['开会话'])
   const turns = logs.filter((l) => l.类 === '一轮')
   expect(new Set(turns.map((l) => l.线程)).size).toBe(1)
@@ -73,13 +73,13 @@ test('Codex 等确认时改思考等级，当前轮完成，下一轮才用新�
   const card = page.locator('.card-ask')
   await expect(card).toBeVisible()
   await choose(page, '思考等级', 'low')
-  await expect(brainButton(page)).toContainText('思考低')
+  await expect(brainButton(page)).toContainText('· 低')
   await brainButton(page).click()
   await card.getByRole('button', { name: '红色' }).click()
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
   await say(page, '下一句')
   const logs = fake.read()
-  expect(logs.filter((l) => l.类 === '环境')).toHaveLength(1)
+  expect(logs.filter((l) => l.类 === '会话进程')).toHaveLength(1)
   const turns = logs.filter((l) => l.类 === '一轮')
   expect(new Set(turns.map((l) => l.线程)).size).toBe(1)
   expect(turns.map((l) => l.实际思考)).toEqual(['high', 'low'])

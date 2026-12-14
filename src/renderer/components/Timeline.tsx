@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { BRAIN_NAMES } from '../../shared/types'
+import { resetSuffix } from '../../shared/chatQuota'
 import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice } from '../../shared/types'
+import { providerTag } from './BrainBadge'
 import { Avatar } from './Avatar'
 import { ApprovalCard, type CardContent } from './ApprovalCard'
 import { LinkOwner, Markdown } from './Markdown'
@@ -155,14 +158,16 @@ function Row(props: {
       {
         // 「换成了 X · 交接要点：交接/0002-….md」「…新开了一段 · 交接要点：交接/….md」：点开看交接要点，不露路径
         const m = typeof e.内容 === 'string' ? /^(.*?)\s*·\s*交接要点[:：]\s*交接\/(\d{4}-[^/\\]+\.md)$/.exec(e.内容) : null
-        if (m && props.onHandoff && /^换成了 .* · 交接(?: \d+ 件活|件数未核实)(?: · .*)?$/.test(m[1]!)) {
-          const split = m[1]!.split(' · ')
-          const count = split.findIndex((part) => /^交接(?: \d+ 件活|件数未核实)$/.test(part))
+        if (m && props.onHandoff && m[1]!.startsWith('换成了 ')) {
+          const [name] = m[1]!.split(' · ')
+          // 简版外发失败时不能说已交接。原来记录的件数、模型等细节可悬停查看。
+          const note = m[1]!.includes('第三方未收到交接') ? '简版留在本机，第三方未收到交接'
+            : m[1]!.includes('这次用的是简版交接') ? '这次用的是简版交接' : '手上的事已经交接'
           return (
-            <div className="marker handoff-card" data-seq={e.序号}>
-              <strong>{split.slice(0, count).join(' · ')}</strong>
-              <span>{split.slice(count).join(' · ')}</span>
-              <button type="button" className="link" onClick={() => props.onHandoff!(m[2]!)}>查看交接要点</button>
+            <div className="marker handoff-card" data-seq={e.序号} title={m[1]}>
+              <button type="button" className="link" aria-label="查看交接要点" onClick={() => props.onHandoff!(m[2]!)}>
+                {name} · {note} ›
+              </button>
             </div>
           )
         }
@@ -267,6 +272,12 @@ interface Turn {
   e: number
   steps: LogEntry[]
   outcome?: TurnOutcome
+}
+
+// 旧记录及没有额度卡的接头仍可能在报错里给过恢复时间。
+function errorReset(reason: string) {
+  const time = /^额度用完了，(?:约 )?((?:\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}) (?:恢复|刷新)/.exec(reason)
+  return time ? ' · ' + time[1] + ' 刷新' : ''
 }
 
 const ERROR_MARK = /^(这一轮没做成[:：]|大脑没接上[:：]|大脑报错[:：]|停不下来，关掉了大脑$|被打断$|.*退出了$)/
@@ -700,6 +711,29 @@ export function Timeline(props: {
     rows.push(node)
     prev = side
   }
+  // 没有快照的旧记录按它之前的切换标记还原，不能套用今天的选择。
+  let priorBrain = detail.概要.主脑 && BRAIN_NAMES[detail.概要.主脑]
+  const quotaRow = (entry: LogEntry, snapshot: LogEntry['额度用完'], reason = '') => {
+    const provider = typeof snapshot?.供应商 === 'string' && snapshot.供应商
+    const brain = provider ? providerTag(provider) : snapshot ? BRAIN_NAMES[snapshot.脑] : priorBrain
+    const reset = resetSuffix(snapshot?.刷新于, Date.parse(entry.时间)) || errorReset(reason)
+    if (snapshot?.已提醒) {
+      return (
+        <div key={'quota' + entry.序号} className="quota-retry" data-seq={entry.序号}>
+          <span>{provider ? brain + ' ' : ''}额度仍用完{reset}</span>
+          <button type="button" className="link" onClick={props.onSwitchBrain}>换个大脑</button>
+        </div>
+      )
+    }
+    const text = (brain ? brain + ' ' : '') + '额度已用完' + reset
+    return (
+      <div key={'quota' + entry.序号} className="quota-alert" data-seq={entry.序号}>
+        <strong title={text}>{text}</strong>
+        {!provider && <button type="button" className="link" onClick={() => void window.crewdeck.openSettings('quota')}>看额度</button>}
+        <button type="button" className="btn pri" onClick={props.onSwitchBrain}>换个大脑</button>
+      </div>
+    )
+  }
   const extras = [...(props.extras ?? [])]
   const flushExtras = (before?: string) => {
     while (extras.length && extras[0]!.时间 && (before === undefined || extras[0]!.时间 <= before)) {
@@ -732,6 +766,11 @@ export function Timeline(props: {
     if (e.类 === '过程') return
     if (e.类 === '标记' && typeof e.内容 === 'string') {
       if (e.内容 === '开始') return
+      if (e.内容.startsWith('换成了 ')) priorBrain = e.内容.slice(4).split(' · ')[0]
+      if (e.额度用完 && !ERROR_MARK.test(e.内容)) {
+        put('side', 'quota' + e.序号, quotaRow(e, e.额度用完), e.时间)
+        return
+      }
       // 出错停住的一轮：出错那几句并进最后的红块，不再单独出一遍
       if (failed && turn && ERROR_MARK.test(e.内容) && i !== turn.e) return
       if (turn && i === turn.e) {
@@ -739,6 +778,11 @@ export function Timeline(props: {
         if (failed && turn.outcome!.一句 === '这一轮被打断了，没有自动接着做') {
           put('center', `x${e.序号}`, <div key={e.序号} className="marker cut" data-seq={e.序号}>{turn.outcome!.一句}</div>, e.时间)
           if (turn === lastTurn && !props.working && props.onResume && canRetry) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} onResume={props.onResume} />)
+          return
+        }
+        if (failed && turn.outcome?.一句?.startsWith('额度用完了')) {
+          const snapshot = detail.对话.slice(Math.max(0, turn.s), i + 1).find(x => x.额度用完)?.额度用完
+          put(snapshot?.已提醒 ? 'me' : 'side', 'quota' + e.序号, quotaRow(e, snapshot, turn.outcome.一句), e.时间)
           return
         }
         if (failed)
@@ -814,7 +858,7 @@ export function Timeline(props: {
       }} />, e.时间)
     }
     // 交付卡照旧从原话找链接：正文气泡里藏掉的进度行、选项行里也可能是交付文件
-    if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} onOpen={props.onOpen} />)
+    if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} body={body} onOpen={props.onOpen} />)
     // 这一段做完的步骤：挂在上一句话（和它的选项、交付卡）下面，不借用步骤自己的时间做分隔
     const after = e.类 === '员工' ? afterLine.get(e.序号) : undefined
     if (after)

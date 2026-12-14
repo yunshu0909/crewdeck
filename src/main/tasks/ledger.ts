@@ -1,3 +1,6 @@
+import { maskFields } from '../api-keys/mask'
+import { restricted, restrictedTask } from '../continuity/sharing'
+import { projectAt } from '../continuity/project'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,6 +18,11 @@ export interface TaskRecord {
   方式: TaskMode
   /** 这件活在哪个项目文件夹做；没写就在员工的工作目录。 */
   目录?: string
+  /** 派出时的项目证据。没有证据不能用今天的员工设置补猜。 */
+  接续项目?: string
+  接续共享?: true
+  /** 来自明确限用的回合。内部转达时不一定能从结果文字看出原来的限制。 */
+  接续限用?: true
   /** 交给哪个大脑做；没写就是员工本人的大脑。 */
   大脑?: TaskSession['brain']
   /** 派活点名的模型、思考等级；没写就跟员工在大脑面板给那家大脑选的。 */
@@ -132,11 +140,21 @@ export function readBook(dir: string): TaskBook {
   }
 }
 
-export function writeBook(dir: string, book: TaskBook): void {
+export function writeBook(dir: string, book: TaskBook, previous?: TaskBook): void {
+  // 调度器已有修改前的账本，恢复或直接保存时才需核对磁盘上的版本。
+  const old = book.活.some(t => t.接续共享) ? previous ?? readBook(dir) : undefined
+  const byId = new Map(old?.活.map(task => [task.UUID, task]))
+  for (const task of book.活) {
+    if (task.接续共享 && restrictedTask(task, byId.get(task.UUID))) {
+      task.接续限用 = true
+      delete task.接续共享
+      delete task.接续项目
+    }
+  }
   const target = safePath(dir, LEDGER, { makeParents: true })
   const tmp = safePath(dir, `活/.台账-${crypto.randomUUID()}.tmp`)
   try {
-    fs.writeFileSync(tmp, JSON.stringify(book, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify(maskFields(book), null, 2) + '\n', { flag: 'wx', mode: 0o600 })
     fs.renameSync(tmp, target)
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -239,7 +257,7 @@ export function interruptForRestart(book: TaskBook): boolean {
 }
 
 /** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
-export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString()): TaskRecord {
+export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: boolean, at = new Date().toISOString(), work?: string): TaskRecord {
   // 「等老板定」「进度」「已交代」「做完」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度。
   // 从「被打断」接着说也不是新接活，是这次重启前已经获准的活，照样不占。
   const 被打断续做 = draft.操作 === '接着说' && book.活.some((row) => row.编号 === draft.编号 && row.状态 === '被打断')
@@ -293,7 +311,9 @@ export function applyDraft(book: TaskBook, draft: Draft, order: number, capped: 
   if (draft.操作 === '派出') {
     const original = draft.接替编号 === undefined ? undefined : book.活.find((row) =>
       row.编号 === draft.接替编号 && row.状态 === '卡住' && !row.停止)
+    const project = projectAt(draft.目录 ?? work)
     task = {
+      ...(project && !capped && !restricted(draft.标题) && !restricted(draft.交代) ? { 接续项目: project.key, 接续共享: true as const } : {}),
       编号: (book.活.at(-1)?.编号 ?? 0) + 1, UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),

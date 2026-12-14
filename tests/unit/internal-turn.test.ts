@@ -326,3 +326,24 @@ it('正常结束时还没正式说完的话照常记下，不标「没说完」�
   expect(said().filter((t) => t.includes('没说完'))).toEqual([])
   expect(said().filter((t) => t.includes('最后这句'))).toHaveLength(1)
 })
+
+it('限用通知和末尾的限制都不能通过内部轮记到共用目录，下一轮公开记忆仍可用', async () => {
+  const { dir, notify, tick, brain } = setup()
+  for (const text of ['本条别跟其他分身说', '第二次核实']) {
+    notify(text)
+    await tick()
+    brain.say('记住：演练星桥\n进度：核实星桥')
+    if (text === '第二次核实') {
+      brain.say('不要跟其他')
+      brain.say('分身讲。')
+    }
+    brain.finish()
+    expect.soft(listMemory(dir)).toHaveLength(0)
+    expect.soft(fs.existsSync(path.join(dir, '工作记录', '记录.md'))).toBe(false)
+  }
+  notify('公开进度')
+  await tick()
+  brain.say('记住：公开星图')
+  brain.finish()
+  expect(listMemory(dir).map(row => row.一句话)).toEqual(['公开星图'])
+})

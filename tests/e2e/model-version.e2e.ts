@@ -52,79 +52,79 @@ async function optionsHave(page: Page, want: Record<string, string>) {
 test('V1 不发话，下拉每一项都带版本号，没见过的只写简称；选了的那项输入框下面那行也带', async () => {
   const { page, fake } = await firstRun({ CLAUDE_CONFIG_DIR: claudeDir() })
   await optionsHave(page, {
-    fable: 'fable（claude-fable-5-2）',
-    opus: 'opus（claude-opus-5-5）',
-    sonnet: 'sonnet（claude-sonnet-5-5）',
+    fable: 'Fable 5.2',
+    opus: 'Opus 5.5',
+    sonnet: 'Sonnet 5.5',
     haiku: 'haiku'
   })
   await select(page).selectOption('opus')
-  await expect(brain(page)).toContainText('Claude Code · opus（claude-opus-5-5）')
+  await expect(brain(page)).toContainText('Opus 5.5')
   await select(page).selectOption('haiku')
-  await expect(brain(page)).toContainText('Claude Code · haiku')
+  await expect(brain(page)).toContainText('Haiku')
   await expect(brain(page)).not.toContainText('（')
   expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(0)
 })
 
 test('V2 重启 Crewdeck 后不发话照样带版本号（记录目录这时读不到也一样）', async () => {
   const first = await firstRun({ CLAUDE_CONFIG_DIR: claudeDir() })
-  await optionsHave(first.page, { opus: 'opus（claude-opus-5-5）' })
+  await optionsHave(first.page, { opus: 'Opus 5.5' })
   await select(first.page).selectOption('sonnet')
-  await expect(brain(first.page)).toContainText('sonnet（claude-sonnet-5-5）')
+  await expect(brain(first.page)).toContainText('Sonnet 5.5')
   const { root, state } = first
   await first.app.close()
   app = await launch({ root, state, env: { CLAUDE_CONFIG_DIR: claudeDir([]) } })
   const { page, fake } = app
-  await expect(brain(page)).toContainText('Claude Code · sonnet（claude-sonnet-5-5）')
-  await optionsHave(page, { fable: 'fable（claude-fable-5-2）', opus: 'opus（claude-opus-5-5）', sonnet: 'sonnet（claude-sonnet-5-5）', haiku: 'haiku' })
+  await expect(brain(page)).toContainText('Sonnet 5.5')
+  await optionsHave(page, { fable: 'Fable 5.2', opus: 'Opus 5.5', sonnet: 'Sonnet 5.5', haiku: 'haiku' })
   expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(0)
 })
 
 test('V3 员工开工报的版本和记录不一样时以员工报的为准，重启后也是', async () => {
   const dir = claudeDir()
   const first = await firstRun({ CLAUDE_CONFIG_DIR: dir, FAKE_CLAUDE_REPORT_MODEL: 'claude-fable-5-3' })
-  await optionsHave(first.page, { fable: 'fable（claude-fable-5-2）' })
+  await optionsHave(first.page, { fable: 'Fable 5.2' })
   await select(first.page).selectOption('fable')
   await brain(first.page).click()
   await first.page.getByLabel('输入框').fill('你好')
   await first.page.getByLabel('输入框').press('Enter')
   await expect(first.page.locator('.say').last()).toHaveText('收到：你好')
-  await expect(brain(first.page)).toContainText('Claude Code · fable（claude-fable-5-3）')
-  await optionsHave(first.page, { fable: 'fable（claude-fable-5-3）', opus: 'opus（claude-opus-5-5）' })
+  await expect(brain(first.page)).toContainText('Fable 5.3')
+  await optionsHave(first.page, { fable: 'Fable 5.3', opus: 'Opus 5.5' })
   const { root, state } = first
   await first.app.close()
   app = await launch({ root, state, env: { CLAUDE_CONFIG_DIR: dir } })
-  await expect(brain(app.page)).toContainText('Claude Code · fable（claude-fable-5-3）')
-  await optionsHave(app.page, { fable: 'fable（claude-fable-5-3）', opus: 'opus（claude-opus-5-5）' })
+  await expect(brain(app.page)).toContainText('Fable 5.3')
+  await optionsHave(app.page, { fable: 'Fable 5.3', opus: 'Opus 5.5' })
 })
 
 test('V4 没选模型时它报的版本也以它为准，重启后也是', async () => {
   const dir = claudeDir()
   const first = await firstRun({ CLAUDE_CONFIG_DIR: dir, FAKE_CLAUDE_REPORT_MODEL: 'claude-opus-5-6' })
-  await optionsHave(first.page, { opus: 'opus（claude-opus-5-5）' })
+  await optionsHave(first.page, { opus: 'Opus 5.5' })
   await brain(first.page).click()
   await first.page.getByLabel('输入框').fill('你好')
   await first.page.getByLabel('输入框').press('Enter')
   await expect(first.page.locator('.say').last()).toHaveText('收到：你好')
-  await expect(brain(first.page)).toContainText('opus（claude-opus-5-6）')
+  await expect(brain(first.page)).toContainText('Opus 5.6')
   await openPanel(first.page)
-  await expect(select(first.page).locator('option[value=""]')).toHaveText('照它自己的设置 · opus（claude-opus-5-6）')
-  await expect(select(first.page).locator('option[value="opus"]')).toHaveText('opus（claude-opus-5-6）')
+  await expect(select(first.page).locator('option[value=""]')).toHaveText('跟随默认 · Opus 5.6')
+  await expect(select(first.page).locator('option[value="opus"]')).toHaveText('Opus 5.6')
   const { root, state } = first
   await first.app.close()
   app = await launch({ root, state, env: { CLAUDE_CONFIG_DIR: dir } })
-  await optionsHave(app.page, { opus: 'opus（claude-opus-5-6）', fable: 'fable（claude-fable-5-2）' })
+  await optionsHave(app.page, { opus: 'Opus 5.6', fable: 'Fable 5.2' })
 })
 
 test('V5 用 fable 说过话以后改选 opus、还没发下一句：输入框那行也带 opus 的版本', async () => {
   const { page } = await firstRun({ CLAUDE_CONFIG_DIR: claudeDir(), FAKE_CLAUDE_REPORT_MODEL: 'claude-fable-5-2' })
-  await optionsHave(page, { fable: 'fable（claude-fable-5-2）' })
+  await optionsHave(page, { fable: 'Fable 5.2' })
   await select(page).selectOption('fable')
   await brain(page).click()
   await page.getByLabel('输入框').fill('你好')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say').last()).toHaveText('收到：你好')
-  await expect(brain(page)).toContainText('Claude Code · fable（claude-fable-5-2）')
+  await expect(brain(page)).toContainText('Fable 5.2')
   await openPanel(page)
   await select(page).selectOption('opus')
-  await expect(brain(page)).toContainText('Claude Code · opus（claude-opus-5-5）')
+  await expect(brain(page)).toContainText('Opus 5.5')
 })

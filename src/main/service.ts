@@ -1,7 +1,6 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import type { EmployeeConfig, EmployeeDetail, EmployeeSummary, LogEntry, OutsideItem } from '../shared/types'
+import type { EmployeeDetail, EmployeeSummary, LogEntry } from '../shared/types'
 import { appendEntry, readLog, readTail } from './conversation/log'
 import { cloneRecord, conversationDirOf, conversationRecord } from './conversation/target'
 import { listClones, openClone as createClone } from './clones/store'
@@ -12,10 +11,9 @@ import { avatarColor } from './employees/format'
 import { redact } from './conversation/redact'
 import { acceptGuard, checkGuard, userOnlyFiles } from './employees/guard'
 import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
-import { readInside } from './employees/writer'
+import { readInside, safePath } from './employees/writer'
 import { forBrain, localEntry } from './handoff/build'
-import { softwareStatus } from './employees/extras'
-import { allowedBrains, currentBrain, employeeIdentity } from './brains/current'
+import { currentBrain, employeeIdentity } from './brains/current'
 import { noticeEmployee } from './employees/moved'
 import { createFromTemplate } from './employees/template'
 import { hire as hireDraft, listDrafts as draftList, scanDrafts as draftScan } from './employees/drafts'
@@ -48,12 +46,20 @@ function lastWords(rec: EmployeeRecord): Pick<EmployeeSummary, '最后' | '结�
 function summarize(place: Place, rec: EmployeeRecord): EmployeeSummary {
   let 核对: EmployeeSummary['核对'] = { 状态: '一致' }
   let 核对凭据: string | undefined
+  let 过目时间: number | undefined
   const problems = [...rec.problems]
   if (!problems.length) {
     try {
       const g = checkGuard(place, rec.clone?.ownerId ?? rec.id)
       核对 = g.状态 === '新来的' ? { 状态: '新来的', 文件: g.文件 } : g.状态 === '改过' ? { 状态: '改过', 变化: g.变化 } : { 状态: '一致' }
       if (g.状态 !== '一致') 核对凭据 = g.凭据
+      if (g.状态 !== '一致' && !rec.clone) {
+        try {
+          const dir = fs.statSync(rec.dir)
+          过目时间 = g.状态 === '新来的' ? dir.birthtimeMs : Math.max(...g.变化.map(c =>
+            fs.lstatSync(safePath(rec.dir, c.文件), { throwIfNoEntry: false })?.mtimeMs ?? dir.mtimeMs))
+        } catch { /* 文件刚消失也照常出过目卡 */ }
+      }
     } catch (err) {
       problems.push(`它的设置文件读不出：${(err as Error).message}`)
     }
@@ -69,7 +75,7 @@ function summarize(place: Place, rec: EmployeeRecord): EmployeeSummary {
     ...(rec.config ? { 主脑: rec.config.主脑, 当前大脑: currentBrain(place.state, rec.dir, rec.config) } : {}),
     问题: problems,
     核对,
-    ...(核对凭据 ? { 核对凭据 } : {}),
+    ...(核对凭据 ? { 核对凭据, 过目时间 } : {}),
     ...(chiefOf(place) === rec.id ? { 总管: true, 身份: employeeIdentity(rec.dir) } : {}),
     ...lastWords(rec)
   }
@@ -273,30 +279,7 @@ export function detail(place: Place, id: string, anchor?: number): EmployeeDetai
   }
   const ownerDir = rec.clone?.ownerDir ?? rec.dir
   const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-  const brains = rec.config ? allowedBrains(rec.config) : []
-  const outside: OutsideItem[] = []
-  if (work) outside.push({ 是什么: '干活的项目', 在哪: work })
-  if (brains.includes('codex')) {
-    const home = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex')
-    outside.push({ 是什么: 'Codex 自己存的会话记录（它接上次会话要用；完整对话以员工文件夹里的为准）', 在哪: path.join(home, 'sessions') })
-    outside.push({ 是什么: 'Codex 归档后的会话记录', 在哪: path.join(home, 'archived_sessions') })
-  }
-  if (brains.includes('claude'))
-    outside.push({ 是什么: 'Claude Code 自己存的会话记录（它接上次会话要用；完整对话以员工文件夹里的为准）', 在哪: path.join(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude'), 'projects') })
-  if (brains.includes('dsh'))
-    outside.push({ 是什么: 'DeepSeek Harness 自己存的会话记录（Crewdeck 给它单独的目录）', 在哪: path.join(place.state, 'dsh', 'home', 'sessions') })
-  if (brains.includes('agy'))
-    outside.push({ 是什么: 'Antigravity 自己存的会话记录（它接上次会话要用；完整对话以员工文件夹里的为准）', 在哪: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations') })
   const isLink = rec.problems.some((p) => p.includes('员工文件夹是一个链接'))
-  let 交接: string[] = []
-  if (!isLink) {
-    try {
-      const handoff = path.join(rec.dir, '交接')
-      if (!fs.lstatSync(handoff).isSymbolicLink()) 交接 = fs.readdirSync(handoff).filter((f) => f.endsWith('.md')).sort()
-    } catch {
-      交接 = []
-    }
-  }
   let log: { entries: EmployeeDetail['对话']; bad: number; errors: string[] } = { entries: [], bad: 0, errors: [] }
   let 更早 = false
   if (!rec.problems.some((p) => p.includes('员工文件夹是一个链接'))) {
@@ -322,12 +305,8 @@ export function detail(place: Place, id: string, anchor?: number): EmployeeDetai
     ...(rec.config ? { 配置: rec.config } : {}),
     ...(work ? { 工作目录: work } : {}),
     文件夹: ownerDir,
-    记忆: rec.problems.some((p) => p.includes('员工文件夹是一个链接')) ? [] : listMemory(ownerDir, 10),
+    记忆: isLink ? [] : listMemory(ownerDir, Infinity),
     ...reviewOf(place, rec),
-    交接,
-    全局共用: rec.config ? sharedOf(rec.config) : [],
-    ...(rec.config?.要装的软件 ? { 要装的软件: softwareStatus(rec.config.要装的软件)! } : {}),
-    文件夹外: outside,
     对话: log.entries,
     例行任务: isLink || rec.clone ? [] : listRoutines(place, id, rec.dir),
     ...(更早 ? { 还有更早: true } : {}),
@@ -392,140 +371,6 @@ export function handoff(place: Place, id: string, file: unknown): string {
   const text = readInside(dir, path.join('交接', file))
   if (text === undefined) throw new Error('没有这份交接要点')
   return forBrain(text, dir, place.root)
-}
-
-/** 读一份技能文件开头的 name、description（去掉行尾注释和引号）；两样都有才算一个技能。 */
-function skillMeta(file: string): string | undefined {
-  let head = ''
-  try {
-    head = fs.readFileSync(file, 'utf8').slice(0, 8000)
-  } catch {
-    return undefined
-  }
-  const fm = head.match(/^---\s*\n([\s\S]*?)\n---/)?.[1]
-  if (!fm) return undefined
-  const field = (k: string) => {
-    const m = fm.match(new RegExp(`^${k}:[ \\t]*(.*)$`, 'm'))
-    if (!m) return undefined
-    let v = (m[1] ?? '').replace(/\s+#.*$/, '').trim()
-    if (/^[|>][+-]?$/.test(v)) {
-      // 多行写法：取下面缩进的那几行
-      const after = fm.slice((m.index ?? 0) + m[0].length).split('\n').slice(1)
-      const block: string[] = []
-      for (const line of after) {
-        if (line.trim() && !/^\s/.test(line)) break
-        block.push(line.trim())
-      }
-      v = block.join(' ').trim()
-    }
-    v = v.replace(/^["'](.*)["']$/, '$1').trim()
-    return v && v !== 'null' && v !== '~' ? v : undefined
-  }
-  const name = field('name')
-  return name && field('description') ? name : undefined
-}
-
-const isDirFollow = (full: string) => {
-  try {
-    return fs.statSync(full).isDirectory() // 坏链接会抛错，不算
-  } catch {
-    return false
-  }
-}
-
-/** Codex 的一个技能目录下装的技能：找每个写了 name 和 description 的 SKILL.md（嵌套的也找，链接跟过去）。 */
-export function skillsIn(dir: string): string[] {
-  const found = new Set<string>()
-  const walk = (d: string, depth: number) => {
-    if (depth > 8) return
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(d, { withFileTypes: true })
-    } catch {
-      return
-    }
-    if (depth > 0) {
-      const name = skillMeta(path.join(d, 'SKILL.md'))
-      if (name) found.add(name) // 里面还可能再装着技能，接着往里找
-    }
-    for (const e of entries) if (e.isDirectory() || (e.isSymbolicLink() && isDirFollow(path.join(d, e.name)))) walk(path.join(d, e.name), depth + 1)
-  }
-  walk(dir, 0)
-  return [...found].sort()
-}
-
-/** DeepSeek Harness 的规矩：技能目录下单个 .md 文件算一个，下一层文件夹里的 SKILL.md 算一个，更深的不算；名字只能是小写字母、数字、短横线。 */
-export function dshSkillsIn(dir: string): string[] {
-  const found = new Set<string>()
-  const ok = (n: string | undefined): n is string => !!n && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)
-  let entries: fs.Dirent[]
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true })
-  } catch {
-    return []
-  }
-  for (const e of entries) {
-    const full = path.join(dir, e.name)
-    if (e.name.endsWith('.md') && (e.isFile() || e.isSymbolicLink())) {
-      const name = skillMeta(full)
-      if (ok(name)) found.add(name)
-    } else if (e.isDirectory() || (e.isSymbolicLink() && isDirFollow(full))) {
-      const name = skillMeta(path.join(full, 'SKILL.md'))
-      if (ok(name)) found.add(name)
-    }
-  }
-  return [...found].sort()
-}
-
-/**
- * 各家大脑在你电脑上全局共用、Crewdeck 隔不开的东西：照实列给你看。
- * 只看在不在、列名字，不读设置文件的内容（里面可能有钥匙）。
- */
-export function sharedOf(cfg: EmployeeConfig): OutsideItem[] {
-  const brains = allowedBrains(cfg)
-  const agentsSkills = path.join(os.homedir(), '.agents', 'skills')
-  const out: OutsideItem[] = []
-  const hasText = (f: string) => {
-    try {
-      return fs.readFileSync(f, 'utf8').trim().length > 0
-    } catch {
-      return false
-    }
-  }
-  if (brains.includes('codex')) {
-    const home = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex')
-    // 照 Codex 的规矩：有内容的 AGENTS.override.md 优先，没有才用 AGENTS.md；全是空白的不算
-    const global = [path.join(home, 'AGENTS.override.md'), path.join(home, 'AGENTS.md')].find(hasText)
-    if (global) out.push({ 是什么: 'Codex 的全局说明：每个用 Codex 的员工都会读到', 在哪: global })
-    const config = path.join(home, 'config.toml')
-    if (fs.existsSync(config)) out.push({ 是什么: '你的 Codex 设置：模型、插件都在这里开关，每个用 Codex 的员工都照它来（权限 Crewdeck 起它时全开；Crewdeck 不读里面的内容）', 在哪: config })
-    for (const dir of [path.join(home, 'skills'), agentsSkills]) {
-      const has = skillsIn(dir)
-      if (has.length) out.push({ 是什么: 'Codex 的全局技能目录：装在这里的每个用 Codex 的员工都看得到（哪个停用了，以你的 Codex 设置为准）', 在哪: dir, 有: has })
-    }
-  }
-  if (brains.includes('dsh')) {
-    out.push({
-      是什么: 'DeepSeek Harness 的凭据文件：每个用它的员工共用这把钥匙（它自己目录里的技能、会话 Crewdeck 单独隔开了）',
-      // 和起它时用的是同一个（测试模式下是假的那份）
-      在哪: path.join((process.env.CREWDECK_TEST === '1' && process.env.CREWDECK_DSH_HOME) || path.join(os.homedir(), '.dsh'), '.credentials.yaml')
-    })
-    // 它不管自己的目录在哪，都会去读家目录下的 ~/.agents/skills：隔不开，照实列
-    const has = dshSkillsIn(agentsSkills)
-    if (has.length) out.push({ 是什么: 'DeepSeek Harness 也会读的全局技能目录：装在这里的每个用它的员工都看得到', 在哪: agentsSkills, 有: has })
-  }
-  if (brains.includes('claude')) {
-    const home = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude')
-    const md = path.join(home, 'CLAUDE.md')
-    if (hasText(md)) out.push({ 是什么: 'Claude Code 的全局说明：每个用 Claude Code 的员工都会读到', 在哪: md })
-    const settings = path.join(home, 'settings.json')
-    if (fs.existsSync(settings))
-      out.push({ 是什么: '你的 Claude Code 设置：权限、钩子、环境变量、模型都在这里，每个用它的员工都照它来（Crewdeck 起它时权限全开）', 在哪: settings })
-    const skills = skillsIn(path.join(home, 'skills'))
-    if (skills.length) out.push({ 是什么: 'Claude Code 的全局技能目录：装在这里的每个用它的员工都看得到', 在哪: path.join(home, 'skills'), 有: skills })
-    if (fs.existsSync(path.join(home, 'plugins'))) out.push({ 是什么: 'Claude Code 的插件：装了的每个用它的员工都能用（开关在它的设置里）', 在哪: path.join(home, 'plugins') })
-  }
-  return out
 }
 
 /** 总管桌面上的草稿（入职前查出的问题一起给）。 */

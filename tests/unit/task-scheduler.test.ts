@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -334,4 +335,87 @@ it('重启落盘失败也禁止旧活自动开工，恢复写入后先留卡点'
   recovered.finish(turn, normal)
   expect(runs).toHaveLength(2)
   expect(ledger(a).map((t: { 状态: string }) => t.状态)).toEqual(['被打断', '被打断'])
+})
+
+it('限用交代未进入通知正文也约束转达这一项的内部轮，旁边的普通提问不被永久限用', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, runs, scheduler } = await setup()
+  submit(scheduler!, a, [{ ...draft('取样'), 交代: '不希望别的分身知道这件事' }])
+  await until(() => runs.length === 1)
+  end(runs[0]!, '做完', '核实了星桥')
+  await until(() => ledger(a)[0]?.状态 === '做完')
+  const report = scheduler!.begin(a, 'internal')!
+  expect(scheduler!.context(report)).toContain('星桥')
+  expect.soft(report.restricted).toBe(true)
+  scheduler!.finish(report, normal)
+  const nextTurn = scheduler!.begin(a, 'user')!
+  scheduler!.context(nextTurn)
+  expect(nextTurn.restricted).not.toBe(true)
+  scheduler!.finish(nextTurn, normal)
+})
+
+it('意见 27，限用任务尚在做，公开任务的通知、已交代和共享资格独立', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, runs, scheduler, root } = await setup()
+  a.work = path.join(root, '测试仓')
+  execFileSync('git', ['init', '-q', a.work])
+  submit(scheduler!, a, [{ ...draft('名单'), 交代: '名单别跟其他分身说' }, draft('公开调研')])
+  await until(() => runs.length === 2)
+  expect(ledger(a)[1].接续共享).toBe(true)
+  end(runs[1]!, '做完', '公开结果')
+  await until(() => ledger(a)[1].状态 === '做完')
+  const report = scheduler!.begin(a, 'internal')!
+  expect(scheduler!.context(report)).toContain('公开结果')
+  expect.soft(report.restricted).not.toBe(true)
+  post(a, '已交代.json', { 版本: 1, 操作: '已交代', 编号: 2 })
+  scheduler!.finish(report, normal)
+  expect.soft(ledger(a)[1].接续共享).toBe(true)
+  expect.soft(ledger(a)[1].接续限用).toBeUndefined()
+  end(runs[0]!, '做完', '名单已整理')
+  await until(() => ledger(a)[0].状态 === '做完')
+  const second = scheduler!.begin(a, 'internal')!
+  expect(scheduler!.context(second)).toContain('名单已整理')
+  expect(second.restricted).toBe(true)
+  scheduler!.finish(second, normal)
+  expect(ledger(a)[1].接续共享).toBe(true)
+})
+
+it('意见 27 的待汇报对照，普通轮看过限用结果但未交代，内部轮仍需收到并限用', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, runs, scheduler } = await setup()
+  submit(scheduler!, a, [{ ...draft('数据'), 交代: '别跟其他分身说' }])
+  await until(() => runs.length === 1)
+  end(runs[0]!, '做完', '演练数据已核对')
+  await until(() => ledger(a)[0].状态 === '做完')
+  const read = scheduler!.begin(a, 'user')!
+  expect(scheduler!.context(read)).toContain('演练数据已核对')
+  scheduler!.finish(read, normal)
+  expect(ledger(a)[0].未交代).toBe(true)
+  const pending = scheduler!.begin(a, 'internal')!
+  expect.soft(scheduler!.context(pending)).toContain('演练数据已核对')
+  expect.soft(pending.restricted).toBe(true)
+  scheduler!.finish(pending, normal)
+  expect(ledger(a)[0].未交代).toBeUndefined()
+})
+
+it('意见 29 的相邻对照，不把未产生新通知的限用在做任务塞入公开普通轮', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, runs, scheduler } = await setup()
+  submit(scheduler!, a, [{ ...draft('未交的名单'), 交代: '请别传出去' }, draft('公开比对')])
+  await until(() => runs.length === 2)
+  const turn = scheduler!.begin(a, 'user')!
+  const material = scheduler!.context(turn)
+  expect.soft(material).toContain('公开比对')
+  expect.soft(material).not.toContain('未交的名单')
+  expect.soft(turn.restricted).not.toBe(true)
+  scheduler!.finish(turn, normal)
+  end(runs[0]!, '做完', '名单已核')
+  end(runs[1]!, '做完', '比对完毕')
+  await until(() => ledger(a).every((x: { 状态: string }) => x.状态 === '做完'))
+  const pending = scheduler!.begin(a, 'user')!
+  const both = scheduler!.context(pending)
+  expect(both).toContain('名单已核')
+  expect(both).toContain('比对完毕')
+  expect(pending.restricted).toBe(true)
+  scheduler!.finish(pending, normal)
 })

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { FAKE_DSH, launch, type Launched } from './helpers'
+import { demoBadge, FAKE_DSH, launch, type Launched } from './helpers'
 
 // 0.2 第一件：主脑是 DeepSeek Harness 的员工，在窗口里对话、确认、拒绝。大脑是照 ACP 格式说话的假程序。
 
@@ -42,8 +42,7 @@ test('S1 主脑是 DeepSeek Harness：标签写按量扣钱、程序和版本；
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('DeepSeek Harness')
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '按量扣钱', BRAIN_UP)
   await page.getByRole('button', { name: '大脑' }).click()
-  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText(FAKE_DSH)
-  await expect(page.getByRole('dialog', { name: '大脑详情' })).toContainText('0.0.0-fake-dsh')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 程序: FAKE_DSH, 版本: '0.0.0-fake-dsh' })
   await page.getByRole('button', { name: '大脑' }).click()
   await say(page, '你好')
   await expect(page.locator('.say').last()).toHaveText('收到：你好', BRAIN_UP)

@@ -65,7 +65,7 @@ export function memorySince(dir: string, after: string, source: string): { curso
 }
 
 export function addWorkNote(dir: string, text: string, now: Date = new Date()): void {
-  const one = text.trim().replace(/\s+/g, ' ')
+  const one = redact(text).trim().replace(/\s+/g, ' ')
   if (!one) return
   if (readInside(dir, path.join('工作记录', '记录.md')) === undefined) createInside(dir, path.join('工作记录', '记录.md'), '# 工作记录\n\n')
   appendInside(dir, path.join('工作记录', '记录.md'), `- ${human(now)} ${one}\n`)

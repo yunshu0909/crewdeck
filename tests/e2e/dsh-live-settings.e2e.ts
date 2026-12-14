@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, type Launched } from './helpers'
+import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -28,6 +28,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
   await expect(page.getByLabel('切换模型', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '切换到 DeepSeek' })).toBeEnabled()
   const afterPreview = fake.read().length
   await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')
@@ -36,7 +37,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await reply(page, '使用已选项')
   await menu(page).click()
   const actual = panel(page)
-  await expect(actual).toContainText('实际在用 deepseek-v4-pro')
+  await expect.poll(() => demoBadge(page)).toMatchObject({ 模型: 'deepseek-v4-pro' })
   expect(await actual.getByLabel('模型').locator('option').evaluateAll((nodes) => nodes.map((node) => (node as HTMLOptionElement).value))).toEqual(['', 'deepseek-flash', 'deepseek-v4-pro', 'other-vendor/other-model', 'baiduqianfan/deepseek-v4.1-flash-1017'])
   await pick(page, '思考等级', '')
   await reply(page, '恢复等级')

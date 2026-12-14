@@ -25,9 +25,12 @@ test('P3 从 Codex 一步切到第三方 Claude 模型，只给摘要，连发�
     await say(oldText)
     await page.getByRole('button', { name: '大脑', exact: true }).click()
     await page.getByRole('button', { name: '换成 Claude Code' }).click()
+    await page.getByLabel('切换模型').selectOption('deepseek/deepseek-flash')
+    await expect(page.locator('.brain-pop')).toContainText(/单独计费.*只交接对话摘要/)
     await confirmBrainSwitch(page, 'deepseek/deepseek-flash')
+    await expect(page.locator('.brain-provider')).toHaveText('DeepSeek')
     await expect(page.getByRole('button', { name: '大脑', exact: true })).toContainText('Claude Code')
-    await expect(page.locator('.handoff-card')).toContainText('DeepSeek · deepseek-flash')
+    await expect(page.locator('.handoff-card')).toHaveAttribute('title', /DeepSeek · deepseek-flash/)
     await expect(page.getByRole('dialog', { name: '大脑详情' })).toHaveCount(0)
     const id = (await page.evaluate(() => window.crewdeck.list())).find((x) => x.名字.includes('演练'))!.id
     await say('第一句')

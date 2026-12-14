@@ -318,7 +318,7 @@ describe('Claude Code 接进带话和档案', () => {
     }
   })
 
-  it('C12 档案「全局共用」列出 Claude Code 的全局说明、设置、技能；不带设置里的环境变量', async () => {
+  it('C12 清单列出 Claude Code 技能；不带设置里的环境变量', async () => {
     const { detail } = await import('../../src/main/service')
     const { acceptGuard } = await import('../../src/main/employees/guard')
     const { goodConfig, tempPlace, writeEmployee } = await import('./helpers')
@@ -333,10 +333,10 @@ describe('Claude Code 接进带话和档案', () => {
     const place = tempPlace()
     writeEmployee(place.root, '甲', goodConfig({ 主脑: 'claude', 能换成: [] }))
     acceptGuard(place, '甲')
-    const g = detail(place, '甲').全局共用
-    expect(g.some((x) => x.在哪 === path.join(home, 'CLAUDE.md'))).toBe(true)
-    expect(g.find((x) => x.在哪 === path.join(home, 'settings.json') && /权限全开/.test(x.是什么))).toBeTruthy()
-    expect(g.find((x) => x.在哪 === path.join(home, 'skills'))?.有).toEqual(['shipwright-build'])
+    const { scanCatalog } = await import('../../src/main/skills/catalog')
+    const { catalog: g } = await scanCatalog(place, new Set(['claude']))
+    expect(g.items.some(x => x.name === 'Shipwright' && x.states.claude === '装好了')).toBe(true)
+    expect(detail(place, '甲')).not.toHaveProperty('全局共用')
     expect(JSON.stringify(g)).not.toMatch(/sk-ant-secret|10\.0\.0\.9/)
   })
 })

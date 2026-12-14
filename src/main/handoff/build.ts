@@ -1,3 +1,4 @@
+import { maskKeys } from '../api-keys/mask'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -229,7 +230,7 @@ export function writeHandoff(dir: string, body: string, o: HandoffOptions): stri
     : o.原因
   let name = `${String(n).padStart(4, '0')}-${safe(tag)}.md`
   for (let i = 2; fs.existsSync(path.join(dir, '交接', name)); i++) name = name.replace(/\.md$/, `-${i}.md`)
-  createInside(dir, path.join('交接', name), body)
+  createInside(dir, path.join('交接', name), maskKeys(body))
   return name
 }
 

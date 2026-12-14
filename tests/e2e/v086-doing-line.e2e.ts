@@ -51,20 +51,18 @@ test('E1 窄窗口 + 几十行 heredoc 写长文件名：那一行最多两行�
   await expect(raw).toContainText('import collections')
 })
 
-test('E2 一步做完停一会儿再开下一步：对话写「刚跑完…（已经 N 秒）」，侧栏也留出步数和耗时', async () => {
+test('E2 一步做完停一会儿再开下一步：对话写「刚跑完…（已经 N 秒）」，侧栏只留件数和耗时', async () => {
   const { page, app } = await setup()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(860, 640))
   await say(page, '两步')
   const typing = page.locator('.typing')
   await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
   await expect(typing).toContainText(/已经 [1-9]\d* 秒/)
-  const row = page.locator('.row[data-emp="甲"] .pv')
-  await expect(row.locator('.st')).toHaveText('跑完')
-  await expect(row).toContainText('npm test')
-  await expect(row).toContainText('第 1 步')
-  await expect(row).toContainText(/[1-9]\d* 秒/)
+  const row = page.locator('.row[data-emp="甲"]')
+  await expect(row).not.toContainText('npm test')
+  await expect(row).toContainText(/1 件 · [1-9]\d* 秒/)
   const visible = await row.evaluate((el) => {
-    const tail = el.querySelector('.tail')
+    const tail = el.querySelector('.busy-meta')
     if (!tail) return false
     const a = el.getBoundingClientRect()
     const b = tail.getBoundingClientRect()

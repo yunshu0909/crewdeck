@@ -642,3 +642,24 @@ describe('说明书里告诉员工怎么标、告诉帮手写进度', () => {
     expect(child).toContain('进度：')
   })
 })
+
+it('待验收只给还在托盘、做完带页且完成后没发过话的任务，等你回答仍优先', async () => {
+  const { root } = tempPlace()
+  const dir = writeEmployee(root, '甲', goodConfig())
+  const page = path.join(root, '交付.html')
+  fs.writeFileSync(page, '<h1>交付</h1>')
+  const done = { 状态: '做完', 结束: at(10), 验收页: page, 未交代: true }
+  writeBook(dir, [
+    task(1, done),
+    task(2, { ...done, 结束: at(5) }),
+    task(3, { ...done, 等老板定: '发布吗？' }),
+    task(4, { ...done, 验收页: path.join(root, '不存在.html') }),
+    task(5, { ...done, 验收页: undefined, 内容: '验收页：' + page }),
+    task(6, { ...done, 结束: at(5), 交代于: at(6), 未交代: false })
+  ], { 老板上次发话: at(7) })
+  const tray = await trayOf(dir)
+  expect(tray?.任务.map(t => t.编号)).toEqual([3, 1, 2, 4, 5])
+  expect(tray?.任务[0]?.状态).toBe('等你回答')
+  expect(tray?.任务[2]).toMatchObject({ 状态: '做完', 验收页: page })
+  expect(tray?.任务.filter(t => '待验收' in t && t.待验收).map(t => t.编号)).toEqual([1, 5])
+})

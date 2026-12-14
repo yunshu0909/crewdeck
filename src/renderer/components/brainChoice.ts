@@ -1,0 +1,70 @@
+import type { BrainId, SwitchOptions } from '../../shared/types'
+
+export type Model = SwitchOptions['models'][number]
+export type Setting = SwitchOptions['setting']
+export const own = '$default'
+const names: Record<string, string> = { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
+export const effortName = (x: string) => names[x] ?? x
+
+/** 版本按字符串处理，保留 1.0、5.10 这样的精度。 */
+export function shortName(m: Model, versions?: Record<string, string>): string {
+  const full = versions?.[m.id] ?? m.id
+  const parts = /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$/i.exec(full)
+  if (parts) return parts[1]![0]!.toUpperCase() + parts[1]!.slice(1) + ' ' + parts[2] + '.' + parts[3]
+  return m.名字 || m.id
+}
+
+export function unknown(m?: Model) {
+  return m?.档位 === '没问到' || (m?.确认 === false && m.档位 === undefined)
+}
+
+export function fit(m: Model | undefined, want?: string, versions?: Record<string, string>) {
+  if (!want || !m) return { effort: '' }
+  if (m.思考.includes(want) || unknown(m)) return { effort: want }
+  if (!m.思考.length) return { effort: '', note: shortName(m, versions) + ' 自动决定思考等级。' }
+  const order = Object.keys(names)
+  const effort = order.slice(0, Math.max(0, order.indexOf(want))).reverse().find(x => m.思考.includes(x)) ?? m.思考[0]!
+  return { effort, note: shortName(m, versions) + ' 没有「' + effortName(want) + '」这一档，先用「' + effortName(effort) + '」。' }
+}
+
+export interface Draft extends SwitchOptions {
+  to: BrainId
+  model: string
+  effort: string
+  edited?: boolean
+  note?: string
+  checking?: boolean
+  error?: string
+  guidance?: boolean
+  retrySwitch?: boolean
+}
+
+export interface Transfer {
+  draft: Draft
+  request: string
+  phase: 'connecting' | 'handover' | 'done' | 'failed' | 'cancelled'
+  error?: string
+  retry?: boolean
+}
+
+export function candidate(d: Draft) {
+  return d.models.find(m => d.model === own ? m.默认 : m.id === d.model)
+}
+
+/** 目录只更新仍有效的选择。用户刚点的模型消失时要求重选，不替人确认另一个。 */
+export function reconcile(to: BrainId, options: SwitchOptions, edited?: Draft): Draft {
+  const { models, setting, versions } = options
+  const model = edited?.model ?? setting.模型 ?? own
+  const want = edited ? edited.effort : setting.思考
+  const selected = models.find(m => model === own ? m.默认 : m.id === model)
+  if (!model || (model !== own && !selected)) {
+    const note = options.known === false ? '暂时没核实到这个模型，请重选。' : '这个模型已经不在列表里，请重选。'
+    return { ...options, to, model: '', effort: want ?? '', note, edited: !!edited }
+  }
+  const fitted = fit(selected, want, versions)
+  return { ...options, to, model, ...fitted, edited: !!edited, note: fitted.note ?? edited?.note }
+}
+
+export function settingFor(d: Draft): Setting {
+  return { ...(d.model === own ? {} : { 模型: d.model }), ...(d.effort ? { 思考: d.effort } : {}) }
+}

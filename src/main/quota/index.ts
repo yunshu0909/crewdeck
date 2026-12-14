@@ -1,3 +1,4 @@
+import { noteAvailableCard } from './available'
 import { 数都还新, 窗口名重了, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
 import { locateProgram } from '../brains/locate'
 import { queryAgy } from './agy'
@@ -88,6 +89,7 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   const p = (脑 === 'codex' ? queryCodex(program, env, { ...q, onAccount: rememberAccount }) : queryAgy(program, env, q))
     .then((card) => {
       记尝试(脑, at, card)
+      noteAvailableCard(脑, card, at)
       if (card.状态 === '有数') 写旧数(脑, card)
       else if (card.状态 === '没登录' || (card.状态 === '查不到' && card.作废旧数)) 清旧数(脑)
       return card
