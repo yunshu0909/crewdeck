@@ -132,6 +132,10 @@ npm run pack:install   # 打包 Crewdeck.app、本机签名，装进「应用程
 
 打开 Crewdeck，侧栏最上面是总管，它默认用 Claude Code。你装的是另一家，就先在输入框下面把大脑切过去，再跟它说你想要一个什么样的员工。
 
+## 参与贡献
+
+欢迎提 issue 和 PR。Crewdeck 在本地开发，这个仓库按版本同步，所以 PR 不会在 GitHub 上直接点合并：审过、决定收下的改动会进入下一个版本，保留你的作者署名，我们会在 PR 下告诉你收进了哪一版。详见[参与贡献](docs/CONTRIBUTING.md)。
+
 ## 许可证
 
 [MIT](LICENSE)

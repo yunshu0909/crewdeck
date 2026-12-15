@@ -132,6 +132,10 @@ Prefer not to touch `/Applications`? `npm run pack` puts the app in `dist/`. `np
 
 Open Crewdeck: the chief of staff (总管) is waiting at the top of the sidebar, and it uses Claude Code by default. If you installed a different CLI, switch its brain under the composer first, then tell it what kind of employee you need.
 
+## Contributing
+
+Issues and pull requests are welcome. Crewdeck is developed locally and this repository is synced once per release, so PRs are not merged with GitHub's "Merge" button: changes we accept ship in the next release with your authorship kept, and we reply on the PR with the version. See [Contributing](docs/CONTRIBUTING.en.md).
+
 ## License
 
 [MIT](LICENSE)
