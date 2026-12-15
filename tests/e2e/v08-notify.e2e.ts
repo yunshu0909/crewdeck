@@ -42,14 +42,14 @@ test('N1 没在看它时它做完了：弹「做完了」（标题员工名、�
   await sayThenLeave(s.page, '慢慢说')
   await expect.poll(() => s.read().filter((x) => x.通知), { timeout: 30000 }).toHaveLength(1)
   expect(s.read().find((x) => x.通知)).toMatchObject({ 通知: { 种类: '做完了', 标题: '甲员工 · 做完了', 静音: true, 正文: '慢慢说完了' } })
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
-  // #104：未读是名字后面的红色数字（新来几轮），不是小圆点
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveText('1')
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCSS('background-color', 'rgb(229, 72, 77)')
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(1)
+  // #104：未读是名字后面的红色数字（新来几轮）；#114 起挂在「等你的」的没看行里，名单不挂
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveText('1')
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCSS('background-color', 'rgb(229, 72, 77)')
   if (process.env.SIDEBAR_EVIDENCE) await s.page.screenshot({ path: path.join(process.env.SIDEBAR_EVIDENCE, '未读红色数字.png'), animations: 'disabled' })
   expect(s.read().filter((x) => x.程序坞 !== undefined).at(-1)).toMatchObject({ 程序坞: 1 })
   await s.page.locator('.row[data-emp="甲"]').click()
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(0)
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(0)
   await expect.poll(() => s.read().filter((x) => x.程序坞 !== undefined).at(-1)?.程序坞).toBe(0)
 })
 
@@ -61,7 +61,7 @@ test('N2 正看着它时做完：不弹、不出点', async () => {
   await expect(s.page.locator('.say').last()).toHaveText('收到：你好')
   await s.page.waitForTimeout(500)
   expect(s.read().filter((x) => x.通知)).toHaveLength(0)
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(0)
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(0)
 })
 
 test('N3 问了你、出错停住各弹对应的；你停下的不弹；挂出确认卡弹「问了你」', async () => {
@@ -106,7 +106,7 @@ test('N4 设置窗口里关掉「员工做完了」：做完了不弹，问了�
   await sayThenLeave(s.page, '你好')
   await s.page.waitForTimeout(800)
   expect(s.read().filter((x) => x.通知)).toHaveLength(0)
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(1)
   expect(s.read().filter((x) => x.程序坞 !== undefined).at(-1)).toMatchObject({ 程序坞: 0 })
   await sayThenLeave(s.page, '要什么颜色？')
   await expect.poll(() => s.read().filter((x) => x.通知).length).toBe(1)
@@ -145,9 +145,9 @@ test('N7 选中的就是它、但窗口不在前面（你在别的应用里）�
   await s.app.evaluate(() => (globalThis as unknown as { __crewdeckSetFront: (v: boolean) => void }).__crewdeckSetFront(false))
   await s.page.evaluate(() => window.crewdeck.send('甲', '你好'))
   await expect.poll(() => s.read().filter((x) => x.通知).length).toBe(1)
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(1)
   await s.app.evaluate(() => (globalThis as unknown as { __crewdeckSetFront: (v: boolean) => void }).__crewdeckSetFront(true))
-  await expect(s.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(0)
+  await expect(s.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(0)
 })
 
 test('N8 问了你：正文给问的那句（前面一大段背景不挤掉它）', async () => {

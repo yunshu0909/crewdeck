@@ -67,8 +67,8 @@ function sideOf(e: LogEntry): Side {
     case '确认':
       return (e.内容 as { 状态?: string })?.状态 === '等你' ? 'side' : 'none'
     case '标记':
-      // 「答了题 #序号」是内部记号：答案已经显示成你说的那句话，不再单独占一行
-      return e.内容 === '开始' || e.内容 === '结束' || (typeof e.内容 === 'string' && /^答了题 #\d+$/.test(e.内容)) ? 'none' : 'center'
+      // 答题和重试的送达确认不单独占一行
+      return e.内容 === '开始' || e.内容 === '结束' || (typeof e.内容 === 'string' && /^(?:答了题|重试已送达) #\d+$/.test(e.内容)) ? 'none' : 'center'
     default:
       return 'center'
   }
@@ -193,6 +193,7 @@ function Row(props: {
 export interface LiveView {
   /** 尚在连接，收到「你」的正式记录或回到空闲即撤下。 */
   发送预览?: string
+  唤醒中?: boolean
   连接供应商?: string
   text: string
   /** 正在跑的步骤；第：这一轮里它是第几步。 */
@@ -240,7 +241,6 @@ function shortLabel(种类: string, 结果?: string): string {
  */
 export function doingParts(l: LiveView | undefined, now = Date.now(), side = false): DoingParts {
   if (l?.连接供应商) return { what: `正在连接 ${l.连接供应商}…`, tail: '' }
-  if (l?.发送预览) return { what: '正在连接', tail: '' }
   const n = l?.n ?? 0
   const step = l?.steps.at(-1)
   // 「进度：」写完以后没再开始新的一步，才算说的是眼下这件事
@@ -262,6 +262,7 @@ export function doingParts(l: LiveView | undefined, now = Date.now(), side = fal
     }
     return { what: `${doneLabel(last.种类, last.结果)} ${target}`, tail: `${at ? `第 ${at} 步` : ''}${ago >= 1000 ? `（已经 ${since(ago)}）` : ''}` }
   }
+  if (l?.唤醒中 && !l.text) return { what: '正在叫醒大脑', tail: '' }
   if (!n) return side ? { st: '正在干活', what: '在想', tail: '' } : { what: '在想', tail: '' }
   return side ? { st: '正在干活', what: '', tail: `第 ${n} 步` } : { what: '', tail: `第 ${n} 步` }
 }
@@ -498,7 +499,7 @@ export function Timeline(props: {
   onRaw?: (steps: LogEntry[]) => void
   /** 「接着做」（只给最后一轮出错停住的）。 */
   onResume?: () => Promise<void>
-  /** 写锁时「重试」最后一句（只给最后一轮出错停住的）。 */
+  /** 没发出去时「重试」最后一句（只给最后一轮出错停住的）。 */
   onRetry?: () => Promise<void>
   /** 你在对话里做了一件事（发一句、回答、接着做、重试）就加一：聊天区回到最底下、接着跟。 */
   jump?: number
@@ -809,6 +810,7 @@ export function Timeline(props: {
               reason={turn.outcome!.一句 ?? ''}
               steps={turn.steps}
               {...(turn === lastTurn && !props.working && props.onResume && canRetry ? { onResume: props.onResume } : {})}
+              unsent={detail.对话.slice(Math.max(turn.s, 0), i).some(x => x.类 === '标记' && /^大脑没接上[:：]/.test(String(x.内容)))}
               {...(turn === lastTurn && !props.working && props.onRetry && canRetry ? { onRetry: props.onRetry } : {})}
               {...(turn === lastTurn && !props.working && props.onSwitchBrain ? { onSwitchBrain: props.onSwitchBrain } : {})}
             />,

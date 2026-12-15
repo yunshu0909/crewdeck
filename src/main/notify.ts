@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { NotifySettings, TurnOutcome } from '../shared/types'
+import type { NotifySettings, TurnOutcome, UnseenState } from '../shared/types'
 import type { TaskReport } from './tasks/scheduler'
 import { rootKey, type Place } from './paths'
 
@@ -18,7 +18,7 @@ export interface Shown {
 }
 
 type Item = { id: string; key: string; kind: 'reply' | 'choice' | 'blocked' | 'card' | 'done' }
-type Saved = { unseen: string[]; counts?: Record<string, number>; items: Item[] }
+type Saved = { unseen: string[]; counts?: Record<string, number>; lastAt?: Record<string, number>; items: Item[] }
 
 export interface NotifyDeps {
   place: Place
@@ -27,8 +27,8 @@ export interface NotifyDeps {
   show: (n: Shown, onClick: () => void, shouldDeliver: () => boolean) => void
   exists?: (id: string) => boolean
   badge: (n: number) => void
-  /** 没看的员工变了：名单，以及每人上次看过以后新来几轮（侧栏的红色数字）。 */
-  changed: (ids: string[], counts?: Record<string, number>) => void
+  /** 没看的员工变了：名单、每人上次看过以后新来几轮（红色数字）、最后一条新回复的时刻（侧栏「等你的」排序和时间）。 */
+  changed: (unseen: UnseenState) => void
   open: (id: string, seq?: number) => void
 }
 
@@ -46,6 +46,8 @@ export function clip(text: string, max = 120): string {
 export class Notifier {
   /** 没看的员工 → 上次看过以后新来的轮数。 */
   private unseen: Map<string, number>
+  /** 没看的员工 → 最后一次加一的时刻（毫秒）。 */
+  private lastAt: Map<string, number>
   /** 同一个序号（问卡、收轮）只算一次：记每人最近算过的序号。 */
   private lastCounted = new Map<string, string>()
   /** 这一轮已经算过数的员工：一轮里陆续说的话、挂的卡和最后收轮合起来只算一次，大脑收轮时清掉。 */
@@ -69,6 +71,13 @@ export class Notifier {
       const n = Number((saved as Record<string, unknown>)[id])
       return [id, Number.isInteger(n) && n > 0 ? n : 1] as [string, number]
     }))
+    // 旧存档没有时刻：按读到存档的这一刻算
+    const at = !Array.isArray(data) && data?.lastAt && typeof data.lastAt === 'object' ? data.lastAt as Record<string, unknown> : {}
+    const loaded = Date.now()
+    this.lastAt = new Map([...this.unseen.keys()].map((id) => {
+      const t = Number(at[id])
+      return [id, Number.isFinite(t) && t > 0 ? t : loaded] as [string, number]
+    }))
     this.items = Array.isArray((data as Partial<Saved>)?.items)
       ? (data as Saved).items.filter((item) => item && typeof item.id === 'string' && typeof item.key === 'string' && ['reply', 'choice', 'blocked', 'done'].includes(item.kind))
       : []
@@ -86,7 +95,7 @@ export class Notifier {
 
   private save(): void {
     try {
-      const data: Saved = { unseen: [...this.unseen.keys()], counts: Object.fromEntries(this.unseen), items: this.items }
+      const data: Saved = { unseen: [...this.unseen.keys()], counts: Object.fromEntries(this.unseen), lastAt: Object.fromEntries(this.lastAt), items: this.items }
       const all = { ...this.read(), [rootKey(this.d.place)]: data }
       fs.mkdirSync(this.d.place.state, { recursive: true })
       const target = path.join(this.d.place.state, FILE)
@@ -107,6 +116,12 @@ export class Notifier {
     return Object.fromEntries([...this.unseen].filter(([id]) => this.d.exists?.(id) ?? true))
   }
 
+  /** 侧栏「等你的」要的一份：名单、数目、最后一条新回复的时刻（只含还在的员工）。 */
+  snapshot(): UnseenState {
+    const ids = this.list()
+    return { 名单: ids, 数目: this.counts(), 时间: Object.fromEntries(ids.map((id) => [id, this.lastAt.get(id) ?? Date.now()])) }
+  }
+
   private watching(id: string): boolean {
     return this.viewing.focused && this.viewing.id === id
   }
@@ -118,7 +133,7 @@ export class Notifier {
   private changed(): void {
     this.save()
     this.settingsChanged()
-    this.d.changed(this.list(), this.counts())
+    this.d.changed(this.snapshot())
   }
 
   setViewing(id: string | undefined, focused: boolean): void {
@@ -129,6 +144,7 @@ export class Notifier {
     this.closedCounted.delete(id)
     const last = this.latest.get(id)
     if (last !== undefined) this.readThrough.set(id, last)
+    this.lastAt.delete(id)
     const unseen = this.unseen.delete(id)
     if (!this.remove(id, (item) => item.kind === 'done') && unseen) this.changed()
   }
@@ -178,6 +194,7 @@ export class Notifier {
 
   private bump(id: string): void {
     this.unseen.set(id, (this.unseen.get(id) ?? 0) + 1)
+    this.lastAt.set(id, Date.now())
     this.changed()
   }
 
@@ -196,6 +213,7 @@ export class Notifier {
     this.closedCounted.delete(id)
     this.latest.delete(id)
     this.readThrough.delete(id)
+    this.lastAt.delete(id)
     const unseen = this.unseen.delete(id)
     if (!this.remove(id, () => true) && unseen) this.changed()
   }

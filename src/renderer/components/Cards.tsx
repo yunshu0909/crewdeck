@@ -455,7 +455,7 @@ export function DeliveryCards(props: { text: string; body: string; onOpen: (href
 }
 
 /** 出错块：红底，说清停在哪；只写查得到的（改过几个文件、跑过几条命令）。最后一轮才有按钮。 */
-export function ErrorBlock(props: { seq?: number; reason: string; steps: LogEntry[]; onResume?: () => Promise<void>; onRetry?: () => Promise<void>; onSwitchBrain?: () => void }) {
+export function ErrorBlock(props: { seq?: number; unsent?: boolean; reason: string; steps: LogEntry[]; onResume?: () => Promise<void>; onRetry?: () => Promise<void>; onSwitchBrain?: () => void }) {
   const real = realSteps(props.steps)
   // 只数真发生了的：改文件要改成了；命令要真跑了（做完、失败、没跑完都算跑过；你拒绝了、作废了的没跑）
   const ok = (e: LogEntry) => /^做完了/.test((e.内容 as StepContent).结果 ?? '')
@@ -477,16 +477,15 @@ export function ErrorBlock(props: { seq?: number; reason: string; steps: LogEntr
         {props.reason}
         {did ? `\n这一轮${did}。` : ''}
       </div>
-      {locked
-        ? props.onRetry
-          ? <ResumeButton label="重试" onResume={props.onRetry} extra={switchBtn} />
-          : switchBtn && <div className="opts">{switchBtn}</div>
-        : props.onResume && <ResumeButton onResume={props.onResume} />}
+      {(props.unsent || locked) && props.onRetry
+        ? <ResumeButton label="重试" onResume={props.onRetry} extra={locked && switchBtn} />
+        : locked ? switchBtn && <div className="opts">{switchBtn}</div>
+          : props.onResume && <ResumeButton onResume={props.onResume} />}
     </>
   )
 }
 
-/** 「接着做」：替你说一句「先看看刚才做到哪了、哪些已经做完，再接着做」；写锁时也叫「重试」。 */
+/** 「接着做」：替你说一句「先看看刚才做到哪了、哪些已经做完，再接着做」；没发出去时用「重试」发原话。 */
 export function ResumeButton(props: { onResume: () => Promise<void>; label?: string; extra?: ReactNode }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()

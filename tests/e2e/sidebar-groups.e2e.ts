@@ -72,7 +72,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(side.locator('.side-top button, .pv')).toHaveCount(0)
   await expect(side.locator('.chief')).toHaveText('总管')
   await expect(side.locator('.side-foot')).not.toContainText('Crewdeck')
-  await expect(side.locator('h2')).toHaveText(['要你做的2', '在忙1', '待命2'])
+  await expect(side.locator('h2')).toHaveText(['等你的2', '在忙1', '待命2'])
   await expect(side.locator('.todo-kind')).toHaveText(['验收', '回答'])
   await expect(side.locator('.todo-row .av').first()).toHaveCSS('width', '28px')
   await expect(side.locator('.clone-row .av')).toHaveCSS('width', '22px')
@@ -101,7 +101,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(side.locator('.todo-kind')).toHaveText(['验收'])
   await page.locator('.row[data-emp="研发员工"] .name').click()
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(side.locator('h2')).toHaveText(['要你做的1', '待命3'])
+  await expect(side.locator('h2')).toHaveText(['等你的1', '待命3'])
 })
 
 test('打开一张只收这一张，重开仍记得，分身发话收起本人余下的验收', async () => {
@@ -131,7 +131,7 @@ test('打开一张只收这一张，重开仍记得，分身发话收起本人�
   await run.page.getByLabel('输入框').fill('收到')
   await run.page.getByLabel('输入框').press('Enter')
   await expect(run.page.locator('.say').last()).toContainText('收到')
-  await expect(run.page.locator('.todo-empty')).toHaveText('要你做的没有')
+  await expect(run.page.locator('.todo-empty')).toHaveText('等你的没有')
   await run.app.close()
   run = await launch(place)
   await expect(run.page.locator('.row')).toHaveCount(4)
@@ -272,7 +272,7 @@ test('选择题不用点选项，打字答完员工接话，侧栏不再显示�
   await input.press('Enter')
   await expect(page.locator('.say').last()).toHaveText('收到：都不要，用绿色')
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible()
-  await expect(page.locator('.todo-empty')).toHaveText('要你做的没有')
+  await expect(page.locator('.todo-empty')).toHaveText('等你的没有')
   await capture(page, '打字答完')
   await run.app.close()
   run = await launch(place)
@@ -346,4 +346,102 @@ test('文件卡记录写不进，当前窗口仍能收起，不另写侧栏的�
   await expect(run.page.locator('.todo-empty')).toBeVisible()
   expect(await run.page.evaluate(async () => (await window.crewdeck.sidebar('研发员工')).actions)).toEqual([])
   expect(fs.existsSync(path.join(place.state, '侧栏已看.json'))).toBe(false)
+})
+
+/** 看着 viewing 的时候，别人回了一句：等主进程记下它没看。 */
+async function replyAway(page: Page, id: string, text = '你好') {
+  await page.evaluate(([i, t]) => window.crewdeck.send(i!, t!), [id, text])
+  await expect.poll(async () => (await page.evaluate(() => window.crewdeck.unseen())).名单).toContain(id)
+}
+
+test('等你的：回了话没看的一人一行、最新在上，超过 5 行收起；点哪行只清哪个会话，点分身展开本人；选中只亮名单', async () => {
+  const place = setup(['甲', '乙', '丙', '丁', '戊', '研发员工'])
+  const clone = openClone(place, '研发员工')
+  run = await launch(place)
+  const { page } = run
+  const side = page.locator('.side')
+  await expect(page.locator('.list .row')).toHaveCount(7)
+  await page.clock.install()
+  await page.locator('.row[data-emp="甲"] .name').click()
+  await expect(page.locator('.pill')).toContainText('甲')
+  for (const id of ['乙', '丙', '丁', '戊', '研发员工', clone, '总管']) await replyAway(page, id)
+  const waits = side.locator('.wait-row')
+  const ids = () => waits.evaluateAll(rows => rows.map(r => r.getAttribute('data-wait')))
+  await expect(side.locator('h2').first()).toHaveText('等你的6')
+  await expect.poll(ids).toEqual([clone, '研发员工', '戊', '丁', '丙'])
+  await expect(side.locator('.wait-sep')).toHaveCount(0)
+  // 名单不挂红数字、不因未读加粗；总管的未读只在顶上
+  await expect(side.locator('.list .row .dot')).toHaveCount(0)
+  await expect(side.locator('.row[data-emp="乙"] .name')).toHaveCSS('font-weight', '500')
+  await expect(side.locator('.chief .dot')).toHaveText('1')
+  await expect(waits.first().locator('.dot')).toHaveText('1')
+  await expect(waits.first().locator('.wait-when')).toHaveText('刚刚')
+  await page.clock.fastForward(5 * 60000)
+  await expect(waits.first().locator('.wait-when')).toHaveText('5 分前')
+  // 尺寸：行高 34、头像 24、文字左缘和下面名单的名字对齐
+  await expect(waits.first()).toHaveCSS('height', '34px')
+  await expect(waits.first().locator('.av')).toHaveCSS('width', '24px')
+  const left = async (sel: string) => (await side.locator(sel).first().boundingBox())!.x
+  expect(Math.abs(await left('.wait-row .name') - await left('.list .row .name'))).toBeLessThanOrEqual(1)
+  // 展开其余 / 收起：只在这次窗口里记着
+  const more = side.locator('.wait-more')
+  await expect(more).toHaveText('展开其余 1 人')
+  await more.click()
+  await expect.poll(ids).toEqual([clone, '研发员工', '戊', '丁', '丙', '乙'])
+  await expect(more).toHaveText('收起')
+  await more.click()
+  await expect(waits).toHaveCount(5)
+  // 本人折叠着，点没看行里的分身：切到分身、展开本人；本人那行还在
+  await side.getByRole('button', { name: '收起分身' }).click()
+  await expect(side.locator('.clone-row')).toHaveCount(0)
+  await side.locator(`.wait-row[data-wait="${clone}"]`).click()
+  await expect(page.locator('.pill')).toContainText('研发员工 · 2')
+  await expect(side.locator(`.clone-row[data-emp="${clone}"]`)).toHaveClass(/\bsel\b/)
+  await expect.poll(ids).toEqual(['研发员工', '戊', '丁', '丙', '乙'])
+  await expect(side.locator('h2').first()).toHaveText('等你的5')
+  await expect(more).toHaveCount(0)
+  // 选中只亮下面名单那一行
+  await expect(side.locator('.sel')).toHaveCount(1)
+  // 点本人：只清本人；点名单行、点总管行：各清各的
+  await side.locator('.wait-row[data-wait="研发员工"]').click()
+  await expect(page.locator('.pill')).toHaveText('研发员工')
+  await expect.poll(ids).toEqual(['戊', '丁', '丙', '乙'])
+  await side.locator('.row[data-emp="乙"] .name').click()
+  await expect.poll(ids).toEqual(['戊', '丁', '丙'])
+  await side.locator('.chief').click()
+  await expect(side.locator('.chief .dot')).toHaveCount(0)
+  await expect.poll(ids).toEqual(['戊', '丁', '丙'])
+  await expect(side.locator('h2').first()).toHaveText('等你的3')
+})
+
+test('等你的：有白卡的会话不重复列，白卡在别处处理掉后出现在没看行；560 高窗口白卡 2 张加没看 5 行还看得见「在忙」', async () => {
+  const place = setup(['研发员工', '视频讲解员', '记录员', '甲', '乙', '丙', '丁', '戊', '己'])
+  deliveries(place.root, '研发员工', ['新版自动下载安装（#95）和更新记录、安装步骤的逐条核对说明'])
+  run = await launch(place)
+  const { page, app } = run
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1000, 560))
+  const side = page.locator('.side')
+  await say(page, '视频讲解员', '异步选择')
+  await expect(side.locator('.todo-what', { hasText: '船帆用哪种颜色' })).toBeVisible()
+  await say(page, '记录员', '进度慢')
+  for (const id of ['甲', '乙', '丙', '丁', '戊', '己']) await replyAway(page, id)
+  // 白卡在别处答掉（打字答了，没点开看）：它回的话还没看，自动出现在没看行
+  await replyAway(page, '视频讲解员', '都不要，用绿色')
+  await expect(side.locator('.todo-row')).toHaveCount(1)
+  await expect(side.locator('.wait-row').first()).toHaveAttribute('data-wait', '视频讲解员')
+  await expect(side.locator('h2').first()).toHaveText('等你的8')
+  await expect(side.locator('.wait-sep')).toHaveCount(1)
+  // 再挂一张回答白卡：同一会话只出白卡，不重复列没看行
+  await replyAway(page, '视频讲解员', '异步选择')
+  await expect(side.locator('.todo-row')).toHaveCount(2)
+  await expect(side.locator('.wait-row[data-wait="视频讲解员"]')).toHaveCount(0)
+  await expect(side.locator('h2').first()).toHaveText('等你的8')
+  await expect(side.locator('.wait-row')).toHaveCount(5)
+  await expect(side.locator('.wait-more')).toHaveText('展开其余 1 人')
+  const gap = await side.evaluate(el => {
+    const list = el.querySelector('.list')!.getBoundingClientRect()
+    const busy = el.querySelector('section[aria-label="在忙"] h2')!.getBoundingClientRect()
+    return list.bottom - busy.bottom
+  })
+  expect(gap).toBeGreaterThanOrEqual(0)
 })

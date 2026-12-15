@@ -1,3 +1,4 @@
+import { deliveryStatus } from '../../shared/choice'
 import { BRAIN_NAMES, type LogEntry } from '../../shared/types'
 import { readLog } from '../conversation/log'
 import { redact } from '../conversation/redact'
@@ -60,14 +61,8 @@ function line(entry: LogEntry): string {
 function delivered(entry: LogEntry, at: number, entries: LogEntry[]): boolean {
   if (entry.类 !== '你' && entry.类 !== '员工') return false
   if (entry.类 !== '你') return true
-  for (let i = at + 1; i < entries.length; i++) {
-    const later = entries[i]!
-    if (later.类 === '你') break
-    if (later.类 !== '标记' || typeof later.内容 !== 'string') continue
-    if (/^答了题 #\d+$/.test(later.内容)) return true
-    if (/^(大脑没接上：|你停下了（还没发给大脑）|这一轮没做成：(?:原会话接不上了|接不上上次的会话|大脑没有确认收到))/.test(later.内容)) return false
-  }
-  return entry.答题 === undefined
+  const status = deliveryStatus(entries, at, /^这一轮没做成：(?:原会话接不上了|接不上上次的会话|大脑没有确认收到)/)
+  return status === '已确认' || (status === undefined && entry.答题 === undefined)
 }
 
 type WriteDraft = (prompt: string) => Promise<string | undefined>

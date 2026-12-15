@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, FAKE_CLAUDE, launch, tmp, type Launched } from './helpers'
 
-// 点发送就清空输入框和等着发的附件；没发出去（报错、还没接上就停下）原样放回
+// 点发送就清空输入框和等着发的附件；未保存或主动停下才放回，已记录的失败从对话重试
 
 let L: Launched | undefined
 test.afterEach(async () => {
@@ -61,25 +61,29 @@ test('P1 点发送就清空输入框和附件，不等它接上', async () => {
   await expect(chips(page).locator('.att-chip')).toHaveCount(0)
 })
 
-test('P2 没发出去：原话和附件放回，改掉设置后能直接重发', async () => {
+test('P2 设置被拒：原话和附件只留在对话，改掉设置后点重试', async () => {
   const { page, fake } = await setup({ FAKE_CLAUDE_SETTING_DELAY: '1200', FAKE_CLAUDE_REJECT_EFFORT: 'max' })
   await pick(page, '模型', 'opus')
   await pick(page, '思考等级', 'max')
   await attach(page, file('带附件的稿子.txt'))
-  const text = '这句会没存下\n第二行'
+  const text = '这句已记下\n第二行'
   await box(page).fill(text)
   await box(page).press('Enter')
   await expect(box(page)).toHaveValue('', { timeout: 400 })
   await expect(chips(page).locator('.att-chip')).toHaveCount(0, { timeout: 400 })
-  await expect(page.locator('.input-note.bad')).toContainText('没存下')
+  await expect(page.locator('.input-note.bad')).toContainText('已记下，没发出去：')
   await expect(page.locator('.input-note.bad')).toContainText('effort rejected')
-  await expect(box(page)).toHaveValue(text)
-  await expect(chips(page).locator('.att-chip')).toHaveCount(1)
-  await expect(chips(page)).toContainText('带附件的稿子.txt')
+  await expect(page.locator('.me')).toHaveCount(1)
+  await expect(page.getByLabel('出错停住了')).toContainText('effort rejected')
+  await expect(box(page)).toHaveValue('')
+  await expect(chips(page).locator('.att-chip')).toHaveCount(0)
+  await expect(page.locator('.me')).toContainText('带附件的稿子.txt')
   expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(0)
   await pick(page, '思考等级', 'low')
-  await box(page).press('Enter')
-  await expect(page.locator('.say').last()).toContainText('收到：')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.locator('.say').last()).toContainText('收到：这句已记下')
+  await expect(page.locator('.me')).toHaveCount(1)
+  await expect(page.locator('.input-note.bad')).toHaveCount(0)
   await expect(chips(page).locator('.att-chip')).toHaveCount(0)
 })
 
@@ -106,4 +110,109 @@ test('P4 发送途中写的新草稿：成功不清、也不被旧句盖掉', as
   await box(page).fill('新写的一句')
   await expect(page.locator('.say').last()).toContainText('收到：旧的一句')
   await expect(box(page)).toHaveValue('新写的一句')
+})
+
+// 从回车事件计时，抓住第一帧状态，不能只在等到气泡之后再看「在想」。
+async function firstStatus(page: Page, text: string) {
+  await box(page).fill(text)
+  const probe = await page.evaluateHandle((text) => {
+    const first = new Promise<{ ms: number; status: string; above: boolean }>(resolve => {
+      document.addEventListener('keydown', () => {
+        const start = performance.now()
+        const observer = new MutationObserver(() => {
+          const line = document.querySelector<HTMLElement>('.typing')
+          if (!line?.innerText) return
+          const mine = [...document.querySelectorAll<HTMLElement>('.me')].find(e => e.innerText.includes(text))
+          observer.disconnect()
+          resolve({ ms: performance.now() - start, status: line.innerText.trim(),
+            above: !!mine && mine.getBoundingClientRect().bottom <= line.getBoundingClientRect().top })
+        })
+        observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+      }, { once: true, capture: true })
+    })
+    return { first }
+  }, text)
+  await box(page).press('Enter')
+  const frame = await probe.evaluate(p => p.first)
+  await probe.dispose()
+  console.log(text, frame)
+  expect(frame.ms).toBeLessThanOrEqual(200)
+  expect(frame.above).toBe(true)
+  return frame.status
+}
+
+test('首句和叫醒提示一起出现，接通后回到在想，第二句不再叫醒', async () => {
+  const gate = file('延迟读设置')
+  L = await launch({ env: { FAKE_CODEX_CONFIG_DELAY_FILE: gate, FAKE_CODEX_CONFIG_DELAY: '1200' } })
+  const { page, fake } = L
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  expect(await firstStatus(page, '第一句慢慢说')).toBe('正在叫醒大脑')
+  await expect.poll(() => fake.read().some(row => row.类 === '读配置延迟')).toBe(true)
+  await expect(page.locator('.typing')).toHaveText('正在叫醒大脑')
+  expect(fake.read().some(row => row.类 === '一轮')).toBe(false)
+  await expect(page.locator('.typing')).toHaveText('在想')
+  await expect(page.locator('.me')).toHaveCount(1)
+  await page.getByRole('button', { name: '停下' }).click()
+  await expect(page.locator('.typing')).toHaveCount(0)
+  fs.unlinkSync(gate)
+  expect(await firstStatus(page, '第二句慢慢说')).toBe('在想')
+  await expect(page.locator('.me')).toHaveCount(2)
+  await page.getByRole('button', { name: '停下' }).click()
+})
+
+test('Claude 默认模型只写入原话还没回应时，保留叫醒提示', async () => {
+  const dir = tmp('claude-start')
+  const launcher = path.join(dir, 'claude.mjs')
+  const gate = path.join(dir, '等首答')
+  fs.writeFileSync(launcher, `#!/usr/bin/env node
+import fs from 'node:fs'
+if (process.argv.includes('--session-id')) {
+  const gate = ${JSON.stringify(gate)}
+  fs.writeFileSync(gate, '')
+  for (let i = 0; i < 500 && fs.existsSync(gate); i++) await new Promise(resolve => setTimeout(resolve, 20))
+}
+await import(${JSON.stringify(FAKE_CLAUDE)})
+`, { mode: 0o755 })
+  const { page } = await setup({ CREWDECK_BRAIN_CLAUDE: launcher })
+  await box(page).fill('请慢慢说')
+  await box(page).press('Enter')
+  try {
+    await expect.poll(() => fs.existsSync(gate)).toBe(true)
+    await expect(page.locator('.me')).toHaveText('请慢慢说')
+    expect(await page.locator('.typing').innerText()).toBe('正在叫醒大脑')
+  } finally {
+    fs.rmSync(gate, { force: true })
+  }
+  await expect(page.locator('.typing')).toHaveText('在想')
+  await page.getByRole('button', { name: '停下' }).click()
+})
+
+test('启动未登录保留一条原话和错误，登录后点重试只送一次、不重复记原话', async () => {
+  const flag = path.join(tmp('login'), '未登录')
+  L = await launch({ env: { FAKE_CODEX_LOGGED_OUT_FILE: flag } })
+  const { page, fake, root } = L
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  await expect(brain(page)).toHaveAttribute('data-bill', '订阅')
+  // 预热时已登录，设置变更触发重开时才发现掉了登录。
+  fs.writeFileSync(flag, '')
+  fs.mkdirSync(path.join(root, '.codex'))
+  fs.writeFileSync(path.join(root, '.codex', 'config.toml'), '')
+  const text = '请确认这一句'
+  await box(page).fill(text)
+  await box(page).press('Enter')
+  await expect(page.locator('.input-note.bad')).toHaveText(/^已记下，没发出去：.*没登录/)
+  await expect(page.locator('.me')).toHaveText(text)
+  await expect(page.getByLabel('出错停住了')).toContainText('没登录')
+  await expect(box(page)).toHaveValue('')
+  expect(fake.read().filter(row => row.类 === '一轮')).toHaveLength(0)
+  fs.unlinkSync(flag)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(box(page)).toBeEnabled()
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.locator('.say').last()).toContainText('收到：' + text)
+  await expect(page.locator('.me')).toHaveText(text)
+  await expect(box(page)).toHaveValue('')
+  await expect(page.locator('.input-note.bad')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+  expect(fake.read().filter(row => row.类 === '一轮')).toHaveLength(1)
 })

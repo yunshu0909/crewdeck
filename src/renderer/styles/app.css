@@ -49,7 +49,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .row-l1 { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.25; }
 .row .name, .chief .name { min-width: 0; font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row.sel .name, .row.unread .name, .chief .name { font-weight: 600; }
+.row.sel .name, .chief .name { font-weight: 600; }
 .name.split { display: flex; }
 .name-base { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .name-tail { flex: none; white-space: pre; }
@@ -76,7 +76,6 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 }
 .todo-row .av { margin-top: 2px; }
 .todo-row:hover { background: color-mix(in srgb, var(--hover) 40%, var(--bg)); }
-.todo-row.sel { background: color-mix(in srgb, var(--accent-soft) 48%, var(--bg)); }
 .todo-main { min-width: 0; flex: 1; }
 .todo-top { display: flex; align-items: center; gap: 6px; }
 .todo-name { min-width: 0; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -91,6 +90,24 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
   background: color-mix(in srgb, var(--hover) 45%, transparent); font-size: 11.5px; color: var(--text3); font-weight: 500;
 }
 .todo-empty span { margin-left: auto; }
+/* #114「等你的」：白卡和没看行之间一条不透明细线；没看行一会话一行（头像 24、文字左缘和名单名字对齐），不出选中底 */
+.wait-sep { height: 1px; background: var(--border); margin: 6px 8px 5px; }
+.wait-row {
+  display: flex; align-items: center; gap: 11px; width: 100%; height: 34px; padding: 4px 8px 4px 10px; margin-bottom: 1px;
+  border-radius: 9px; text-align: left; transition: background var(--fast); outline-offset: -2px;
+}
+.wait-row:hover, .wait-more:hover { background: var(--hover); }
+.wait-row .av { width: 24px; height: 24px; }
+.wait-row .name { min-width: 0; font-weight: 600; font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wait-when {
+  margin-left: auto; flex: none; padding-top: 1px; font-size: 11.5px; color: var(--text2);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.wait-more {
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 8px 0 45px; margin-bottom: 1px;
+  border-radius: 9px; font-size: 12px; font-weight: 500; color: var(--text2); text-align: left; outline-offset: -2px;
+}
+.wait-more svg { flex: none; }
 .employee-family { position: relative; }
 .fold {
   flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px;

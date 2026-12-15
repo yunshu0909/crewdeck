@@ -12,7 +12,8 @@ export function Composer(props: {
   sending: boolean
   working: boolean
   onStop: () => void
-  onSend: (text: string) => Promise<void>
+  /** 已记下但没发出时返回原因。未保存的失败抛错并还原输入。 */
+  onSend: (text: string) => Promise<void | string>
   /** 等着发的附件（每个员工各留各的）。 */
   files: PendingFile[]
   onAddFiles: (files: File[]) => void
@@ -20,7 +21,7 @@ export function Composer(props: {
   errText: (e: unknown) => string
   /** 输入框下面一行左边的东西（第 2 件放大脑那一行）。 */
   tools?: ReactNode
-  /** 换一个数就清掉上一次「没存下」：重试成功后这句其实已经发出去了（不碰草稿和附件）。 */
+  /** 换一个数就清掉上一次的失败提示：重试成功后这句其实已经发出去了（不碰草稿和附件）。 */
   hintReset?: number
 }) {
   const text = props.draft
@@ -46,7 +47,7 @@ export function Composer(props: {
     el.style.height = `${el.scrollHeight}px`
   }, [text])
   const [err, setErr] = useState<string>()
-  // 重试成功：那次失败留下的「没存下」不再挂着
+  // 重试成功：那次失败提示不再挂着
   useEffect(() => {
     setErr(undefined)
   }, [props.hintReset])
@@ -55,7 +56,8 @@ export function Composer(props: {
     if (props.blocked || props.sending || (!text.trim() && !props.files.length)) return
     setErr(undefined)
     try {
-      await props.onSend(text)
+      const reason = await props.onSend(text)
+      if (reason !== undefined) setErr(`已记下，没发出去：${reason}`)
     } catch (e) {
       setErr(`没存下：${props.errText(e)}`)
     }

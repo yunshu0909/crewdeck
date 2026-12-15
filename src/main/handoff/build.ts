@@ -1,3 +1,4 @@
+import { deliveryStatus } from '../../shared/choice'
 import { maskKeys } from '../api-keys/mask'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -65,18 +66,7 @@ export function buildHandoff(o: HandoffOptions): string {
   const all = readLog(o.dir).entries
   const entries = (o.upTo === undefined ? all : all.slice(0, o.upTo)).filter((e) => !e.外部模型)
   // 点选项但还没被确认收下的那句不算老板说过的话：别让下一段会话把它当指令。
-  // 看它后面到下一句「你」之前：先出现「答了题」才算收下，先出现「大脑没接上」「还没发」就不算。
-  const delivered = (i: number) => {
-    const e = entries[i]!
-    if (e.类 !== '你' || e.答题 === undefined) return true
-    for (let j = i + 1; j < entries.length && entries[j]!.类 !== '你'; j++) {
-      const x = entries[j]!
-      if (x.类 !== '标记' || typeof x.内容 !== 'string') continue
-      if (/^答了题 #\d+$/.test(x.内容)) return true
-      if (/^(大脑没接上：|你停下了（还没发给大脑）)/.test(x.内容)) return false
-    }
-    return false
-  }
+  const delivered = (i: number) => entries[i]!.答题 === undefined || deliveryStatus(entries, i) === '已确认'
   const talk = entries.filter((e, i) => (e.类 === '你' || e.类 === '员工') && delivered(i))
   const mine = entries.filter((e, i) => e.类 === '你' && !e.例行任务 && delivered(i)) // 到点自动发的不算老板早先说的
   const early = mine.slice(0, EARLY)

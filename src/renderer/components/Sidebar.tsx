@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
-import { bossTodoClassName, type DraftSummary, type EmployeeSummary, type SidebarAction, type SidebarInfo } from '../../shared/types'
+import { bossTodoClassName, type DraftSummary, type EmployeeSummary, type SidebarAction, type SidebarInfo, type UnseenState } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
-import { actionsFor, doingLine, rowStatus, shortDuration, useSidebarInfo, workload } from './sidebarModel'
+import { actionsFor, agoText, doingLine, rowStatus, shortDuration, useSidebarInfo, waitingFor, workload } from './sidebarModel'
 
 /** 在忙的时长：只到分钟（刚开始 / N 分 / N 小时 / N 天），满 2 小时变橙；半分钟刷新一次就够。 */
 function BusyTime({ work }: { work: ReturnType<typeof workload> }) {
@@ -14,6 +14,22 @@ function BusyTime({ work }: { work: ReturnType<typeof workload> }) {
   const ms = work.start ? Math.max(0, now - work.start) : 0
   return <span className={`busy-meta${ms >= 7200000 ? ' long' : ''}`}>{shortDuration(work.start ? ms : undefined)}</span>
 }
+
+/** 没看行右边的时间：刚刚 / N 分前 / N 小时前 / N 天前，按分钟走就够，半分钟刷一次。 */
+function WaitTime({ at }: { at: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30000)
+    return () => clearInterval(timer)
+  }, [])
+  return <span className="wait-when">{agoText(Math.max(now, Date.now()) - at)}</span>
+}
+
+/** 名字后面的红色数字：上次看过以后新来几轮，最多 99+。 */
+const Badge = ({ n }: { n: number }) => <i className="dot badge" aria-label={`${n} 条没看`}>{n > 99 ? '99+' : n}</i>
+
+/** 「等你的」里的没看行最多先露几行，多的收在「展开其余 N 人」里。 */
+const WAIT_SHOWN = 5
 
 /** 名字。分身叫「本人名字 · 2」：名字太长时只截前面，「· 2」总看得见，分得清是哪个分身。 */
 function Name({ e }: { e: EmployeeSummary }) {
@@ -41,10 +57,8 @@ export function Sidebar(props: {
   /** 正在叫回来：按钮先禁着，防止连点。 */
   addingChief?: boolean
   drafts?: DraftSummary[]
-  /** 有没看的新消息的员工：名字后面一个红色数字，点开就消失。 */
-  unseen?: string[]
-  /** 每人上次看过以后新来几轮；没有数就按 1 显示。 */
-  unseenCounts?: Record<string, number>
+  /** 没看的会话（谁、新来几轮、最后一条新回复几时）：进「等你的」，总管的挂在顶上总管行；点开就消失。 */
+  unseen?: UnseenState
   /** 测试注入侧栏明细快照（未传时走实时 IPC 订阅）。 */
   sidebarInfo?: Record<string, SidebarInfo>
   /** 拖完一行：把它插到第 to 位（to 是拖之前在列表里的落点，0 是第一个员工上面）再松手。 */
@@ -56,7 +70,15 @@ export function Sidebar(props: {
   const liveInfo = useSidebarInfo(props.emps)
   const info = props.sidebarInfo ?? liveInfo
   const actions = actionsFor(props.emps, info, drafts)
+  const waiting = waitingFor(props.emps, props.unseen, actions)
   const [folded, setFolded] = useState<string[]>([])
+  // 没看行超过 5 行时展没展开：只在这次打开窗口里记着
+  const [moreWaiting, setMoreWaiting] = useState(false)
+  // 选中了一个分身（点没看行、白卡、通知）：本人折叠着就展开，让选中的那行看得见
+  const owner = props.emps.find(c => c.id === props.sel)?.分身?.本人
+  useEffect(() => {
+    if (owner) setFolded(ids => ids.includes(owner) ? ids.filter(id => id !== owner) : ids)
+  }, [props.sel, owner])
   const families = rest.map(e => {
     const clones = props.emps.filter(c => c.分身?.本人 === e.id)
     const busy = [e, ...clones].some(c => workload(c).count > 0)
@@ -205,14 +227,10 @@ export function Sidebar(props: {
   const fromFold = useRef(false)
   const rowCls = (e: EmployeeSummary) =>
     `row emp${e.id === props.sel ? ' sel' : ''}${drag?.id === e.id ? ' dragging' : ''}`
-  // 未读：名字后面一个红色数字（上次看过以后新来几轮），点开这个员工就没了。不再用小圆点（#104）。
-  const dot = (e: EmployeeSummary) => {
-    // 出错停住、设置有问题：用浅红底的字，和未读的实心红分开；恢复以后再显示未读数字
+  // 出错停住、设置有问题：名字后面浅红底的字。下面名单不挂未读红数字（#114：红数字只在「等你的」和顶上总管行）。
+  const errTag = (e: EmployeeSummary) => {
     const status = rowStatus(e)
-    if (status.av === 'error') return <i className="row-err">{status.st === '出错了' ? '出错' : status.st}</i>
-    if (!props.unseen?.includes(e.id)) return null
-    const n = props.unseenCounts?.[e.id] ?? 1
-    return <i className="dot badge" aria-label={`${n} 条没看`}>{n > 99 ? '99+' : n}</i>
+    return status.av === 'error' ? <i className="row-err">{status.st === '出错了' ? '出错' : status.st}</i> : null
   }
 
   // 一行的内容：第一行 名字 →（折叠钮）→ 未读数字 → 最右边时长；第二行 待命写签名、在忙写「在做 事名 等 N 件」
@@ -227,7 +245,7 @@ export function Sidebar(props: {
           <span className="row-l1">
             <Name e={e} />
             {fold}
-            {dot(e)}
+            {errTag(e)}
             {work.count > 0 && <BusyTime work={work} />}
           </span>
           {doing && (
@@ -282,7 +300,7 @@ export function Sidebar(props: {
         <div
           role="button"
           tabIndex={0}
-          className={`${rowCls(e)}${two ? '' : ' one'}${props.unseen?.includes(e.id) ? ' unread' : ''}`}
+          className={`${rowCls(e)}${two ? '' : ' one'}`}
           title={[e.名字, rowStatus(e).st, ...(e.后台在做 ?? [])].filter(Boolean).join(' · ')}
           aria-label={[e.名字, rowStatus(e).st].filter(Boolean).join(' · ')}
           onClick={select}
@@ -307,7 +325,7 @@ export function Sidebar(props: {
           <div className="clone-rows">
             {clones.map(clone => (
               <div className="clone-slot" key={clone.id}>
-                <button type="button" className={`${rowCls(clone)} one clone-row${props.unseen?.includes(clone.id) ? ' unread' : ''}`} data-emp={clone.id}
+                <button type="button" className={`${rowCls(clone)} one clone-row`} data-emp={clone.id}
                   title={clone.名字 + (clone.分身?.做完就关 ? ' · 做完就关' : '')} onClick={() => props.onSelect(clone.id)}>
                   {contents(clone)}
                 </button>
@@ -326,21 +344,24 @@ export function Sidebar(props: {
       <div className="side-top" />
       {chief && (
         <div className="chief-bar">
-          <button type="button" className={`chief one emp${chief.id === props.sel ? ' sel' : ''}${props.unseen?.includes(chief.id) ? ' unread' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
+          <button type="button" className={`chief one emp${chief.id === props.sel ? ' sel' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
             <Avatar e={chief} state={rowStatus(chief).av} />
-            <span className="row-text"><span className="row-l1"><span className="name">{chief.名字}</span>{dot(chief)}</span></span>
+            <span className="row-text"><span className="row-l1"><span className="name">{chief.名字}</span>
+              {errTag(chief) ?? (props.unseen?.名单.includes(chief.id) && <Badge n={props.unseen.数目[chief.id] ?? 1} />)}
+            </span></span>
           </button>
           <div className="chief-sep" />
         </div>
       )}
       <div className="list" ref={list}>
         {drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
-        <section aria-label="要你做的">
-          {actions.length ? (
+        {/* 等你的（#114）：上面要你拍板的白卡，细线下面回了话没看的会话（最新在上）。都不出选中底，选中只亮下面名单 */}
+        <section aria-label="等你的">
+          {actions.length + waiting.length ? (
             <>
-              <h2>要你做的<span>{actions.length}</span></h2>
+              <h2>等你的<span>{actions.length + waiting.length}</span></h2>
               {actions.map((a, i) => (
-                <button type="button" className={`todo-row${a.employee.id === props.sel ? ' sel' : ''}`}
+                <button type="button" className="todo-row"
                   key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
                   <Avatar e={a.employee} />
                   <span className="todo-main">
@@ -352,9 +373,27 @@ export function Sidebar(props: {
                   </span>
                 </button>
               ))}
+              {actions.length > 0 && waiting.length > 0 && <div className="wait-sep" />}
+              {(moreWaiting ? waiting : waiting.slice(0, WAIT_SHOWN)).map(w => (
+                <button type="button" className="wait-row" data-wait={w.employee.id} key={w.employee.id} title={w.employee.名字}
+                  onClick={() => props.onSelect(w.employee.id)}>
+                  <Avatar e={w.employee} />
+                  <Name e={w.employee} />
+                  <Badge n={w.count} />
+                  {w.at > 0 && <WaitTime at={w.at} />}
+                </button>
+              ))}
+              {waiting.length > WAIT_SHOWN && (
+                <button type="button" className="wait-more" aria-expanded={moreWaiting} onClick={() => setMoreWaiting(v => !v)}>
+                  {moreWaiting ? '收起' : `展开其余 ${waiting.length - WAIT_SHOWN} 人`}
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ transform: moreWaiting ? 'rotate(180deg)' : undefined }}>
+                    <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              )}
             </>
           ) : (
-            <div className="todo-empty">要你做的<span>没有</span></div>
+            <div className="todo-empty">等你的<span>没有</span></div>
           )}
         </section>
         {['在忙', '待命'].map(label => {

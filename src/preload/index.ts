@@ -102,7 +102,6 @@ const api: CrewdeckApi = {
   openLatestRelease: () => ipcRenderer.invoke('crewdeck:open-latest-release'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),
-  unseenCounts: () => ipcRenderer.invoke('crewdeck:unseen-counts'),
   older: (id, before) => ipcRenderer.invoke('crewdeck:older', id, before),
   hired: () => ipcRenderer.invoke('crewdeck:hired'),
   setSettings: (s) => ipcRenderer.invoke('crewdeck:set-settings', s),

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { deliveryStatus } from '../shared/choice'
 import { plainLine } from '../shared/outcome'
 import type { LogEntry, SidebarAction, SidebarInfo } from '../shared/types'
 import { employeeIdentity } from './brains/current'
@@ -46,14 +47,9 @@ function questions(entries: LogEntry[], waiting: string[], seq?: number): Sideba
 }
 
 function lastSpeech(entries: LogEntry[]): string | undefined {
-  let failed = false
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]!
-    if (e.类 === '标记' && /^(大脑没接上：|你停下了（还没发给大脑）)/.test(String(e.内容))) failed = true
-    if (e.类 !== '你') continue
-    if (!failed && !e.例行任务) return e.时间
-    failed = false
-  }
+  return entries.findLast((e, i) =>
+    e.类 === '你' && !e.例行任务 && deliveryStatus(entries, i) !== '未发出'
+  )?.时间
 }
 
 /** 侧栏按做完时间收起，托盘按汇报时间收起。只读原始台账，不改托盘和派活规则。 */

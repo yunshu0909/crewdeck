@@ -60,7 +60,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
 })
 
 
-test('DeepSeek 设值等待中停下，失败也保留草稿，改选后还能继续', async () => {
+test('DeepSeek 设值等待中停下，失败保留原话，改选后还能继续', async () => {
   app = await launch({ env: { FAKE_DSH_CONTROL_DELAY: '1000', FAKE_DSH_REJECT_EFFORT: 'max' } })
   const { page, fake } = app
   await page.getByRole('button', { name: '建演练员工' }).click()
@@ -84,8 +84,9 @@ test('DeepSeek 设值等待中停下，失败也保留草稿，改选后还能�
   await menu(page).click()
   await box.fill('等级失败')
   await box.press('Enter')
-  await expect(page.getByText(/没存下.*effort rejected/)).toBeVisible()
-  await expect(box).toHaveValue('等级失败')
+  await expect(page.getByText(/已记下，没发出去：.*effort rejected/)).toBeVisible()
+  await expect(box).toHaveValue('')
+  await expect(page.locator('.me').filter({ hasText: '等级失败' })).toHaveCount(1)
   expect(fake.read().filter((l) => l.类 === '一轮')).toHaveLength(1)
 
   await pick(page, '思考等级', 'low')

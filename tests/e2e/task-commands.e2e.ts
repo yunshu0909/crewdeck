@@ -240,7 +240,7 @@ test('R3 R7 忙时等收轮，没过后从内部轮再交，通过后再失败�
   await expect.poll(internal, { timeout: 15000 }).toHaveLength(3)
   expect(internal()[2]).toContain('打包 · 0.9.25 定版』跑完：退出码 8')
   await expect(page.locator('.command-note')).toHaveCount(3)
-  await expect(page.getByRole('region', { name: '要你做的' })).toContainText('没有')
+  await expect(page.getByRole('region', { name: '等你的' })).toContainText('没有')
 })
 
 test('R2 R8 应用退出收整组，组长和忽略 TERM 的子进程都消失', async () => {

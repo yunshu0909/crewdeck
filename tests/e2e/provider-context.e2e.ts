@@ -267,22 +267,23 @@ test('第三方模型核对慢于六秒，核对后才发首句，后续沿用�
   }
 })
 
-test('第三方模型核对无回应，提示供应商与改档，接着做不反复等待，改档可恢复', async () => {
+test('第三方模型核对无回应，提示供应商与改档，重试不反复等待，改档可恢复', async () => {
   const { page, app, send, events, input, configure, changeEffort } = await verifying({ silent: true })
   try {
     await send('核对超时')
     const error = page.getByLabel('出错停住了')
     await expect(error).toContainText(/DeepSeek.*超时.*思考.*稍后/, { timeout: 35000 })
     await expect(error).not.toContainText(/Key|登录失效/)
-    await page.getByRole('button', { name: '接着做' }).click()
+    await page.getByRole('button', { name: '重试', exact: true }).click()
     await expect(page.locator('.opts .bad-text')).toContainText(/DeepSeek.*秒后/)
     expect(events()).toEqual(['get_settings'])
     await expect(page.locator('.me')).toHaveCount(1)
-    await expect(input).toHaveValue('核对超时')
+    await expect(input).toHaveValue('')
     configure({ delay: 0 })
     await changeEffort('high')
-    await input.press('Enter')
+    await page.getByRole('button', { name: '重试', exact: true }).click()
     await expect(page.locator('.say').last()).toContainText('收到', { timeout: 15000 })
+    await expect(page.locator('.me')).toHaveText('核对超时')
     expect(events()).toEqual(['get_settings', 'get_settings', 'reply', 'user'])
   } finally {
     await app.close()
@@ -296,6 +297,8 @@ test('第三方模型核对中可停，重试时回报别的模型仍不发话',
     await expect.poll(events).toEqual(['get_settings'])
     await page.getByRole('button', { name: '停下' }).click()
     await expect(input).toHaveValue('等核对再发送')
+    await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+    await expect(page.locator('.input-note.bad')).toContainText('字和附件还在框里')
     await expect(page.locator('.typing')).toHaveCount(0)
     configure({ model: 'another-model' })
     await input.press('Enter')

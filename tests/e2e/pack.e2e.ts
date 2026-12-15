@@ -178,6 +178,6 @@ for (const [name, fixture, warning] of [
     await expect(settings.getByText('不可用', { exact: true })).toHaveCount(3)
     await L.page.locator('.row[data-emp="乙"]').click()
     await L.page.evaluate(() => window.crewdeck.send('甲', '你好'))
-    await expect(L.page.locator('.row[data-emp="甲"] .dot')).toHaveCount(1)
+    await expect(L.page.locator('.wait-row[data-wait="甲"] .dot')).toHaveCount(1)
   })
 }

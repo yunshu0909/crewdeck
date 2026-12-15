@@ -396,7 +396,7 @@ function start(keys: ApiKeys): void {
       noteLog({ 程序坞: n })
       systemNotify.setDockBadge(n)
     },
-    changed: (ids, counts) => send({ 员工: '', t: 'unseen', 名单: ids, 数目: counts }),
+    changed: (unseen) => send({ 员工: '', t: 'unseen', ...unseen }),
     open: (id, 序号) => {
       if (!conversationExists(id)) return showWindow() // 它已经不在名册里：只把窗口叫回来
       if (viewingId !== id) viewingId = undefined // 等对话显示成功后再清掉未看的汇报
@@ -1248,8 +1248,7 @@ function start(keys: ApiKeys): void {
     viewingId = typeof id === 'string' ? id : undefined
     tellViewing()
   })
-  handle('crewdeck:unseen', () => notifier.list())
-  handle('crewdeck:unseen-counts', () => notifier.counts())
+  handle('crewdeck:unseen', () => notifier.snapshot())
   handle('crewdeck:older', (id, before) => service.older(place, String(id), before))
   handle('crewdeck:hired', () => hiredList(place))
   handle('crewdeck:set-settings', (s) => {

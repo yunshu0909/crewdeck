@@ -102,7 +102,7 @@ describe('Codex 写锁：中文说明', () => {
 })
 
 describe('Codex 写锁：重试', () => {
-  it('失败后重试：原话和附件再发一次，只多一条「你」；假 Codex 只收到一次这一轮', async () => {
+  it('失败后重试：原话和附件再发一次，仍只有一条「你」；假 Codex 只收到一次这一轮', async () => {
     const { place, f, dir } = setup()
     await relay!.send('甲', '第一句')
     await until(() => ended(dir))
@@ -121,7 +121,7 @@ describe('Codex 写锁：重试', () => {
     await until(() => readLog(dir).entries.some((x) => x.类 === '员工' && String(x.内容).includes('收到：第二句')))
 
     const mine = readLog(dir).entries.filter((x) => x.类 === '你' && x.内容 === '第二句')
-    expect(mine).toHaveLength(2)
+    expect(mine).toHaveLength(1)
     expect(mine.at(-1)!.附件).toHaveLength(1)
     expect(mine.at(-1)!.附件![0]!.名字).toBe('原文件.txt')
     expect(fs.existsSync(path.join(place.root, '原文件.txt'))).toBe(true)
@@ -200,7 +200,7 @@ describe('Codex 写锁：重试', () => {
 
     await relay!.retryLast('甲')
     const mine = readLog(dir).entries.filter((x) => x.类 === '你' && x.内容 === '带附件')
-    expect(mine).toHaveLength(2)
+    expect(mine).toHaveLength(1)
     expect(mine.at(-1)!.附件![0]).toMatchObject({ 名字: '粘贴-1.txt', 路径: rel, 种类: '文件', 在文件夹里: true })
   })
 })

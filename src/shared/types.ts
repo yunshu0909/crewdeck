@@ -77,6 +77,13 @@ export interface SidebarAction {
   page?: string
 }
 
+/** 没看的会话（侧栏「等你的」）：谁没看、上次看过以后新来几轮、最后一条新回复是几时（毫秒）。 */
+export interface UnseenState {
+  名单: string[]
+  数目: Record<string, number>
+  时间: Record<string, number>
+}
+
 /** 一段对话的侧栏摘要。时间都是毫秒，缺少开工记录时不从本次打开窗口算。 */
 export interface SidebarInfo {
   actions: SidebarAction[]
@@ -248,7 +255,7 @@ export type Live = { 员工: string } & (
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
-  | { t: 'status'; 状态: WorkStatus; 发送预览?: string; 连接供应商?: string }
+  | { t: 'status'; 状态: WorkStatus; 发送预览?: string; 唤醒中?: boolean; 连接供应商?: string }
   | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
@@ -257,7 +264,7 @@ export type Live = { 员工: string } & (
   | { t: 'info'; info: BrainBadge }
   | { t: 'handover'; request: string }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
-  | { t: 'unseen'; 名单: string[]; 数目?: Record<string, number> }
+  | ({ t: 'unseen' } & UnseenState)
   | { t: 'go'; 序号?: number }
   /** Claude Code 简称对应的实际版本更新了（不属于哪个员工，员工 为空）。 */
   | { t: 'model-versions'; 版本: Record<string, string> }
@@ -441,15 +448,17 @@ export interface BrainAccessRow {
   failure?: string
 }
 
+export type SubmitResult = { 已入队: true } | { 已送: LogEntry } | { 已记下: LogEntry; 失败: string }
+
 export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
   setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
   detail(id: string, seq?: number): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
-  /** 重试最后一句「你」：原话和附件再发一次，多记一条「你」。 */
-  submit(id: string, text: string, files?: SendFile[]): Promise<{ 已入队: true } | { 已送: LogEntry }>
+  submit(id: string, text: string, files?: SendFile[]): Promise<SubmitResult>
   queueAction(id: string, message: string, action: 'send' | 'withdraw'): Promise<void>
+  /** 重试原话和附件，返回原记录，不再记一条「你」。 */
   retry(id: string): Promise<LogEntry>
   /** 拖进来、选进来的文件在你电脑上的位置（粘贴的截图没有，给空）。 */
   pathOf(file: File): string
@@ -509,10 +518,8 @@ export interface CrewdeckApi {
   hired(): Promise<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>
   /** 窗口告诉主进程在看谁、窗口在不在前面（看着的那位清掉没看的点）。 */
   viewing(id: string | undefined, focused: boolean): Promise<void>
-  /** 没看的员工。 */
-  unseen(): Promise<string[]>
-  /** 每个没看的员工上次看过以后新来几轮（侧栏红色数字）。 */
-  unseenCounts(): Promise<Record<string, number>>
+  /** 没看的会话：名单、每个新来几轮（红色数字）、最后一条新回复的时刻。 */
+  unseen(): Promise<UnseenState>
   /** 设置里的通知开关。 */
   settings(): Promise<NotifySettings>
   setSettings(s: NotifySettings): Promise<NotifySettings>

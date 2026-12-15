@@ -73,14 +73,15 @@ test('Claude Code 等设置应答时停下，不发送这一句', async () => {
   expect(fake.read().filter((row) => row.类 === '一轮').map((row) => row.模型)).toEqual(['sonnet', 'sonnet'])
 })
 
-test('Claude Code 拒绝这一轮的等级时保留草稿，改选后接着原对话', async () => {
+test('Claude Code 拒绝这一轮的等级时保留原话，改选后接着原对话', async () => {
   const { page, fake } = await setup({ FAKE_CLAUDE_REJECT_EFFORT: 'max' })
   await say(page, '原设置')
   await pick(page, '模型', 'opus')
   await pick(page, '思考等级', 'max')
-  await say(page, '留在草稿里', false)
-  await expect(page.getByText(/没存下.*effort rejected/)).toBeVisible()
-  await expect(page.getByLabel('输入框')).toHaveValue('留在草稿里')
+  await say(page, '确认设置', false)
+  await expect(page.getByText(/已记下，没发出去：.*effort rejected/)).toBeVisible()
+  await expect(page.getByLabel('输入框')).toHaveValue('')
+  await expect(page.locator('.me').filter({ hasText: '确认设置' })).toHaveCount(1)
   expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(1)
   await pick(page, '思考等级', 'low')
   await say(page, '接着说')

@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { explicitHelp, Notifier, type Shown } from '../../src/main/notify'
 import { readNotify, writeNotify } from '../../src/main/settings'
+import type { UnseenState } from '../../src/shared/types'
 import { tempPlace } from './helpers'
 
 // 0.8 第 4 件：没看的记录、该不该弹（U1、U2）
@@ -102,4 +103,49 @@ it('先排队的消息不扣后来提出的普通问询，陈述式求助也算�
   expect(badges.at(-1)).toBe(0)
   expect(explicitHelp('请你重新登录后我才能继续')).toBe(true)
   expect(explicitHelp('做完了，详情见汇报')).toBe(false)
+})
+
+it('U4 「等你的」排序用的时刻：每次加一记下这一刻，随名单发给侧栏、存盘重开还在；看过、员工没了一起清；旧存档按读到存档的时刻算', () => {
+  vi.useFakeTimers({ now: 1_000_000 })
+  try {
+    const place = tempPlace()
+    const sent: UnseenState[] = []
+    const open = () => new Notifier({ place, exists: (id) => id !== '走了的', settings: () => ({ 问了你: true, 做完了: true, 程序坞: true }), nameOf: (id) => id, show: () => undefined, badge: () => undefined, changed: (u) => sent.push(u), open: () => undefined })
+    const n = open()
+    n.setViewing('乙', true)
+    n.touched('甲')
+    vi.setSystemTime(1_060_000)
+    n.roundClosed('甲')
+    n.touched('甲')
+    n.touched('丙')
+    n.touched('走了的')
+    vi.setSystemTime(1_120_000)
+    n.roundClosed('丙')
+    n.noted('丙')
+    expect(n.snapshot()).toEqual({ 名单: ['甲', '丙'], 数目: { 甲: 2, 丙: 2 }, 时间: { 甲: 1_060_000, 丙: 1_120_000 } })
+    expect(sent.at(-1)).toEqual(n.snapshot())
+    // 重开：时刻照存档，不按重开那一刻
+    vi.setSystemTime(5_000_000)
+    expect(open().snapshot().时间).toEqual({ 甲: 1_060_000, 丙: 1_120_000 })
+    // 看过、员工没了：时刻一起清
+    n.setViewing('甲', true)
+    expect(n.snapshot().时间).toEqual({ 丙: 1_120_000 })
+    n.forget('丙')
+    expect(n.snapshot()).toEqual({ 名单: [], 数目: {}, 时间: {} })
+    expect(sent.at(-1)).toEqual(n.snapshot())
+    n.setViewing('乙', true)
+    vi.setSystemTime(6_000_000)
+    n.touched('丙')
+    // 旧存档只有名单和数目：按读到存档的时刻算
+    const file = path.join(place.state, '没看.json')
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>
+    const key = Object.keys(saved)[0]!
+    expect(saved[key]!.lastAt).toEqual({ 走了的: 1_060_000, 丙: 6_000_000 }) // 和名单一样原样存，读出来时再按名册筛
+    delete saved[key]!.lastAt
+    fs.writeFileSync(file, JSON.stringify(saved))
+    vi.setSystemTime(7_000_000)
+    expect(open().snapshot()).toEqual({ 名单: ['丙'], 数目: { 丙: 1 }, 时间: { 丙: 7_000_000 } })
+  } finally {
+    vi.useRealTimers()
+  }
 })

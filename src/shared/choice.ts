@@ -7,6 +7,20 @@ const ANSWER = /^答了题 #(\d+)$/
 /** 这一句还没真发给大脑的记号：不算答过。 */
 const NOT_SENT = /^(大脑没接上：|你停下了（还没发给大脑）)/
 
+// 重试沿用原话。失败后只有这一句自己的送达确认才能改变结果，后来的其他回合不算。
+export function deliveryStatus(entries: LogEntry[], at: number, extraFailure?: RegExp): '已确认' | '未发出' | undefined {
+  const entry = entries[at]!
+  const receipt = entry.答题 === undefined ? `重试已送达 #${entry.序号}` : `答了题 #${entry.答题}`
+  let status: '已确认' | '未发出' | undefined
+  for (let j = at + 1; j < entries.length && entries[j]!.类 !== '你'; j++) {
+    const x = entries[j]!
+    if (x.类 !== '标记' || typeof x.内容 !== 'string') continue
+    if (x.内容 === receipt) status = '已确认'
+    else if (NOT_SENT.test(x.内容) || extraFailure?.test(x.内容)) status = '未发出'
+  }
+  return status
+}
+
 export interface ChoiceState {
   /** 已经答过的题（按员工回话的序号）。 */
   answered: Set<number>
@@ -19,7 +33,7 @@ export interface ChoiceState {
 /**
  * 看一份对话记录：哪条提问已经答过、哪条已经过去。
  * - 主进程点选项成功后记的「答了题 #序号」算答过。
- * - 老板自己发的一句话，只要那一轮真发出去了（后面没有「大脑没接上」「你停下了（还没发给大脑）」），也算答过之前所有没答的题。
+ * - 老板自己发的一句话，只要那一轮真发出去了（含失败后重试送达），也算答过之前所有没答的题。
  * - 例行任务自动发的那句不算；换过大脑之后，之前的题算过去。
  */
 export function choiceState(entries: LogEntry[]): ChoiceState {
@@ -37,15 +51,7 @@ export function choiceState(entries: LogEntry[]): ChoiceState {
       if (lost) stale.add(Number(lost[1]))
     }
     if (e.类 !== '你' || e.例行任务) return
-    let failed = false
-    for (let j = i + 1; j < entries.length && entries[j]!.类 !== '你'; j++) {
-      const x = entries[j]!
-      if (x.类 === '标记' && typeof x.内容 === 'string' && NOT_SENT.test(x.内容)) {
-        failed = true
-        break
-      }
-    }
-    if (failed) return
+    if (deliveryStatus(entries, i) === '未发出') return
     // 点选项记的那条「你」要等「答了题 #」确认才算；自己打字发的那句，只有整句就是某个选项时才算答了那条
     if (typeof e.答题 === 'number') return
     const typed = typeof e.内容 === 'string' ? e.内容.trim() : ''

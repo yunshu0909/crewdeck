@@ -64,25 +64,26 @@ test('L2 写锁后点「重试」：原话和附件再发一次，输入框里�
   await say('再来一次  \n')
   const err = L!.page.locator('.err').last()
   await expect(err).toContainText(ZH)
-  // 没发出去：普通发话失败照旧把原话和附件放回框里（这块不是重试做的）
-  await expect(L!.page.getByLabel('输入框')).toHaveValue('再来一次  \n')
-  await expect(L!.page.locator('.att-chip')).toHaveCount(1)
-  await expect(L!.page.locator('.comp-wrap')).toContainText('没存下')
+  // 原话和附件已经记进对话，输入框不再还原。
+  await expect(L!.page.getByLabel('输入框')).toHaveValue('')
+  await expect(L!.page.locator('.att-chip')).toHaveCount(0)
+  await expect(L!.page.locator('.comp-wrap')).toContainText('已记下，没发出去：' + ZH)
   await expect(L!.page.locator('.me').filter({ hasText: '再来一次' })).toHaveCount(1)
 
+  await L!.page.getByLabel('输入框').fill('新草稿')
+  await L!.page.getByLabel('选择文件').setInputFiles(file)
   await L!.page.getByRole('button', { name: '重试' }).click()
   await expect(L!.page.locator('.say').last()).toContainText('收到：再来一次')
-  await expect(L!.page.locator('.me').filter({ hasText: '再来一次' })).toHaveCount(2)
+  await expect(L!.page.locator('.me').filter({ hasText: '再来一次' })).toHaveCount(1)
   await expect(L!.page.getByRole('button', { name: '重试' })).toHaveCount(0)
 
   // 重试只发记录里那一句：框里的草稿、附件一个没动
   await L!.page.waitForTimeout(500)
-  await expect(L!.page.locator('.me').filter({ hasText: '再来一次' })).toHaveCount(2)
-  await expect(L!.page.getByLabel('输入框')).toHaveValue('再来一次  \n')
+  await expect(L!.page.locator('.me').filter({ hasText: '再来一次' })).toHaveCount(1)
+  await expect(L!.page.getByLabel('输入框')).toHaveValue('新草稿')
   await expect(L!.page.locator('.att-chip')).toHaveCount(1)
   await expect(L!.page.locator('.att-chip')).toContainText('附件示例.txt')
-  // 这句已经重发成功了，输入框底下不能再挂着「没存下」的旧失败提示
-  await expect(L!.page.locator('.comp-wrap')).not.toContainText('没存下')
+  await expect(L!.page.locator('.input-note.bad')).toHaveCount(0)
 
   const turns = L!.fake.read().filter((x) => x.类 === '一轮' && String(x.内容).includes('再来一次'))
   expect(turns).toHaveLength(1)
@@ -99,9 +100,7 @@ test('L3 重试中停下：等接话时新写的草稿和附件原封不动，�
   await say('再来一次')
   await expect(L!.page.locator('.err').last()).toContainText(ZH)
 
-  // 从空框点重试：先清掉普通发话失败放回的原话和附件
-  await L!.page.getByLabel('输入框').fill('')
-  await L!.page.locator('.att-chip .att-x').click()
+  await expect(L!.page.getByLabel('输入框')).toHaveValue('')
   await expect(L!.page.locator('.att-chip')).toHaveCount(0)
 
   await L!.page.getByRole('button', { name: '重试', exact: true }).click()
@@ -141,7 +140,7 @@ test('L4 重试前已写好新草稿和新附件：停下后还是原样', async
 
   // 换成自己先写好的草稿和附件，再点旧红块的重试
   await L!.page.getByLabel('输入框').fill('先写好的新草稿')
-  await L!.page.locator('.att-chip .att-x').click()
+  await expect(L!.page.locator('.att-chip')).toHaveCount(0)
   const mine = path.join(L!.root, '先写好的附件.txt')
   fs.writeFileSync(mine, '先写好的附件')
   await L!.page.getByLabel('选择文件').setInputFiles(mine)
@@ -168,8 +167,7 @@ test('L5 空框直接点重试再停下：输入框还是空的，不把原话�
   await say('再来一次')
   await expect(L!.page.locator('.err').last()).toContainText(ZH)
 
-  await L!.page.getByLabel('输入框').fill('')
-  await L!.page.locator('.att-chip .att-x').click()
+  await expect(L!.page.getByLabel('输入框')).toHaveValue('')
   await expect(L!.page.locator('.att-chip')).toHaveCount(0)
   await L!.page.getByRole('button', { name: '重试', exact: true }).click()
   const stop = L!.page.getByRole('button', { name: '停下' })
@@ -191,7 +189,9 @@ test('L6 重试时只换附件、文字不动：成功后文字和新附件都�
   await L!.page.getByLabel('选择文件').setInputFiles(oldFile)
   await say('总结这份附件')
   await expect(L!.page.locator('.err').last()).toContainText(ZH)
-  await expect(L!.page.getByLabel('输入框')).toHaveValue('总结这份附件')
+  await expect(L!.page.getByLabel('输入框')).toHaveValue('')
+  await L!.page.getByLabel('输入框').fill('总结这份附件')
+  await L!.page.getByLabel('选择文件').setInputFiles(oldFile)
 
   await L!.page.getByRole('button', { name: '重试', exact: true }).click()
   await expect(L!.page.locator('.row[data-emp="演练员工"] .busy-meta')).toBeVisible()

@@ -37,7 +37,7 @@ function notifier(place = tempPlace()) {
   const counts: Array<Record<string, number>> = []
   const n = new Notifier({
     place, settings: () => ({ 问了你: true, 做完了: true, 程序坞: true }), nameOf: (id) => id,
-    show: () => undefined, badge: () => undefined, changed: (_ids, c) => { if (c) counts.push(c) }, open: () => undefined
+    show: () => undefined, badge: () => undefined, changed: (u) => counts.push(u.数目), open: () => undefined
   })
   return { n, place, counts }
 }

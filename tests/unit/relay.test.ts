@@ -43,6 +43,32 @@ describe('带话', () => {
     expect(relay!.status('甲')).toBe('空闲')
   })
 
+  it('握手失败保留一次原话，重试恢复，再断开仍能处理下一次启动失败', async () => {
+    const { place, f, kinds } = setup()
+    relay!.shutdown()
+    const missing = path.join(f.mark, '启动时已移走')
+    let program = missing
+    relay = new Relay(place, () => new CodexBrain(program, f.env), () => undefined)
+    const failed = async (text: string) => {
+      const before = kinds('甲').length
+      await expect(relay!.submit('甲', text)).resolves.toMatchObject({ 已记下: { 类: '你', 内容: text }, 失败: expect.stringMatching(/ENOENT/) })
+      expect(kinds('甲').slice(before)).toEqual(['你:' + text, '标记:开始', expect.stringMatching(/^标记:大脑没接上：/), '标记:结束'])
+      expect(kinds('甲').filter(k => k === '你:' + text)).toHaveLength(1)
+      expect(relay!.status('甲')).toBe('空闲')
+    }
+    await failed('第一次')
+    await expect(relay.retryLast('甲')).rejects.toThrow(/ENOENT/)
+    expect(kinds('甲').filter(k => k === '你:第一次')).toHaveLength(1)
+    program = FAKE_CODEX
+    await relay.retryLast('甲')
+    await until(() => kinds('甲').includes('员工:收到：第一次') && relay!.status('甲') === '空闲')
+    expect(kinds('甲').filter(k => k === '你:第一次')).toHaveLength(1)
+    await relay.submit('甲', '退出')
+    await until(() => kinds('甲').includes('标记:被打断'))
+    program = missing
+    await failed('第二次')
+  })
+
   it('Y2 记住、进度：写进记忆和工作记录，对话里各记一条', async () => {
     const { dirs, kinds } = setup()
     await relay!.send('甲', '记住这个')

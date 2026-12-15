@@ -3,6 +3,8 @@ import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { AttachFile } from '../../src/main/brains/attach'
 import { SendRejected, type Brain, type BrainEvent, type BrainInfo, type SendReceipt } from '../../src/main/brains/types'
+import { choiceState } from '../../src/shared/choice'
+import { buildHandoff } from '../../src/main/handoff/build'
 import { Relay } from '../../src/main/relay'
 import { SendQueue } from '../../src/main/send-queue'
 import { acceptGuard } from '../../src/main/employees/guard'
@@ -88,7 +90,7 @@ it('失败和附件单发都不会清除已有文字待答，确实发送的文�
   appendEntry(dir, '标记', '结束')
   expect(r.routineWaiting('甲')).toBe(true)
   brain.receipt = async () => { throw new SendRejected('这句没接上') }
-  await expect(r.submit('甲', '用 A')).rejects.toThrow('这句没接上')
+  await expect(r.submit('甲', '用 A')).resolves.toMatchObject({ 已记下: { 内容: '用 A' }, 失败: '这句没接上' })
   expect(r.queueState('甲').等你回答).toBe(true)
   brain.receipt = undefined
   const file = path.join(place.root, '说明.txt')
@@ -101,6 +103,25 @@ it('失败和附件单发都不会清除已有文字待答，确实发送的文�
   brain.finish()
   expect(r.routineWaiting('甲')).toBe(false)
   expect(queue()).toEqual([])
+})
+
+it('用文字回答选项，重试成功后题目收起，交接只带一份原话', async () => {
+  const { r, brain, dir } = setup()
+  await r.submit('甲', '帮我选')
+  brain.choice('确认吗？')
+  brain.finish()
+  const waiting = () => choiceState(readLog(dir).entries).unanswered
+  const handoff = () => buildHandoff({ dir, 名字: '甲', 从: 'codex', 到: 'claude', 原因: '换大脑' })
+  brain.receipt = async () => { throw new SendRejected('这句没接上') }
+  await r.submit('甲', '同意')
+  expect(waiting()).toHaveLength(1)
+  expect(handoff()).not.toContain('老板：同意')
+  brain.receipt = undefined
+  await r.retryLast('甲')
+  brain.finish()
+  expect.soft(waiting()).toEqual([])
+  expect.soft(handoff().match(/老板：同意/g)).toHaveLength(1)
+  expect(readLog(dir).entries.filter(e => e.类 === '你' && e.内容 === '同意')).toHaveLength(1)
 })
 
 it('重开按消息编号对账，未确认只可撤回，同名新员工拿不到旧队列', async () => {

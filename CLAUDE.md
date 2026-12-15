@@ -16,7 +16,7 @@
 
 ## 4. 检查与分层测试入口
 - 秒级快检（类型检查 + 架构/地图/冻结守护）：`npm run check:quick`
-- 开发与返修阶段：`npm run typecheck && npm run test:related`
+- 开发与返修阶段：`npm run typecheck && npm run test:related`（窗口测试统一经 `~/Documents/shipwright-调度/排队跑.py` 排队）
 - 合并前与定版门禁：普通合并 `npm run test:merge`，高风险或定版 `npm run test:release`（新增窗口测试须登记 `tests/test-groups.mjs`，由 `tests/unit/test-tiers.test.ts` 递归核对；未归组源码改动自动升级完整回归）。
 
 ## 5. 核心不变量与汇聚点（摸底必读 · 审核必对）

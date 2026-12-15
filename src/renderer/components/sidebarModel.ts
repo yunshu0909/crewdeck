@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { DraftSummary, EmployeeSummary, SidebarAction, SidebarInfo } from '../../shared/types'
+import type { DraftSummary, EmployeeSummary, SidebarAction, SidebarInfo, UnseenState } from '../../shared/types'
 import type { AvState } from './Avatar'
 
 /** 只在名册变化、重新聚焦或影响侧栏的事件到来时取摘要，不随输出和时钟读盘。 */
@@ -102,4 +102,28 @@ export function actionsFor(emps: EmployeeSummary[], details: Record<string, Side
     }
   }
   return rows.sort((a, b) => a.at - b.at)
+}
+
+/** 「等你的」没看行的时间（#114）：不到 1 分钟「刚刚」，满 1 小时只写小时，满 1 天只写天（不用「昨天」）。 */
+export function agoText(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  return `${Math.floor(hours / 24)} 天前`
+}
+
+/**
+ * 「等你的」下段：回了话没看的会话，每次重画现算、不另存（#114）。
+ * 不是总管 ＋ 有未读 ＋ 这个会话现在没有白卡；本人和分身各是一段会话。最新在上。
+ */
+export function waitingFor(emps: EmployeeSummary[], unseen: UnseenState | undefined, actions: { employee: EmployeeSummary }[]) {
+  if (!unseen) return []
+  const carded = new Set(actions.map(a => a.employee.id))
+  const ids = new Set(unseen.名单)
+  return emps
+    .filter(e => !e.总管 && ids.has(e.id) && !carded.has(e.id))
+    .map(employee => ({ employee, count: unseen.数目[employee.id] ?? 1, at: unseen.时间[employee.id] ?? 0 }))
+    .sort((a, b) => b.at - a.at)
 }

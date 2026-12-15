@@ -1,6 +1,6 @@
 import { KeyCard } from './components/KeyCard'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type UnseenState } from '../shared/types'
 import type { Transfer } from './components/brainChoice'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
@@ -126,8 +126,7 @@ export function App() {
   const focusClone = useRef<string | undefined>(undefined)
   const closedClone = useRef<(id: string, owner: string) => void>(() => undefined)
   // 没看的员工（侧栏的点）：主进程记着，变了推过来
-  const [unseen, setUnseen] = useState<string[]>([])
-  const [unseenCounts, setUnseenCounts] = useState<Record<string, number>>({})
+  const [unseen, setUnseen] = useState<UnseenState>({ 名单: [], 数目: {}, 时间: {} })
   // 每个员工这会儿的状态、还在等你的卡、大脑是哪份；流式的字和正在跑的命令
   // 连接或交接时允许收起面板、切到另一位员工，结果仍归发起者。
   const [transfers, setTransfers] = useState<Record<string, Transfer | undefined>>({})
@@ -142,7 +141,7 @@ export function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   // 每个员工等着发的附件，也是切走再回来还在
   const [attach, setAttach] = useState<Record<string, PendingFile[]>>({})
-  // 每个员工「没存下」提示的代数：重试成功后 +1，清掉那次失败留下的旧提示（不碰草稿和附件）
+  // 每个员工发送失败提示的代数：重试成功后 +1，清掉那次失败留下的旧提示（不碰草稿和附件）
   const [hintResets, setHintResets] = useState<Record<string, number>>({})
   // 你在对话里做了一件事（发一句、回答、接着做、重试）：每次加一，聊天区据此回到最底下
   const [jumps, setJumps] = useState<Record<string, number>>({})
@@ -319,8 +318,9 @@ export function App() {
         setLives((m) => ({ ...m, [id]: { ...m[id], text: m[id]?.text ?? '', steps: (m[id]?.steps ?? []).map((s) => (s.itemId === l.itemId && lastLine ? { ...s, 最后一行: lastLine.slice(0, 120) } : s)) } }))
       } else if (l.t === 'status') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态 } : e)))
-        if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 连接供应商: l.连接供应商 } }))
-        else setLives(m => m[id]?.连接供应商 ? { ...m, [id]: { ...m[id], 连接供应商: undefined } } : m)
+        if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 唤醒中: l.唤醒中, 连接供应商: l.连接供应商 } }))
+        else if (l.唤醒中) setLives(m => ({ ...m, [id]: { ...(m[id] ?? { text: '', steps: [] }), 唤醒中: true, 连接供应商: undefined } }))
+        else setLives(m => m[id]?.连接供应商 || m[id]?.唤醒中 ? { ...m, [id]: { ...m[id], 唤醒中: undefined, 连接供应商: undefined } } : m)
         if (l.状态 === '空闲') {
           rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
           if (id === chiefId.current) {
@@ -345,8 +345,7 @@ export function App() {
       } else if (l.t === 'clone-error') {
         setError(l.错误)
       } else if (l.t === 'unseen') {
-        setUnseen(l.名单)
-        setUnseenCounts(l.数目 ?? {})
+        setUnseen({ 名单: l.名单, 数目: l.数目, 时间: l.时间 })
       } else if (l.t === 'go') {
         goTo.current(id, l.序号)
       } else if (l.t === 'turn') {
@@ -509,7 +508,6 @@ export function App() {
   }
   useEffect(() => {
     void api.unseen().then(setUnseen, () => undefined)
-    void api.unseenCounts?.().then(setUnseenCounts, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
   const shownEmployee = detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined
@@ -776,7 +774,6 @@ export function App() {
         addingChief={addingChief}
         drafts={draftFresh && draftsOk ? draftList : []}
         unseen={unseen}
-        unseenCounts={unseenCounts}
       />
       <div className="main">
         <div className="top">
@@ -852,8 +849,6 @@ export function App() {
                       jump(id)
                       const entry = await api.retry(id)
                       setError(undefined)
-                      onSent(id, entry)
-                      // 真发出去了：框底下那次失败留下的「没存下」不再挂着（草稿和附件照旧留着）
                       if (!entry.未发出) setHintResets((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))
                     }}
                     onSwitchBrain={() => setOverlay('brain')}
@@ -1005,10 +1000,11 @@ export function App() {
                         onSent(id, result.已送)
                         if (result.已送.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
                       }
-                      // 发出去了：这几个附件的预览到这时才收；框里早就是空的，发出去之后新加的不动
                       pending.forEach(dropPreview)
+                      // 失败原因留给输入框提示，已记下的原话和附件只从对话重试。
+                      if ('已记下' in result) return result.失败
                     } catch (e) {
-                      // 没发出去：原话和附件放回框里（发送途中新写的不盖掉）；再刷新状态，马上给出过目入口
+                      // 没存下或主动停下才还原，发送途中新写的草稿不盖掉。
                       restoreBox(id, text, pending, seq)
                       await refreshList()
                       throw e
