@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { config, launch, REPO, seedEmployee, tmp, type Launched } from './helpers'
@@ -77,6 +78,59 @@ test('K2 交付卡：员工的话里有本机页面链接，下面一张卡，�
   await expect.poll(() => (fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8') : '')).toContain(file)
   await page.waitForTimeout(400)
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
+})
+
+test('K2b 交付卡：只在本机页面旁显示访达按钮，文件移走有提示，放回后可用键盘再次定位', async () => {
+  const name = '场景快测参考'.repeat(9) + ' A.html'
+  const file = path.join(tmp('page'), name)
+  fs.writeFileSync(file, '<h1>验收</h1>')
+  const openLog = path.join(tmp('log'), 'opened.jsonl')
+  const opened = () => fs.existsSync(openLog) ? fs.readFileSync(openLog, 'utf8').trim().split('\n').map(s => JSON.parse(s)) : []
+  const web = 'https://example.test/page.html'
+  const remote = 'file://other-host/page.html'
+  const { page } = await setup([
+    { 序号: 1, 时间: T(5), 类: '标记', 内容: '开始' },
+    { 序号: 2, 时间: T(5), 类: '员工', 内容: `[页面](${pathToFileURL(file)}) [网页](${web}) [远程](${remote})` },
+    { 序号: 3, 时间: T(5), 类: '标记', 内容: '结束' }
+  ], { env: { CREWDECK_OPEN_LOG: openLog } })
+  const card = page.locator('.card.deliver')
+  await expect(page.getByRole('link', { name: '网页' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^在访达中显示 / })).toHaveCount(1)
+  const reveal = card.getByRole('button', { name: `在访达中显示 ${name}`, exact: true })
+  const open = card.getByRole('button', { name: '打开 页面' })
+  await expect(reveal).toHaveAttribute('title', '在访达中显示')
+  await expect(reveal).toHaveCSS('width', '30px')
+  await expect(reveal).toHaveCSS('height', '30px')
+  const folder = (await reveal.boundingBox())!
+  expect((await open.boundingBox())!.x - folder.x - folder.width).toBeCloseTo(4)
+  await expect(card.getByText(name, { exact: true })).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  const text = path.join(path.dirname(file), '普通文件.txt')
+  fs.writeFileSync(text, '正文')
+  const rejected = await page.evaluate(links => Promise.all(links.map(href => window.crewdeck.revealDelivery(href))), [web, remote, text])
+  expect(rejected).toEqual([false, false, false])
+  await reveal.click()
+  const target = { 种类: '访达', 目标: file }
+  await expect.poll(opened).toEqual([target])
+  await page.keyboard.press('Tab')
+  await expect(open).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(reveal).toBeFocused()
+  await expect(reveal).toHaveCSS('outline-style', 'solid')
+
+  fs.unlinkSync(file)
+  await page.keyboard.press('Enter')
+  const missing = card.getByText('找不到这个文件')
+  await expect(missing).toBeVisible()
+  const shownAt = Date.now()
+  await expect(missing).toBeHidden({ timeout: 4500 })
+  expect(Date.now() - shownAt).toBeGreaterThan(2500)
+  expect(opened()).toEqual([target])
+  fs.writeFileSync(file, '已恢复')
+  await reveal.press('Space')
+  await expect.poll(opened).toEqual([target, target])
+  await expect(page.locator('.log')).not.toContainText('你打开了')
+  await expect(missing).toBeHidden()
 })
 
 test('K3 往上翻：450 条先看到最后 200 条，滚到顶再出更早的，能翻到第 1 条', async () => {

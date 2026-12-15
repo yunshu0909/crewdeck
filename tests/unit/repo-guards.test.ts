@@ -27,7 +27,7 @@ const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
   'src/main/relay.ts': 3312,
-  'src/main/index.ts': 1656,
+  'src/main/index.ts': 1652,
   'src/renderer/App.tsx': 1250,
   'src/main/brains/dsh.ts': 1038
 }

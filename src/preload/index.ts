@@ -34,6 +34,7 @@ const api: CrewdeckApi = {
   acceptGuard: (id, token) => ipcRenderer.invoke('crewdeck:accept-guard', id, token),
   openFolder: (id) => ipcRenderer.invoke('crewdeck:open-folder', id),
   openLink: (href, id) => ipcRenderer.invoke('crewdeck:open-link', href, id),
+  revealDelivery: (href) => ipcRenderer.invoke('crewdeck:reveal-delivery', href),
   readText: (href, id, from, exact) => ipcRenderer.invoke('crewdeck:read-text', href, id, from, exact),
   noteOpened: (id, file, 指纹, 改于) => ipcRenderer.invoke('crewdeck:note-opened', id, file, 指纹, 改于),
   runtime: (id) => ipcRenderer.invoke('crewdeck:runtime', id),

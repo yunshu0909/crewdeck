@@ -19,8 +19,7 @@ import { employeeEnvironment } from './employees/environment'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
 import { imageTarget, isLinkedImage } from './open-image'
 import { sniffImage } from './brains/attach'
-import { linkKind } from '../shared/markdown'
-import { isViewable, NOT_THERE, readTextFile, resolveTextHref, versionOf } from './viewer'
+import { isViewable, NOT_THERE, readTextFile, resolveOpenLink, resolveTextHref, versionOf } from './viewer'
 import { CodexBrain } from './brains/codex'
 import { employeeIdentity } from './brains/current'
 import { DshBrain, dshPatch } from './brains/dsh'
@@ -1366,22 +1365,19 @@ function start(keys: ApiKeys): void {
     }
     return shell.openPath(file)
   }
+  // 只定位交付卡上的本机网页，不打开页面，也不记为看过。
+  handle('crewdeck:reveal-delivery', (href) => {
+    const link = resolveOpenLink(href)
+    if (link?.种类 !== '本机' || !isViewable(link.目标)) return false
+    if (TEST) logOpen({ 种类: '访达', 目标: link.目标 })
+    else shell.showItemInFolder(link.目标)
+    return true
+  })
   // 员工话里的链接：网页用系统浏览器打开；本机图片用系统默认程序打开看图；其余本机文件存在的话在访达里定位（不打开、不运行）；别的不理。
-  // 测试模式下不真开，记进 CREWDECK_OPEN_LOG 指的文件，测试读它核对。
   handle('crewdeck:open-link', async (href, who) => {
-    if (typeof href !== 'string' || href.length > 4000) return
-    const k = linkKind(href)
-    let target: { 种类: string; 目标: string } | undefined
-    if (k.种类 === '网页') target = { 种类: '网页', 目标: k.url }
-    else if (k.种类 === '本机') {
-      const p = path.resolve(k.路径.startsWith('~/') ? path.join(os.homedir(), k.路径.slice(2)) : k.路径)
-      // 带行号的（文件:12、文件:12:3、文件#L12）：文件本身不叫这个名字时，去掉行号再找
-      const bare = p.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
-      const found = fs.existsSync(p) ? p : bare !== p && fs.existsSync(bare) ? bare : undefined
-      // 本机图片（扩展名和内容都像图）：点开直接用系统默认程序看，不再到访达里选中
-      if (found) target = { 种类: isLinkedImage(found) ? '图片' : '本机', 目标: found }
-    }
-    if (!target) return
+    const link = resolveOpenLink(href)
+    if (!link) return
+    const target = link.种类 === '本机' && isLinkedImage(link.目标) ? { 种类: '图片', 目标: link.目标 } : link
     // 侧栏和托盘都从文件卡记录判断是否看过，先记下，再通知两处刷新。
     const opened = () => {
       if (typeof who !== 'string') return

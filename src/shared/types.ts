@@ -477,6 +477,8 @@ export interface CrewdeckApi {
   openFolder(id: string): Promise<void>
   /** 点了员工话里的链接：网页用浏览器打开，本机图片用系统看图程序打开，其余本机文件在访达里定位，别的不理。 */
   openLink(href: string, id?: string): Promise<void>
+  /** 仅定位交付卡上的本机网页，不记已读。文件找不到时返回 false。 */
+  revealDelivery(href: string): Promise<boolean>
   /** 文件卡：读员工话里的 md/txt/json/log（相对路径按 from 这份所在的文件夹算）；不是可读文本的回固定原因，窗口回落到 openLink。 */
   readText(href: string, id?: string, from?: string, exact?: boolean): Promise<TextResult>
   /** 文件卡真把这一版摆上了：在员工对话里记一笔（指纹 + 文件改于；同一份同一版不重复）。 */

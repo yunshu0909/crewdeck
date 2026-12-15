@@ -2,7 +2,21 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { linkKind } from '../shared/markdown'
 import type { TextResult } from '../shared/types'
+
+/** 对话里的「打开」和「在访达中显示」共用同一份路径核对。 */
+export function resolveOpenLink(href: unknown): { 种类: '网页' | '本机'; 目标: string } | undefined {
+  if (typeof href !== 'string' || href.length > 4000) return
+  const k = linkKind(href)
+  if (k.种类 === '网页') return { 种类: '网页', 目标: k.url }
+  if (k.种类 !== '本机') return
+  const file = path.resolve(k.路径.startsWith('~/') ? path.join(os.homedir(), k.路径.slice(2)) : k.路径)
+  // 文件名本身可以带行号，先找原名，再试去掉 :12、:12:3 或 #L12。
+  if (fs.existsSync(file)) return { 种类: '本机', 目标: file }
+  const bare = file.replace(/(#L\d+(-L?\d+)?|:\d+(:\d+)?)$/, '')
+  if (bare !== file && fs.existsSync(bare)) return { 种类: '本机', 目标: bare }
+}
 
 // 员工交来的本机网页（Shipwright 的验收页这类）：点开交给系统默认程序，和双击文件一样。
 // 这里只认普通的 .html 文件（不是链接、不是文件夹），并算这一版的指纹。

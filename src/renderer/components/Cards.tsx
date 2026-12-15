@@ -387,6 +387,30 @@ const baseName = (href: string) => {
   }
 }
 
+function DeliveryActions({ href, file, title, onOpen }: { href: string; file: string; title: string; onOpen: (href: string) => void }) {
+  const [misses, setMisses] = useState(0)
+  useEffect(() => {
+    if (!misses) return
+    const timer = window.setTimeout(() => setMisses(0), 3000)
+    return () => window.clearTimeout(timer)
+  }, [misses])
+  const reveal = async () => {
+    const found = await window.crewdeck.revealDelivery(href).catch(() => false)
+    setMisses(n => found ? 0 : n + 1)
+  }
+  return (
+    <span className="deliver-actions">
+      <button type="button" className="deliver-reveal" title="在访达中显示" aria-label={`在访达中显示 ${file}`} onClick={reveal}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+          <path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.4 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" />
+        </svg>
+      </button>
+      <button type="button" className="btn" onClick={() => onOpen(href)} aria-label={`打开 ${title}`}>打开</button>
+      {misses > 0 && <span role="status">找不到这个文件</span>}
+    </span>
+  )
+}
+
 /** 只有本机 .html 单独出卡。被进度或选项折掉的文档链接保留文字入口。 */
 export function DeliveryCards(props: { text: string; body: string; onOpen: (href: string) => void }) {
   const all = localLinks(props.text)
@@ -395,7 +419,7 @@ export function DeliveryCards(props: { text: string; body: string; onOpen: (href
   const links = []
   const hidden = []
   for (const [file, link] of all) {
-    if (/\.html$/i.test(file)) links.push(link)
+    if (/\.html$/i.test(file)) links.push({ ...link, file: file.slice(file.lastIndexOf('/') + 1) })
     else if (!shown.has(file)) hidden.push(link)
   }
   return (
@@ -422,9 +446,7 @@ export function DeliveryCards(props: { text: string; body: string; onOpen: (href
               <span className="t">{title}</span>
               {title !== file && <span className="s">{file}</span>}
             </span>
-            <button type="button" className="btn" onClick={() => props.onOpen(l.href)} aria-label={`打开 ${title}`}>
-              打开
-            </button>
+            <DeliveryActions href={l.href} file={l.file} title={title} onOpen={props.onOpen} />
           </div>
         )
       })}
