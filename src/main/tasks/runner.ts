@@ -1,3 +1,4 @@
+import { connectivity, connectionError } from '../connectivity'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -73,12 +74,17 @@ export interface TaskRequest {
   /** 派活点名的模型、思考等级；没写跟员工在大脑面板给这家选的。 */
   模型?: string
   思考?: string
+  expectedModel?: string
+  onSession?: (session: TaskSession) => void
   onModel?: (model: string, effort?: string) => void
   remind?: () => void
 }
 
 export interface TaskRunResult {
   normal: boolean
+  selectedModel?: string
+  offline?: boolean
+  unsent?: boolean
   session?: TaskSession
   outcome: TurnOutcome
   text: string
@@ -225,7 +231,7 @@ export class TaskRunner {
       if (refreshTray && lane.dshStep) this.activity?.(lane.employee)
       if (lane.draining) {
         if (lane.releaseAt !== undefined && now >= lane.releaseAt) lane.release()
-      } else if (!lane.warned && now - lane.activity >= QUIET_MS) {
+      } else if (!connectivity.blocked && !lane.warned && connectivity.activeTime(now) - lane.activity >= QUIET_MS) {
         lane.warned = true
         try {
           lane.remind?.()
@@ -287,11 +293,18 @@ export class TaskRunner {
     if (!this.enabled(kind)) return
     // 派活点名了模型就用点名的（只写模型时等级照那家自己的设置，不搬面板里给别的模型选的等级）；没点名跟面板
     const named: BrainSetting | undefined = input.模型 ? { 模型: input.模型, ...(input.思考 ? { 思考: input.思考 } : {}) } : undefined
-    const readPick = () => {
+    const selected = () => {
       if (named) return named
       const problem = kind === 'claude' && brainSettingsProblem(employee.dir)
       if (problem) throw new Error(problem)
       return readBrainSettings(employee.dir)[kind] ?? {}
+    }
+    const readPick = () => {
+      const value = selected()
+      if (input.expectedModel !== undefined && (value.模型 ?? '') !== input.expectedModel) {
+        throw new Error('模型已经换了，没有自动接着做')
+      }
+      return value
     }
     const pick = readPick()
     const provider = kind === 'claude' ? parsePick(pick.模型) : undefined
@@ -325,6 +338,13 @@ export class TaskRunner {
     let session: TaskSession | undefined
     let turn: string | undefined
     let sent = false
+    let offline = false
+    let networkError: string | undefined
+    const remember = (id: string) => {
+      if (session?.id === id) return
+      session = { brain: kind, id }
+      if (!provider) input.onSession?.(session)
+    }
     const start = lastSeq(dir)
     const partial = new Map<string, string>()
     const log = (kind: Parameters<typeof appendEntry>[1], content: unknown) => {
@@ -352,6 +372,8 @@ export class TaskRunner {
     }
     const end = (next: End) => {
       if (result) return
+      if (next.状态 === '完成') connectivity.success()
+      if (next.状态 === '失败' && !offline) offline = connectivity.failed(kind, next.错误 || networkError || '')
       result = next
       lane.warned = true
       lane.dshStep = undefined
@@ -362,7 +384,7 @@ export class TaskRunner {
       employee: input.employee,
       token,
       remind: () => { if (sameEmployee()) input.remind?.() },
-      activity: this.now(),
+      activity: connectivity.activeTime(this.now()),
       warned: false,
       draining: false,
       stop: () => {
@@ -436,7 +458,7 @@ export class TaskRunner {
       }
       if (result) return
       if (!sameEmployee()) return end({ 状态: '失败', 错误: '员工文件夹已经换了' })
-      lane.activity = this.now()
+      lane.activity = connectivity.activeTime(this.now())
       lane.warned = false
       try {
         switch (event.t) {
@@ -485,7 +507,7 @@ export class TaskRunner {
             // 逐句接头到这里才报会话号：续话时对不上就是原会话丢了
             if (event.sessionId) {
               if (input.resume && event.sessionId !== input.resume.id) return end({ 状态: '失败', 错误: '原来的会话接不上了' })
-              session = { brain: kind, id: event.sessionId }
+              remember(event.sessionId)
               try {
                 this.usage?.noteSession({ 员工: input.employee, 文件夹: employee.dir, 大脑: kind, 会话号: event.sessionId, 来路: '后台帮手', 活编号: input.uuid })
               } catch {
@@ -497,13 +519,14 @@ export class TaskRunner {
             if (sent && (!turn || event.turnId === turn)) end(event)
             break
           case 'error':
+            if (connectionError(event.message)) networkError = event.message
             log('标记', `大脑报错：${event.message}`)
             break
           case 'session-lost':
             end({ 状态: '失败', 错误: '原来的会话接不上了' })
             break
           case 'exit':
-            end({ 状态: '失败', 错误: '原接头断开了' })
+            end({ 状态: '失败', 错误: networkError ?? '原接头断开了' })
             break
         }
       } catch (error) {
@@ -531,7 +554,7 @@ export class TaskRunner {
       if (result) return
       if (resume && (!attach.resumed || (attach.sessionId !== undefined && attach.sessionId !== resume))) throw new Error('原来的会话接不上了')
       if (attach.sessionId) {
-        session = { brain: kind, id: attach.sessionId }
+        remember(attach.sessionId)
         try {
           this.usage?.noteSession({ 员工: input.employee, 文件夹: employee.dir, 大脑: kind, 会话号: attach.sessionId, 来路: '后台帮手', 活编号: input.uuid })
         } catch {
@@ -577,6 +600,10 @@ export class TaskRunner {
       if (result) return
       // 等设置的这一会儿员工文件夹可能被挪走：发话前再核一次
       if (!sameEmployee()) throw new Error('员工文件夹已经换了')
+      if (connectivity.blocked) {
+        offline = true
+        return end({ 状态: '失败', 错误: '网络断了，等网络恢复' })
+      }
       log('你', input.prompt)
       log('标记', '开始')
       sent = true
@@ -610,6 +637,8 @@ export class TaskRunner {
         ? entries
         : sameEmployee() ? readLog(dir).entries.filter((e) => e.序号 > start) : []
       return {
+        offline, selectedModel: settings.模型 ?? '',
+        unsent: !sent,
         normal: answer.状态 === '完成' && sameEmployee(),
         // 第三方 Claude 不保存转录，续做要带原交代重开，不能把这个号交给官方。
         session: provider ? undefined : session,

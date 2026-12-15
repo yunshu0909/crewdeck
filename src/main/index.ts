@@ -1,3 +1,4 @@
+import { connectivity, watchConnectivity } from './connectivity'
 import { ApiKeys } from './api-keys/store'
 import { keychain } from './api-keys/vault'
 import { maskKeys, maskFields } from './api-keys/mask'
@@ -50,12 +51,12 @@ import { explicitHelp, Notifier } from './notify'
 import { SystemNotify } from './system-notify'
 import { hiredList } from './employees/hired'
 import { Routines, routineEnded } from './routines/scheduler'
-import { deskHasWriter, DraftWatch } from './employees/draft-watch'
+import { chiefTurnSince, deskHasWriter, DraftWatch } from './employees/draft-watch'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
 import { commandNote } from './tasks/command-record'
 import { commandHandler } from './tasks/command-action'
-import { TaskScheduler } from './tasks/scheduler'
+import { TaskScheduler, type TaskTarget } from './tasks/scheduler'
 import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
 import { ModelCatalog } from './tasks/models'
@@ -501,6 +502,7 @@ function start(keys: ApiKeys): void {
     wake: ({ employee }) => {
       try {
         relay.notifyTask(employee, '你的后台活有新消息')
+        if (connectivity.blocked) sendTraySoon(employee)
       } catch {
         // 员工的设置可能刚改动、正在等过目，资料保留到下一次实际发话。
       }
@@ -579,6 +581,8 @@ function start(keys: ApiKeys): void {
   // 帮手每记一条就报一次，这里压 300 毫秒再算，免得一步步重读台账和对话。
   const liveTrayProgress = (rec: ReturnType<typeof conversationRecord>) => ({
     catalog: modelCatalog,
+    waitRoutine: connectivity.blocked && !rec.clone && routines.pending(rec.id),
+    waitWake: connectivity.blocked && relay.pendingWake(rec.id),
     relatedDirs: () => {
       const id = rec.clone?.ownerId ?? rec.id
       const dir = rec.clone?.ownerDir ?? rec.dir
@@ -614,7 +618,7 @@ function start(keys: ApiKeys): void {
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟、手动看一遍（__crewdeckTickRoutines）
   const routines = new Routines({
-    place,
+    place, changed: sendTraySoon,
     now: clock,
     employees: () => {
       try {
@@ -667,45 +671,6 @@ function start(keys: ApiKeys): void {
       return false
     }
   }
-  // 从这次返修发话之后那一轮的情况：开没开、跑完没有、老板停没停、最后报了什么错
-  const chiefTurnSince = (chiefId: string, since?: string): { started: boolean; ended: boolean; stopped: boolean; error?: string } => {
-    const chief = chiefId || service.chiefOf(place)
-    if (!chief) return { started: false, ended: false, stopped: false }
-    try {
-      const entries = readTail(employeeDirOf(place, chief))
-      // 认「这次返修发话之后开的那一轮」：不是最后一轮（老板之后聊别的事、那轮报错不能算到草稿上）
-      let at = -1
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i]!
-        if (e.类 !== '标记' || e.内容 !== '开始') continue
-        if (!since || new Date(e.时间).getTime() >= new Date(since).getTime()) {
-          at = i
-          break
-        }
-      }
-      if (at < 0) return { started: false, ended: false, stopped: false }
-      let end = -1
-      for (let i = at + 1; i < entries.length; i++) {
-        const e = entries[i]!
-        if (e.类 === '标记' && (e.内容 === '结束' || e.内容 === '被打断')) {
-          end = i
-          break
-        }
-      }
-      const rest = end >= 0 ? entries.slice(at, end + 1) : entries.slice(at)
-      const ended = end >= 0
-      const outcome = turnOutcome(rest)
-      const stopped = outcome?.结果 === '被你停下' || (outcome?.结果 === '出错停住' && !!outcome.一句 && outcome.一句.includes('停不下来，关掉了大脑'))
-      return {
-        started: true,
-        ended,
-        stopped,
-        ...(outcome?.结果 === '出错停住' && outcome.一句 ? { error: outcome.一句 } : {})
-      }
-    } catch {
-      return { started: false, ended: false, stopped: false }
-    }
-  }
   // 总管起草的员工没过检查：不先给老板看「入职」卡，自动交回总管改；连改 3 次还不过才用大白话告诉老板。
   const draftWatch = new DraftWatch({
     place,
@@ -716,7 +681,7 @@ function start(keys: ApiKeys): void {
     scan: () => service.scanDrafts(place, path.join(TEMPLATES, '空白员工')),
     remind: (id, text, note) => relay.remind(id, text, note),
     note: (id, text) => relay.note(id, text),
-    turnSince: chiefTurnSince
+    turnSince: (id, since) => chiefTurnSince(employeeDirOf(place, id), since)
   })
   ;(globalThis as unknown as { __crewdeckCheckDrafts: () => Promise<void> }).__crewdeckCheckDrafts = () => draftWatch.check()
 
@@ -1546,6 +1511,18 @@ function start(keys: ApiKeys): void {
           console.error(`[crewdeck] 建总管没成：${(err as Error).message}`)
         }
       }
+      watchConnectivity(() => net.isOnline(), powerMonitor, TEST, () => {
+        if (quitting) return
+        tasks.networkChanged()
+        relay.networkChanged()
+        if (viewingId) sendTraySoon(viewingId)
+        for (const id of tasks.busy()) sendTraySoon(id)
+        if (connectivity.blocked) return
+        setTimeout(() => { if (!quitting) for (const id of tasks.busy()) sendTraySoon(id) }, 5000).unref()
+        void routines.tick()
+        void draftWatch.check()
+        if (!TEST) checkStuckTasks()
+      })
       relay.startup()
       // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
       setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
@@ -1562,14 +1539,14 @@ function start(keys: ApiKeys): void {
       }
       void taskRunner.recover()
       if (tasksOn()) {
-        const targets: Array<{ employee: string; dir: string; brain: BrainId }> = []
+        const targets: TaskTarget[] = []
         for (const rec of listEmployees(place)) {
           if (!rec.config || rec.problems.length) continue
           targets.push({ employee: rec.id, dir: rec.dir, brain: relay.effective(rec).脑 })
           for (const clone of listClones(place, rec.id, rec.dir)) {
             try {
               const cr = conversationRecord(place, clone.id)
-              if (cr.config && !cr.problems.length) targets.push({ employee: clone.id, dir: clone.dir, brain: relay.effective(cr).脑 })
+              if (cr.config && !cr.problems.length) targets.push({ employee: clone.id, dir: clone.dir, brain: relay.effective(cr).脑, methodDir: rec.dir, ownerId: rec.id })
             } catch {
               // 分身文件夹已换：跳过
             }
@@ -1579,7 +1556,6 @@ function start(keys: ApiKeys): void {
         if (!TEST) {
           checkStuckTasks()
           stuckReminderTimer = setInterval(checkStuckTasks, 60_000)
-          powerMonitor.on('resume', checkStuckTasks)
         }
       }
       routines.start()
@@ -1590,7 +1566,6 @@ function start(keys: ApiKeys): void {
       // 草稿检查：打开时先看一遍，之后每 10 秒看一眼；睡眠醒来马上看。测试模式手动触发（__crewdeckCheckDrafts）
       void draftWatch.check()
       if (!TEST || process.env.CREWDECK_DRAFT_TICK_MS) setInterval(() => void draftWatch.check(), Number(process.env.CREWDECK_DRAFT_TICK_MS) || 10000)
-      powerMonitor.on('resume', () => void draftWatch.check())
     } catch (err) {
       bootError = `数据文件夹建不出来（${place.root}）：${(err as Error).message}`
     }

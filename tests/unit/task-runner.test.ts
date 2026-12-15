@@ -397,3 +397,47 @@ it('交给别的大脑的活：面板里没给它选模型就不开接头，说�
   expect(result?.normal).toBe(false)
   expect(result?.outcome.一句).toMatch(/大脑面板/)
 })
+
+it('睡眠和断网都不报静默，进程自己完成后也不自动重发', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { place, request } = setup('claude')
+  const { TaskRunner } = (await getRunner())!
+  const brain = new FakeBrain()
+  let now = 0
+  const gap = 15 * 60_000
+  const remind = vi.fn()
+  const lane = new TaskRunner(place, () => brain, { now: () => now })
+  lanes.push(lane)
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(false)
+  const time = vi.spyOn(connectivity, 'activeTime').mockImplementation(n => n)
+  try {
+    const result = lane.run({ ...request(), remind })
+    await until(() => brain.sent)
+    blocked.mockReturnValue(true)
+    now = 5 * gap - 1
+    lane.pulse()
+    expect(remind).not.toHaveBeenCalled()
+    expect(brain.closed).toBe(false)
+    time.mockImplementation(n => n - 4 * gap)
+    blocked.mockReturnValue(false)
+    lane.pulse()
+    expect(remind).not.toHaveBeenCalled()
+    now++
+    lane.pulse()
+    expect(remind).toHaveBeenCalledTimes(1)
+    blocked.mockReturnValue(true)
+    brain.finish()
+    expect(await result).toMatchObject({ normal: true, offline: false })
+  } finally { blocked.mockRestore(); time.mockRestore() }
+})
+
+it('自动续接发现面板模型改变，不把原会话交给别的模型', async () => {
+  const { place, request } = setup('claude')
+  const { TaskRunner } = (await getRunner())!
+  const make = vi.fn(() => new FakeBrain())
+  const lane = new TaskRunner(place, make)
+  lanes.push(lane)
+  await expect(lane.run({ ...request(), expectedModel: '原模型', resume: { brain: 'claude', id: '原会话' } }))
+    .rejects.toThrow('模型已经换了')
+  expect(make).not.toHaveBeenCalled()
+})

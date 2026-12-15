@@ -75,7 +75,7 @@ export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
   if (!tasks.length) return null
   // 主进程已经按「等你回答、卡住、被打断、在做、等员工定、排着、做完」排好，界面不再另排一套
   const sorted = tasks
-  const 数 = (s: TrayStatus) => sorted.filter((t) => t.状态 === s && !(t.命令 && s === '被打断')).length
+  const 数 = (s: TrayStatus) => sorted.filter((t) => !t.网络提示 && t.状态 === s && !(t.命令 && s === '被打断')).length
   const 汇总 = [
     数('等你回答') ? <b key="ask" className="ask">{`等你回答 ${数('等你回答')}`}</b> : null,
     数('卡住') ? <b key="bad" className="bad">{`卡住 ${数('卡住')}`}</b> : null,
@@ -107,7 +107,7 @@ export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
             const look = LOOK[task.状态]
             const open = selected === task.编号
             const title = task.命令 ? `${task.命令.种类} · ${task.标题}` : task.标题
-            const label = task.待验收 ? '待验收' : look.标签
+            const label = task.网络提示 ?? (task.待验收 ? '待验收' : look.标签)
             return (
               <div key={task.编号} className={`t-row${look.类 === 'bad' ? ' is-bad' : task.状态 === '等你回答' ? ' is-ask' : ''}${open ? ' open' : ''}`}>
                 <button

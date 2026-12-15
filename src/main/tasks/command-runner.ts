@@ -84,7 +84,8 @@ function noteCount(row: CommandRecord) {
 
 export interface CommandLaunch {
   dir: string
-  env: NodeJS.ProcessEnv
+  env: () => NodeJS.ProcessEnv
+  order?: number
   scrub: (text: string) => string
 }
 
@@ -92,14 +93,33 @@ export class CommandRun {
   private stopping?: Stop
   private cleanup?: Promise<void>
   readonly done: Promise<void>
+  readonly order?: number
+  resume?: () => void
 
   constructor(readonly employee: string, readonly row: CommandRecord,
     private save: (register?: boolean) => boolean, launch?: CommandLaunch) {
-    this.done = launch ? this.execute(launch) : this.recover()
+    this.order = launch?.order
+    if (launch && row.等联网) {
+      this.done = new Promise<void>(resolve => {
+        this.resume = () => {
+          this.resume = undefined
+          if (this.stopping) {
+            this.finishStopped()
+            resolve()
+            return
+          }
+          delete row.等联网
+          row.开始 = new Date().toISOString()
+          row.记录.push({ 时间: row.开始, 一句: '开跑' })
+          resolve(this.execute(launch))
+        }
+      })
+    } else this.done = launch ? this.execute(launch) : this.recover()
   }
 
   stop(reason: Stop) {
     if (reason === '关分身' || !this.stopping) this.stopping = reason
+    this.resume?.()
     this.cleanup ??= this.terminate()
     return this.done
   }
@@ -202,7 +222,7 @@ export class CommandRun {
       // 组长先等登记成功。此时主进程崩溃会读到 EOF，脚本不会执行。exec 保留组号和启动时间。
       const gate = 'read -r go && [[ "$go" == go ]] && exec /bin/zsh -lc -- "$1" </dev/null'
       const child = spawn('/bin/zsh', ['-fc', gate, 'crewdeck', row.命令], {
-        cwd: row.目录, env, detached: true, stdio: ['pipe', 'pipe', 'pipe']
+        cwd: row.目录, env: env(), detached: true, stdio: ['pipe', 'pipe', 'pipe']
       })
       const closed = new Promise<number>((resolve, reject) => {
         child.once('error', reject)

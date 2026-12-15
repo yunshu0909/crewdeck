@@ -1,3 +1,4 @@
+import { connectivity } from '../connectivity'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,8 @@ import { viewablePage } from './pages'
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 const KEEP_REPORTED_PROGRESS_MS = 60_000
 type LiveProgress = {
+  waitRoutine?: boolean
+  waitWake?: boolean
   catalog?: Pick<ModelCatalog, 'get'>
   dshStep: (uuid: string) => string | undefined
   now: number
@@ -393,6 +396,8 @@ function trayTask(dir: string, task: TaskRecord, ownBrain: BrainId, bossAt: stri
     编号: task.编号,
     标题: task.标题,
     状态,
+    网络提示: 状态 === '在做' || 状态 === '排着' || (状态 === '被打断' && task.等联网)
+      ? connectivity.tray(状态 !== '在做' && task.等联网 !== '续接', !!task.自动续接) : undefined,
     进度: 一句,
     大脑: brainName(大脑),
     ...(模型 ? { 模型 } : {}),
@@ -462,5 +467,12 @@ export function readTray(dir: string, ownBrain: BrainId, work?: string, live?: L
       if (!live?.opened?.(task.验收页!)) task.待验收 = true
     }
   }
+  // 例行任务和内部唤醒不另造台账卡，只在等网时借用同一行状态。台账编号始终为正数。
+  const wait = (编号: number, 标题: string) => {
+    const 网络提示 = connectivity.tray(true)
+    if (网络提示) tasks.push({ 编号, 标题, 状态: '排着', 网络提示, 进度: 网络提示, 大脑: brainName(ownBrain), 记录: [] })
+  }
+  if (live?.waitRoutine) wait(-1, '例行任务')
+  if (live?.waitWake) wait(-2, '后台资料')
   return { 任务: tasks }
 }

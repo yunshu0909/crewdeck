@@ -1,3 +1,4 @@
+import { connectivity } from '../../src/main/connectivity'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -392,4 +393,18 @@ it('R4 R13 命令字段只保护机器值，正文内同名字段打码，日志
   const bad = { ...book, 命令: [{ ...next.命令[0]!, 日志路径: '/tmp/' + collision }] }
   expect(() => writeBook(dir, bad)).toThrow(/台账标识或路径/)
   expect(readBook(dir)).toEqual(next)
+})
+
+it('断网只排命令，停掉的不会补跑，联网只开一次', async () => {
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  const { scheduler, target, submit, state, tray, rows } = fixture()
+  submit([command('echo one >> done'), command('echo two >> done', '不跑')])
+  expect(tray()[0]?.网络提示).toBe('断网了，联网后开工')
+  await scheduler.commandAction(target, 2, '停掉')
+  expect(fs.existsSync(path.join(state, 'done'))).toBe(false)
+  blocked.mockReturnValue(false)
+  scheduler.networkChanged()
+  scheduler.networkChanged()
+  await until(() => rows()[0]?.状态 === '跑完')
+  expect(fs.readFileSync(path.join(state, 'done'), 'utf8')).toBe('one\n')
 })

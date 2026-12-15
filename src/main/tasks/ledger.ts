@@ -58,6 +58,9 @@ export interface TaskRecord {
   子轮: number
   已交给: number
   顺序: number
+  等联网?: '开工' | '续接'
+  续接模型?: string
+  自动续接?: number
   内容?: string
   待续?: string
   会话?: TaskSession
@@ -102,6 +105,9 @@ function valid(x: TaskRecord): boolean {
     typeof x.标题 === 'string' && typeof x.交代 === 'string' && (x.方式 === '只读' || x.方式 === '会改') &&
     ['排队', '在做', '等员工回答', '做完', '被打断', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
+    (x.续接模型 === undefined || typeof x.续接模型 === 'string') &&
+    (x.等联网 === undefined || x.等联网 === '开工' || x.等联网 === '续接') &&
+    (x.自动续接 === undefined || [1, 2].includes(x.自动续接)) &&
     (x.目录 === undefined || typeof x.目录 === 'string') &&
     (x.大脑 === undefined || KNOWN_BRAINS.includes(x.大脑)) &&
     (x.模型 === undefined || typeof x.模型 === 'string') && (x.思考 === undefined || typeof x.思考 === 'string') &&
@@ -201,6 +207,7 @@ export function finishRecord(
   extra: { 结果?: string; 验收页?: string } = {}
 ): void {
   task.状态 = status
+  delete task.等联网
   delete task.卡住初见于
   delete task.卡住复查
   if (status === '做完' || status === '被打断' || status === '卡住' || status === '不做了') task.结束 = at
@@ -248,7 +255,7 @@ export function retireZCode(book: TaskBook): boolean {
   return changed
 }
 
-export function interruptForRestart(book: TaskBook): boolean {
+export function interruptForRestart(book: TaskBook, offline = false): boolean {
   const interrupted = book.活.filter(isOpen)
   for (const task of interrupted) {
     // 已经投过「撤掉」、还没等到替身确认退出的：重启后替身已经不在了，照撤掉收尾；
@@ -264,8 +271,11 @@ export function interruptForRestart(book: TaskBook): boolean {
     const 题面 = task.状态 === '等员工回答' ? task.内容 : undefined
     const 待续 = task.待续
     const 可能已送达 = task.状态 === '在做'
+    const pending = task.等联网 ?? (offline && task.状态 === '排队' ? '开工'
+      : offline && 可能已送达 && task.会话 && (task.自动续接 ?? 0) < 2 ? '续接' : undefined)
     task.子轮++
     finishRecord(task, '被打断', '被重启打断：接着说，或核对后投「做完」稿自己收尾')
+    if (pending) task.等联网 = pending
     if (题面 || 待续) task.重启前 = { 题面, 待续, 可能已送达 }
   }
   return !!interrupted.length
@@ -378,6 +388,7 @@ export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑�
         question && `原题：${question}`,
         prior && `${restartReplyLabel(task.重启前!)}：${prior}`
       ].filter(Boolean).join('\n')
+      delete task.等联网
       task.状态 = '排队'
       task.子轮++
       task.顺序 = order

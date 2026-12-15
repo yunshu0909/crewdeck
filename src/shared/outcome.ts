@@ -15,6 +15,7 @@ export interface TurnOutcome {
 
 /** 这一轮里说明「没做成」的那几种标记：冒号后面是原因。 */
 const FAILED = [/^这一轮没做成[:：]\s*(.+)$/s, /^大脑没接上[:：]\s*(.+)$/s]
+export const WAIT_CHAT = '网络断了，联网后接着做'
 const CUT = '这一轮被打断了，没有自动接着做'
 
 /** Codex 的一个对话同一时间只许一个写入者：另一个 Codex 程序（比如 ChatGPT App）拿着锁时它这么回。 */
@@ -472,6 +473,7 @@ export function turnOutcome(entries: LogEntry[], anchor?: (seq: number) => void)
   const body = entries.slice(startAt + 1, endAt + 1)
   const marked = body.filter((e) => e.类 === '标记' && typeof e.内容 === 'string')
   const marks = marked.map((e) => e.内容 as string)
+  if (marks.includes(WAIT_CHAT)) return undefined
   const atMark = (name: string) => anchor?.(marked.find((e) => e.内容 === name)!.序号)
   // 你点了停下（还没发出去就停的也算）
   const stopped = marks.find((m) => m.startsWith('你停下了'))

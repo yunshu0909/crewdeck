@@ -348,3 +348,20 @@ describe('后台最长到点（测试里缩短）：有数没数、程序退不�
     await 已收掉(f.pids)
   })
 })
+
+it('离线保留已过期的数，不再启动程序', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { vi } = await import('vitest')
+  setQuotaDir(tmp('offline'))
+  const f = fake()
+  const old = { 状态: '有数' as const, 来源: '查的' as const, 时刻: NOW, 窗口: [{ 名: '每周', 剩: 77, 刷新于: NOW + 60000 }] }
+  写旧数('codex', old)
+  const before = f.read().length
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    const opts = { env: f.env, now: () => NOW + 86400000 }
+    expect(quotaPreview('codex', opts)).toEqual({ 卡: old, 更新: false })
+    expect(await quotaOf('codex', opts)).toEqual(old)
+    expect(f.read()).toHaveLength(before)
+  } finally { blocked.mockRestore() }
+})

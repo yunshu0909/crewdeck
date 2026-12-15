@@ -1,3 +1,4 @@
+import { connectivity } from '../connectivity'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { LogEntry, RoutineItem } from '../../shared/types'
@@ -30,6 +31,7 @@ interface EmpState {
 }
 
 export interface RoutineDeps {
+  changed?: (id: string) => void
   place: Place
   now: () => Date
   /** 能用的员工（设置有问题的不在里面）。 */
@@ -204,6 +206,11 @@ export class Routines {
       st.队列 = st.队列.filter((q) => q.id !== taskId) // 停用的从队里撤掉
     } else return
     saveEmp(this.d.place, id, st)
+    if (connectivity.blocked) this.d.changed?.(id)
+  }
+
+  pending(id: string) {
+    return empState(this.d.place, id).队列.length > 0
   }
 
   forget(id: string): void {
@@ -271,7 +278,7 @@ export class Routines {
     const status = this.d.status(id)
     if (st.正在跑 && status === '空闲') delete st.正在跑 // 上一条跑完了
     // 空闲、没在等你回答、没有上一条还在跑，才发队头那一条（一次只发一条）
-    if (st.队列.length && !st.正在跑 && status === '空闲' && !this.d.waiting(id)) {
+    if (!connectivity.blocked && st.队列.length && !st.正在跑 && status === '空闲' && !this.d.waiting(id)) {
       const item = st.队列.shift()!
       st.正在跑 = { id: item.id, 事: item.事, 时刻: item.时刻 }
       saveEmp(this.d.place, id, st)
@@ -297,6 +304,9 @@ export class Routines {
       saveEmp(this.d.place, id, cur)
       return
     }
-    if (JSON.stringify(st) !== before) saveEmp(this.d.place, id, st)
+    if (JSON.stringify(st) !== before) {
+      saveEmp(this.d.place, id, st)
+      if (connectivity.blocked) this.d.changed?.(id)
+    }
   }
 }

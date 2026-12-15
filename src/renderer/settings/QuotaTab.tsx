@@ -110,6 +110,8 @@ function Card({ name, c, now, 更新中, 起点 }: { name: string; c: Shown; now
   } else if (c.状态 === '查不到') {
     cls += ' quota-err'
     body = <div className="quota-msg-box">{c.为什么}</div>
+  } else if (c.状态 === '离线') {
+    body = <div className="quota-msg-box quota-msg-soft">—</div>
   } else if (c.状态 === '还没报过') {
     body = <div className="quota-msg-box quota-msg-soft">{还没报过的话}</div>
   } else {

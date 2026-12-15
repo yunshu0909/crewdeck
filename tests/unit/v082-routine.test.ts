@@ -454,3 +454,24 @@ describe('体检后补的', () => {
     expect(list(t.place)[0]!.最后?.一句).toBe('例行任务：到点了：日报。这是例行任务')
   })
 })
+
+it('离线时例行任务到点只入队，复网后按时刻各发一次', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { vi } = await import('vitest')
+  const t = mk({ text: '- 每天 11:06 乙事\n- 每天 11:05 甲事\n' })
+  const r = t.make()
+  r.start()
+  await r.tick()
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    t.setNow('2026-11-28T11:06:10')
+    await r.tick()
+    expect(t.sent).toHaveLength(0)
+    expect(r.pending('甲')).toBe(true)
+    blocked.mockReturnValue(false)
+    await r.tick()
+    await r.tick()
+    await r.tick()
+    expect(t.sent.map(x => x.meta.事)).toEqual(['甲事', '乙事'])
+  } finally { blocked.mockRestore() }
+})

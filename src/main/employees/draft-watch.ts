@@ -1,3 +1,6 @@
+import { connectivity } from '../connectivity'
+import { WAIT_CHAT, turnOutcome } from '../../shared/outcome'
+import { readTail } from '../conversation/log'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveWorkDir, rootKey, type Place } from '../paths'
@@ -217,7 +220,7 @@ export class DraftWatch {
   constructor(private readonly deps: DraftWatchDeps) {}
 
   async check(): Promise<void> {
-    if (this.inFlight) return
+    if (this.inFlight || connectivity.blocked) return
     this.inFlight = true
     try {
       await this.one()
@@ -287,7 +290,7 @@ export class DraftWatch {
         // 重启时启动流程会给没跑完的一轮补「被打断」；那是应用退出，不是这一轮跑完了，不能当结果结算。
         // 但大脑自己退出（Codex 写完文件后退出）带的「退出了」不算应用退出：已经写进去的要照常结算。
         const interrupted = !!t.error && t.error.includes('被打断') && !/退出了|停不下来/.test(t.error)
-        const settled = t.started && t.ended && !interrupted
+        const settled = t.started && t.ended && !interrupted && t.error !== WAIT_CHAT
         if (!settled) {
           // 没发出去、没跑完、或重启前停半截：当没发过，重新提醒（不记一次改动）
           r.阶段 = '空闲'
@@ -381,6 +384,7 @@ export class DraftWatch {
         for (const { rec } of remind) {
           rec.阶段 = '空闲'
           delete rec.进程
+          if (connectivity.blocked) continue
           rec.发不出 = (rec.发不出 ?? 0) + 1
           if (rec.发不出 >= DRAFT_ATTEMPT_LIMIT) {
             rec.停 = true
@@ -398,5 +402,44 @@ export class DraftWatch {
       for (const { rec } of remind) delete rec.下次
     }
     if (dirty) this.save(state)
+  }
+}
+
+// 从这次返修发话之后那一轮的情况：开没开、跑完没有、老板停没停、最后报了什么错
+export const chiefTurnSince = (dir: string, since?: string): { started: boolean; ended: boolean; stopped: boolean; error?: string } => {
+  try {
+    const entries = readTail(dir)
+    // 认「这次返修发话之后开的那一轮」：不是最后一轮（老板之后聊别的事、那轮报错不能算到草稿上）
+    let at = -1
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!
+      if (e.类 !== '标记' || e.内容 !== '开始') continue
+      if (!since || new Date(e.时间).getTime() >= new Date(since).getTime()) {
+        at = i
+        break
+      }
+    }
+    if (at < 0) return { started: false, ended: false, stopped: false }
+    let end = -1
+    for (let i = at + 1; i < entries.length; i++) {
+      const e = entries[i]!
+      if (e.类 === '标记' && (e.内容 === '结束' || e.内容 === '被打断')) {
+        end = i
+        break
+      }
+    }
+    const rest = end >= 0 ? entries.slice(at, end + 1) : entries.slice(at)
+    const ended = end >= 0
+    if (rest.some(e => e.类 === '标记' && e.内容 === WAIT_CHAT)) return { started: true, ended, stopped: false, error: WAIT_CHAT }
+    const outcome = turnOutcome(rest)
+    const stopped = outcome?.结果 === '被你停下' || (outcome?.结果 === '出错停住' && !!outcome.一句 && outcome.一句.includes('停不下来，关掉了大脑'))
+    return {
+      started: true,
+      ended,
+      stopped,
+      ...(outcome?.结果 === '出错停住' && outcome.一句 ? { error: outcome.一句 } : {})
+    }
+  } catch {
+    return { started: false, ended: false, stopped: false }
   }
 }

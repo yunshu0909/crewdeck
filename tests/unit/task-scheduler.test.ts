@@ -419,3 +419,46 @@ it('意见 29 的相邻对照，不把未产生新通知的限用在做任务塞
   expect(pending.restricted).toBe(true)
   scheduler!.finish(pending, normal)
 })
+
+it('断网不派，按序开工，断线在同一张卡续两次，旧进程释放前不抢跑，撤掉就不接', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, scheduler, runs, wake } = await setup()
+  const { connectivity } = await import('../../src/main/connectivity')
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    submit(scheduler!, a, [draft('甲'), draft('乙'), draft('丙')])
+    expect(runs).toHaveLength(0)
+    submit(scheduler!, a, [cancel(2)])
+    blocked.mockReturnValue(false)
+    scheduler!.networkChanged()
+    expect(runs.map(r => r.request.uuid)).toEqual([ledger(a)[0].UUID, ledger(a)[2].UUID])
+    wake.mockClear()
+    let release!: () => void
+    const released = new Promise<void>(resolve => { release = resolve })
+    const fail = (i: number, wait = Promise.resolve()) => runs[i]!.end({
+      normal: false, offline: true, exited: true, released: wait, text: '',
+      session: { brain: 'claude', id: '原会话' }, outcome: { 结果: '出错停住', 一句: 'ECONNRESET' }
+    })
+    blocked.mockReturnValue(true)
+    fail(0, released)
+    fail(1)
+    await until(() => ledger(a)[2].状态 === '排队')
+    expect(wake).not.toHaveBeenCalled()
+    submit(scheduler!, a, [cancel(3)])
+    blocked.mockReturnValue(false)
+    scheduler!.networkChanged()
+    expect(runs).toHaveLength(2)
+    release()
+    await until(() => runs.length === 3)
+    scheduler!.networkChanged()
+    expect(runs[2]!.request).toMatchObject({ uuid: runs[0]!.request.uuid, resume: { id: '原会话' },
+      prompt: '刚才网络断了，现在恢复了，接着把刚才的事做完；已经做过的先核对别重复做' })
+    fail(2)
+    await until(() => runs.length === 4)
+    fail(3)
+    await until(() => ledger(a)[0].状态 === '卡住')
+    scheduler!.networkChanged()
+    expect(runs).toHaveLength(4)
+    expect(ledger(a).map((t: { 状态: string }) => t.状态)).toEqual(['卡住', '不做了', '不做了'])
+  } finally { blocked.mockRestore() }
+})

@@ -191,3 +191,31 @@ it('#106 排队的话记下当时发给谁：重开读回还在；换了接收�
   // 排的时候是官方、发的时候也是官方：正常送到
   expect(brain.messages.slice(before).map((m) => m.text)).toEqual(['排着的一句'])
 })
+
+it('离线消息重开后按序接续，发送过但没回执的那条仍要确认', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { vi } = await import('vitest')
+  const { r, place, dir, brain } = setup()
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    await r.submit('甲', '撤回这一条')
+    await r.submit('甲', '重开后发出')
+    await r.queueAction('甲', r.queueState('甲').队列[0]!.id, 'withdraw')
+    expect(brain.messages).toHaveLength(0)
+    r.shutdown()
+    const next = relay = new Relay(place, () => brain, () => undefined)
+    next.startup()
+    expect(next.queueState('甲').队列.map(x => x.文字)).toEqual(['重开后发出'])
+    blocked.mockReturnValue(false)
+    next.networkChanged()
+    next.networkChanged()
+    await until(() => brain.messages.length === 1 && next.queueState('甲').队列.length === 0)
+    brain.finish()
+    expect(readLog(dir).entries.filter(x => x.类 === '你').map(x => x.内容)).toEqual(['重开后发出'])
+    blocked.mockReturnValue(true)
+    const q = new SendQueue(place.state, dir, employeeIdentity(dir))
+    q.enqueue('送过了', [], 1)
+    q.begin(q.next()!)
+    expect(new SendQueue(place.state, dir, employeeIdentity(dir)).next()).toBeUndefined()
+  } finally { blocked.mockRestore() }
+})

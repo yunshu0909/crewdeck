@@ -1,3 +1,4 @@
+import { connectivity } from '../connectivity'
 import { noteAvailableCard } from './available'
 import { 数都还新, 窗口名重了, 额度脑们, type 额度卡, type 额度脑, type 额度预览 } from '../../shared/quota'
 import { locateProgram } from '../brains/locate'
@@ -64,6 +65,8 @@ export function setQuotaInvalidNotifier(fn: (脑: 额度脑) => void): void {
   notifyInvalid = fn
 }
 
+const offlineCard = (brain: 'codex' | 'agy'): 额度卡 => 读旧数(brain) ?? { 状态: '离线' }
+
 /** 一家的卡。 */
 export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度卡> {
   if (!isQuotaBrain(脑)) return Promise.resolve({ 状态: '没装' })
@@ -72,6 +75,7 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   if (!program) return Promise.resolve({ 状态: '没装' })
   if (脑 === 'dsh') return Promise.resolve({ 状态: '不查', 计费: dshBilling(env) })
   if (脑 === 'claude') return Promise.resolve(claudeCard())
+  if (connectivity.blocked) return Promise.resolve(offlineCard(脑))
   const now = opts.now ?? Date.now
   const at = now()
   const 有记录 = 有尝试记录(脑)
@@ -88,6 +92,7 @@ export function quotaOf(脑: unknown, opts: QuotaOptions = {}): Promise<额度�
   const q = { timeoutMs: opts.timeoutMs ?? 后台最长, now }
   const p = (脑 === 'codex' ? queryCodex(program, env, { ...q, onAccount: rememberAccount }) : queryAgy(program, env, q))
     .then((card) => {
+      if (connectivity.blocked && card.状态 !== '有数') return offlineCard(脑)
       记尝试(脑, at, card)
       noteAvailableCard(脑, card, at)
       if (card.状态 === '有数') 写旧数(脑, card)
@@ -108,6 +113,7 @@ export function quotaPreview(脑: unknown, opts: QuotaOptions = {}): 额度预�
   if (!program) return { 卡: { 状态: '没装' }, 更新: false }
   if (脑 === 'dsh') return { 卡: { 状态: '不查', 计费: dshBilling(env) }, 更新: false }
   if (脑 === 'claude') return { 卡: claudeCard(), 更新: false }
+  if (connectivity.blocked) return { 卡: offlineCard(脑), 更新: false }
   const 有记录 = 有尝试记录(脑)
   const busy = running.get(`${脑}\n${program}`)
   const 查询起点 = busy ? { 查询起点: busy.at } : {}

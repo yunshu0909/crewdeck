@@ -222,3 +222,71 @@ test('关掉试用重开，原会话收到派活说明撤回，旧投稿留着',
   expect(fs.existsSync(post)).toBe(true)
   expect(rows(f.a)).toEqual([])
 })
+
+test('断网派活和发话先排队，半途掉线只接原会话，同一件只汇报一次', async () => {
+  const { app, page, a, fake } = await start()
+  const change = (online: boolean) => app.evaluate((_, value) => {
+    process.env.CREWDECK_TEST_OFFLINE = value ? '0' : '1'
+    ;(globalThis as { __crewdeckCheckNetwork?: () => void }).__crewdeckCheckNetwork?.()
+  }, online)
+  const evidence = process.env.CREWDECK_OFFLINE_EVIDENCE
+  const snap = async (name: string) => {
+    if (!evidence) return
+    await page.screenshot({ animations: 'disabled', path: path.join(evidence, name + '.png') })
+    const sizes = await page.evaluate(() => {
+      const head = document.querySelector('.t-head')
+      const tag = head?.querySelector('.st-tag')
+      if (!head || !tag) return
+      return { padding: getComputedStyle(head).padding, gap: getComputedStyle(head).gap, font: getComputedStyle(tag).fontSize }
+    })
+    if (sizes) fs.writeFileSync(path.join(evidence, name + '.json'), JSON.stringify(sizes))
+  }
+  const tray = page.getByLabel('手上的活')
+  const turns = () => fake.read().filter(x => x.类 === '一轮')
+  const resume = '刚才网络断了，现在恢复了，接着把刚才的事做完；已经做过的先核对别重复做'
+  const flag = (name: string) => fs.writeFileSync(path.join(fake.mark, name), '')
+  await say(page, '先等我收轮')
+  await expect.poll(() => turns().length).toBe(1)
+  await change(false)
+  fs.writeFileSync(path.join(a, '活', '投稿', '派活.json'), JSON.stringify({
+    版本: 1, 操作: '派出', 标题: '核对导出页', 交代: '核对导出页', 方式: '只读'
+  }))
+  flag('收轮')
+  await expect(tray).toContainText('断网了，联网后开工')
+  await say(page, '给我列个清单')
+  await say(page, '再按日期排好')
+  await expect(page.getByLabel('待发消息')).toContainText('断网了，联网后自动发')
+  expect(turns()).toHaveLength(1)
+  await snap('01-断网排队')
+  await change(true)
+  await expect(page.locator('.say').last()).toContainText('收到：再按日期排好', BACKGROUND_DONE)
+  expect(turns().filter(t => String(t.内容).startsWith('给我') || String(t.内容).startsWith('再按'))
+    .map(t => String(t.内容).split('\n')[0])).toEqual(['给我列个清单', '再按日期排好'])
+  await expect.poll(() => turns().some(t => t.内容 === '核对导出页')).toBe(true)
+  const session = turns().find(t => t.内容 === '核对导出页')!.会话
+  const first = rows(a)[0]!
+  await change(false)
+  await expect(tray).toContainText('网络断了，等网络恢复')
+  flag('断线-核对导出页')
+  await expect.poll(() => states(a)).toEqual(['排队'])
+  await snap('02-原卡等网')
+  await change(true)
+  await expect(tray).toContainText('网络恢复了，接着做', BACKGROUND_DONE)
+  await expect.poll(() => turns().filter(t => t.内容 === resume).map(t => t.会话), BACKGROUND_DONE).toEqual([session])
+  await snap('03-联网接着做')
+  flag('放行-核对导出页')
+  await expect(page.getByText('员工汇报：结果-核对导出页')).toBeVisible(BACKGROUND_DONE)
+  expect(rows(a)).toMatchObject([{ 编号: first.编号, 标题: first.标题, 状态: '做完' }])
+  expect(turns().filter(t => String(t.内容).includes('新通知') && String(t.内容).includes('结果-核对导出页'))).toHaveLength(1)
+  await snap('04-同卡做完')
+  await say(page, '检查网络中断')
+  await expect.poll(() => turns().some(t => String(t.内容).startsWith('检查网络中断'))).toBe(true)
+  await change(false)
+  flag('断线-对话')
+  await expect(page.getByText('网络断了，联网后接着做', { exact: true })).toBeVisible()
+  await change(true)
+  await expect(page.getByText(/系统代发/).first()).toBeVisible(BACKGROUND_DONE)
+  await expect.poll(() => turns().filter(t => String(t.内容).startsWith(resume)).map(t => t.会话), BACKGROUND_DONE)
+    .toEqual([session, turns()[0]!.会话])
+  await snap('05-对话接续')
+})

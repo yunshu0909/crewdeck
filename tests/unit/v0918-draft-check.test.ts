@@ -470,3 +470,11 @@ describe('0.9.18 草稿没过检查：返修状态', () => {
     expect(calls.remind.at(-1)).not.toContain('笔记员甲')
   })
 })
+
+it('总管连续三轮返修因断网失败，联网后仍会复查', async () => {
+  const { place, calls, watch } = setup({ turn: { started: true, ended: true, stopped: false, error: '网络断了，联网后接着做' } })
+  draft(place, '测试员', { 工作目录: '/no/such' })
+  for (let i = 0; i < 4; i++) await watch.check()
+  expect(calls.remind).toHaveLength(4)
+  expect(calls.note).toEqual([])
+})

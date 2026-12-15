@@ -1,3 +1,4 @@
+import { connectivity, RESUME_PROMPT, WAKING } from './connectivity'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -20,6 +21,8 @@ export interface QueueItem {
   files: StoredFile[]
   /** 入队时用的接收方（official 或 供应商/模型）；出队时对不上就不发。 */
   接收方?: string
+  等联网?: true
+  续接?: { 目标: string; 会话?: string; 次数: number }
   intent?: true
   reason?: string
   /** 老板写下这句的时刻（ISO）：排队很久才送达时，用它算他是不是已经看过汇报。 */
@@ -79,14 +82,14 @@ export class SendQueue {
     if (!Array.isArray(saved.items) || saved.items.some((item) => !MESSAGE_ID.test(item.id))) throw new Error('待发消息文件读不出')
     this.data = saved
     const confirmed = saved.items.some((item) => item.intent)
-      ? new Map(readLog(dir).entries.filter((e) => e.类 === '你' && e.消息ID).map((e) => [e.消息ID!, e.序号]))
+      ? new Map(readLog(dir).entries.filter((e) => e.消息ID).map((e) => [e.消息ID!, e.序号]))
       : new Map<string, number>()
     const items = saved.items.flatMap((item) => {
       if (confirmed.has(item.id)) return []
-      return [{ ...item, reason: item.intent ? UNKNOWN : item.reason ?? REOPENED }]
+      return [{ ...item, reason: item.intent ? UNKNOWN : item.reason ?? (item.等联网 ? undefined : REOPENED) }]
     })
     const question = saved.question
-    const answered = question !== undefined && saved.items.some((item) => item.text.trim() && (confirmed.get(item.id) ?? 0) > question)
+    const answered = question !== undefined && saved.items.some((item) => !item.续接 && item.text.trim() && (confirmed.get(item.id) ?? 0) > question)
     if (saved.items.length) {
       this.restore({ items, question: answered ? undefined : question })
       for (const id of confirmed.keys()) if (MESSAGE_ID.test(id)) this.cleanup(id)
@@ -96,6 +99,10 @@ export class SendQueue {
   private static folderOf(state: string, identity: string): string {
     const key = crypto.createHash('sha256').update(identity).digest('hex')
     return path.join(state, '待发消息', key)
+  }
+
+  static exists(state: string, identity: string) {
+    return fs.existsSync(path.join(SendQueue.folderOf(state, identity), '队列.json'))
   }
 
   static forgetIdentity(state: string, identity: string): void {
@@ -150,12 +157,18 @@ export class SendQueue {
   }
 
   snapshot(): QueuedMessage[] {
-    return this.data.items.map(({ id, text, files, reason }) => ({
+    return this.data.items.filter(item => !item.续接 || item.reason).map(({ id, text, files, reason }) => ({
       id, 文字: text, 附件: files.map((file) => redact(file.名字)),
-      状态: reason ? '还没发' : '排队中',
+      状态: reason ? '还没发' : connectivity.waking ? WAKING : connectivity.blocked ? '断网了，联网后自动发' : '排队中',
       ...(reason ? { 原因: reason } : {}),
       可发: !!reason && reason !== UNKNOWN
     }))
+  }
+
+  /** 明确失败的轮排到后续发话前面。复用发前落意图、回执后按消息号对账，送达不确定就不自动发。 */
+  resume(续接: NonNullable<QueueItem['续接']>, 接收方: string, after: number) {
+    const item: QueueItem = { id: crypto.randomUUID(), text: RESUME_PROMPT, files: [], after, 续接, 接收方, 等联网: true }
+    this.save({ ...this.data, items: [item, ...this.data.items] })
   }
 
   enqueue(text: string, files: Checked[], after: number, 接收方?: string): void {
@@ -170,7 +183,7 @@ export class SendQueue {
         return { 名字: file.名字 }
       })
       // 接收方要存下来：出队时拿它和那时选的模型比，对不上就停在「还没发」，不悄悄发给别家（#106 审核 1-1）
-      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after, at: new Date().toISOString(), ...(接收方 ? { 接收方 } : {}) }] })
+      this.save({ ...this.data, items: [...this.data.items, { id, text: redact(text), files: stored, after, ...(connectivity.blocked ? { 等联网: true as const } : {}), at: new Date().toISOString(), ...(接收方 ? { 接收方 } : {}) }] })
     } catch (err) {
       this.cleanup(id)
       throw err
@@ -204,7 +217,7 @@ export class SendQueue {
 
   /** 你点了「发出」：照你现在选的模型发，把接收方改成现在的。 */
   retarget(item: QueueItem, 接收方: string): void {
-    this.replace(item, { 接收方 })
+    this.replace(item, { 接收方, 续接: undefined })
   }
 
   begin(item: QueueItem): void {
@@ -225,7 +238,7 @@ export class SendQueue {
     const question = this.data.question
     this.save({
       items: this.data.items.filter((row) => row.id !== id),
-      question: item.text.trim() && question !== undefined && question < seq ? undefined : question
+      question: !item.续接 && item.text.trim() && question !== undefined && question < seq ? undefined : question
     }, true)
     this.cleanup(id)
   }

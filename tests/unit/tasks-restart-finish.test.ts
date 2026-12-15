@@ -6,6 +6,8 @@ import type { TaskTarget } from '../../src/main/tasks/scheduler'
 import { applyDraft, interruptForRestart, readBook, writeBook, type TaskBook } from '../../src/main/tasks/ledger'
 import { maskKeys, protect } from '../../src/main/api-keys/mask'
 import { TaskScheduler } from '../../src/main/tasks/scheduler'
+import { connectivity, RESUME_PROMPT } from '../../src/main/connectivity'
+import { requeueInterrupted, started } from '../../src/main/tasks/reconnect'
 import { readTray } from '../../src/main/tasks/progress'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 import { until } from './brain-helpers'
@@ -406,4 +408,47 @@ it('做完稿里的验收页保留同名目录，结果里的短值仍打码', (
   fs.writeFileSync(page, '<html></html>')
   submit(scheduler, target, [['1.json', done(1, folder, page)]])
   expect(ledger(dir)[0]).toMatchObject({ 状态: '做完', 验收页: page, 结果: '••••（已打码）' })
+})
+
+it('断网重启先记打断，联网后同一编号接原会话和未开工的活，完成和撤回不重跑', () => {
+  const { dir, target, scheduler, runs, wake } = setup()
+  const session = { brain: 'claude', id: '手头的会话' }
+  seed(dir, [
+    task(1, { 会话: session, 状态: '排队', 等联网: '续接', 待续: RESUME_PROMPT }),
+    task(2, { 状态: '排队', 等联网: '开工' }),
+    task(3, { 状态: '做完' }),
+    task(4, { 停止: true, 交代于: at(4) })
+  ])
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    scheduler.recover([target])
+    expect(ledger(dir).map(t => t.状态)).toEqual(['被打断', '被打断', '做完', '不做了'])
+    expect(wake).not.toHaveBeenCalled()
+    expect(runs).toHaveLength(0)
+    blocked.mockReturnValue(false)
+    scheduler.networkChanged()
+    scheduler.networkChanged()
+    expect(runs.map(r => r.request)).toMatchObject([
+      { uuid: uuid(1), resume: session, prompt: RESUME_PROMPT }, { uuid: uuid(2), prompt: '做这件事' }
+    ])
+  } finally { blocked.mockRestore() }
+})
+
+it('断网重启接原会话时保留员工追加的原话，连续重启也只提醒核对一次', () => {
+  const { dir } = setup()
+  const session = { brain: 'claude', id: 's1' }
+  const reply = '员工接着说：再补一张图表'
+  seed(dir, [task(1, { 状态: '在做', 会话: session, 待续: reply })])
+  const book = readBook(dir)
+  for (let restart = 0; restart < 2; restart++) {
+    if (restart) {
+      started(book.活[0]!)
+      book.活[0]!.状态 = '在做'
+    }
+    expect(interruptForRestart(book, true)).toBe(true)
+    requeueInterrupted(book)
+    expect(book.活[0]).toMatchObject({
+      状态: '排队', 会话: session, 待续: `${RESUME_PROMPT}\n重启前的续话（可能已经送达，先核对）：${reply}`
+    })
+  }
 })

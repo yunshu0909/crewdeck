@@ -158,8 +158,20 @@ function pilot(text) {
   const rules = arg('--append-system-prompt') ?? ''
   const verdict = rules.match(/^结案文件：(.+)$/m)?.[1]
   const posts = rules.match(/固定目录：(.+?)。/)?.[1] ?? text.match(/固定目录：(.+?)。/)?.[1]
+  const disconnected = (title) => {
+    if (!fs.existsSync(path.join(process.env.FAKE_MARK_DIR, '断线-' + title))) return false
+    clearInterval(current.timer)
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: session, result: 'API Error: Connection dropped (ECONNRESET)' })
+    current = null
+    return true
+  }
+  if (!verdict && text.startsWith('检查网络中断')) {
+    current.timer = setInterval(() => disconnected('对话'), 40)
+    return true
+  }
   if (verdict) {
-    const title = text.startsWith('员工接着说：') ? '题面续答' : text
+    const continuing = text.startsWith('刚才网络断了')
+    const title = continuing ? '核对导出页' : text.startsWith('员工接着说：') ? '题面续答' : text
     const wantAnswer = title === '核对题面'
     log({ 类: '试用子活进程', 标题: title, pid: process.pid })
     if (title === '退出校验') process.on('SIGTERM', () => undefined)
@@ -173,6 +185,7 @@ function pilot(text) {
     if (wantAnswer || title === '题面续答') finishChild()
     else {
       current.timer = setInterval(() => {
+        if (!continuing && disconnected(title)) return
         if (fs.existsSync(path.join(process.env.FAKE_MARK_DIR, '放行-' + title))) finishChild()
       }, 40)
     }

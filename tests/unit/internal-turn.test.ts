@@ -497,3 +497,44 @@ it('R7 命令结束两秒内插入普通消息，不附通知占位，下一内�
     await tasks.stopTaking()
   }
 })
+
+it('断网挡住已经定时的唤醒，联网合送一次，下一次掉线仍然有效', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { r, brain, notify, tick } = setup()
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(false)
+  for (const label of ['第一件', '第二件']) {
+    const before = brain.messages.length
+    notify(label)
+    await tick(1000)
+    blocked.mockReturnValue(true)
+    await tick(3000)
+    expect(brain.messages).toHaveLength(before)
+    expect(r.routineWaiting('甲')).toBe(true)
+    blocked.mockReturnValue(false)
+    r.networkChanged()
+    r.networkChanged()
+    await tick(3000)
+    expect(brain.messages).toHaveLength(before + 1)
+    expect(brain.messages.at(-1)).toContain(label)
+    brain.finish()
+  }
+})
+
+it.each([['claude', 'deepseek/deepseek-flash'], ['dsh', 'supplier/model']] as const)('%s 第三方模型断线后只给原会话代发，未替老板发话', async (kind, model) => {
+  const { connectivity, RESUME_PROMPT } = await import('../../src/main/connectivity')
+  const { r, brain, dir, log, tick } = setup(true, kind)
+  writeBrainSetting(dir, kind, { 模型: model })
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(false)
+  await r.submit('甲', '核对')
+  blocked.mockReturnValue(true)
+  brain.event({ t: 'turn-end', turnId: '1', 状态: '失败', 错误: 'fetch failed' })
+  await tick()
+  expect(brain.messages).toHaveLength(1)
+  blocked.mockReturnValue(false)
+  r.networkChanged()
+  await tick()
+  expect(brain.messages[1]).toContain(RESUME_PROMPT)
+  brain.finish()
+  expect(log().filter(e => e.类 === '你').map(e => e.内容)).toEqual(['核对'])
+  expect(log().filter(e => e.内容 === '系统代发：' + RESUME_PROMPT)).toHaveLength(1)
+})

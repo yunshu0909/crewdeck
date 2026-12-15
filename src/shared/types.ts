@@ -203,6 +203,7 @@ export interface TrayRecord {
 }
 
 export interface TrayTask {
+  网络提示?: string
   命令?: CommandProgress
   编号: number
   标题: string
@@ -302,7 +303,7 @@ export interface QueuedMessage {
   id: string
   文字: string
   附件: string[]
-  状态: '排队中' | '还没发'
+  状态: '排队中' | '还没发' | '断网了，联网后自动发' | '电脑刚醒，正在检查网络'
   原因?: string
   可发: boolean
 }

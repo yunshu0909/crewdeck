@@ -1,3 +1,6 @@
+import { connectivity, connectionError, WAIT_START } from './connectivity'
+import { signalZCode, startTime, waitConnection, waitGone, withTimeout } from './brains/lifecycle'
+export { waitGone }
 import { chatQuota } from '../shared/chatQuota'
 import { quotaPreview } from './quota'
 import { lastAvailable, noteAvailable } from './quota/available'
@@ -45,7 +48,7 @@ import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './
 import { startSegment } from './conversation/log'
 import { prepareSwitchHandoff } from './handoff/switch'
 import { BRAIN_IDS, BRAIN_NAMES } from '../shared/types'
-import { turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
+import { WAIT_CHAT, turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { attachmentPath, checkAttachments, removeStored, storeAttachments } from './attachments'
 import { forgetCurrentBrain } from './brains/current'
@@ -139,6 +142,7 @@ interface Runtime {
   sending?: boolean
   queue?: SendQueue
   queueSending?: string
+  networkTurn?: { 目标: string; 接收方: string; 次数: number; error?: string }
   queueStart?: number
   queueUncertain?: boolean
   buffered?: BrainEvent[]
@@ -706,7 +710,7 @@ export class Relay {
 
   remindStuckTasks(id: string, now: number): void {
     const r = this.taskRuntime(id)
-    if (!r || this.status(id) !== '空闲' || r.deferredClose || r.queue?.next() || r.notices?.wake) return
+    if (connectivity.blocked || !r || this.status(id) !== '空闲' || r.deferredClose || r.queue?.next() || r.notices?.wake) return
     const reminder = this.tasks?.prepareStuckReminder(id, now)
     if (reminder) void this.sendInternal(id, r, reminder)
   }
@@ -717,7 +721,7 @@ export class Relay {
     notices.timer = setTimeout(() => {
       notices.timer = undefined
       if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing) return
-      if (this.status(id) !== '空闲' || r.queue?.next() || !notices.wake) return
+      if (connectivity.blocked || this.status(id) !== '空闲' || r.queue?.next() || !notices.wake) return
       notices.wake = false
       void this.sendInternal(id, r)
     }, INTERNAL_WAIT_MS)
@@ -735,6 +739,7 @@ export class Relay {
       await this.sendTurn(id, r, rec, '')
     } catch (err) {
       const raw = (err as Error).message
+      if (connectivity.blocked && r.notices) r.notices.wake = true
       this.archiveInternal(r, '失败', this.friendly(r, raw), raw)
     } finally {
       if (!r.turnOpen) {
@@ -867,7 +872,7 @@ export class Relay {
   routineWaiting(id: string): boolean {
     const r = this.runtime(id, conversationDirOf(this.place, id))
     const q = this.queueFor(r)
-    return r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting || !!r.notices?.wake
+    return connectivity.blocked || r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting || !!r.notices?.wake
   }
 
   private queueUpdate(id: string, r: Runtime, change: (queue: SendQueue) => void): void {
@@ -1040,11 +1045,23 @@ export class Relay {
     }
   }
 
+  pendingWake(id: string) {
+    return !!this.rt.get(id)?.notices?.wake
+  }
+
+  networkChanged() {
+    for (const [id, r] of this.rt) {
+      if (r.queue?.length) this.queueUpdate(id, r, () => undefined)
+      if (!connectivity.blocked && (r.queue?.next() || r.notices?.wake || r.deferredClose)) this.releaseQueue(id, r)
+    }
+  }
+
   private releaseQueue(id: string, r: Runtime): void {
     queueMicrotask(() => {
       if (this.shuttingDown || this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir) || r.removing) return
       const status = this.status(id)
       if (status !== '空闲' && !(r.deferredClose && status === '等你确认')) return
+      if (connectivity.blocked && (r.queue?.next() || r.notices?.wake)) return
       const item = status === '空闲' ? r.queue?.next() : undefined
       if (item) void this.deliverQueued(id, r, item)
       else if (r.deferredClose && !this.tasks?.runningCommand(id) && !r.notices?.wake) {
@@ -1080,7 +1097,8 @@ export class Relay {
     const r = this.runtime(id, rec.dir)
     if (r.removing) throw new Error('这位员工正在被删除，不能再发话')
     const q = this.queueFor(r)
-    if (this.status(id) === '空闲' && !q.next()) return { 已送: await this.send(id, raw, files) }
+    connectivity.check()
+    if (!connectivity.blocked && this.status(id) === '空闲' && !q.next()) return { 已送: await this.send(id, raw, files) }
     const text = scrubText(messageText(raw), r.secrets)
     q.enqueue(text, checkAttachments(files), lastSeq(rec.dir), this.receiver(rec))
     this.deferClose(id, r, false)
@@ -1102,6 +1120,7 @@ export class Relay {
       return
     }
     if (this.status(id) !== '空闲') throw new Error('等员工这一轮结束再发出')
+    if (connectivity.blocked) throw new Error(WAIT_START)
     if (!item.reason || item.intent) throw new Error('这条消息目前不能手动发出')
     this.deferClose(id, r, false)
     // 你看着「还没发」的原因点了发出：就发给你现在选的这家
@@ -1153,6 +1172,7 @@ export class Relay {
   }
 
   private async sendTurn(id: string, r: Runtime, rec: EmployeeRecord, text: unknown, files?: unknown, meta?: TurnMeta, mark?: { 答题?: number; 要求会话?: string }, keep?: Attachment[], queued?: QueueItem): Promise<LogEntry | undefined> {
+    if (connectivity.blocked) throw new Error(WAIT_START)
     const internal = r.internal
     /** 主进程自己发的草稿检查提醒：不记成老板说的话。 */
     const auto = !!meta && '草稿检查' in meta
@@ -1174,6 +1194,9 @@ export class Relay {
     const pick = readBrainSettings(rec.dir)[kind] ?? {}
     const target = kind === 'claude' ? parsePick(pick.模型) : undefined
     const currentTarget = target ? `${target.providerId}/${target.modelName}` : 'official'
+    const route = JSON.stringify([kind, pick.模型])
+    if (queued?.续接 && queued.续接.目标 !== route) throw new Error('模型已经换了，没有自动接着做')
+    if (queued?.续接?.会话 && !target) mark = { 要求会话: queued.续接.会话 }
     if (queued?.接收方 && queued.接收方 !== currentTarget) throw new Error('这句排队时的模型和现在不一样；先停住，没把它发给别家')
     // 旧版排的队没记下发给谁：现在要发给第三方的，先停住等你点「发出」确认
     if (queued && !queued.接收方 && target) throw new Error('这句是更早排的队，没记下当时发给哪家；现在选的是第三方模型，先停住，确认后点「发出」')
@@ -1203,12 +1226,15 @@ export class Relay {
     let entry: LogEntry | undefined
     let stored: ReturnType<typeof storeAttachments>
     r.turnProvider = target?.providerId
-    const logUser = () => this.log(id, '你', clean, undefined, {
-      附件: stored.记,
-      ...(meta && !('草稿检查' in meta) ? { 例行任务: meta } : {}),
-      ...(mark?.答题 !== undefined ? { 答题: mark.答题 } : {}),
-      ...(queued ? { 消息ID: queued.id } : {})
-    })
+    r.networkTurn = { 目标: route, 接收方: currentTarget, 次数: queued?.续接?.次数 ?? 0 }
+    const logUser = () => queued?.续接
+      ? this.log(id, '标记', `系统代发：${clean}`, undefined, { 消息ID: queued.id })
+      : this.log(id, '你', clean, undefined, {
+          附件: stored.记,
+          ...(meta && !('草稿检查' in meta) ? { 例行任务: meta } : {}),
+          ...(mark?.答题 !== undefined ? { 答题: mark.答题 } : {}),
+          ...(queued ? { 消息ID: queued.id } : {})
+        })
     const start = () => { r.queueStart = this.log(id, '标记', '开始').序号 }
     r.queueStart = undefined
     r.queueUncertain = false
@@ -1297,7 +1323,7 @@ export class Relay {
         if (files !== undefined) checkAttachments(files, keep)
         const body = entry ? String(entry.内容) : redact(clean)
         if (this.tasks && tasksEnabled(kind)) {
-          const origin = internal ? 'internal' : meta ? 'routine' : (!mark || mark.答题 !== undefined) && clean.trim() ? 'user' : 'other'
+          const origin = internal ? 'internal' : queued?.续接 ? 'other' : meta ? 'routine' : (!mark || mark.答题 !== undefined) && clean.trim() ? 'user' : 'other'
           let work: string | undefined
           try { work = this.workDir(rec) } catch { work = undefined }
           r.taskTurn = this.tasks.begin({
@@ -1384,7 +1410,7 @@ export class Relay {
         acknowledged = true
         entry = logUser()
         const seq = entry.序号
-        if (!meta && !internal) this.emit(id, { t: 'notice-reply', 序号: seq, 截至: queued.after, 只清停住: mark?.答题 !== undefined })
+        if (!meta && !internal && !queued.续接) this.emit(id, { t: 'notice-reply', 序号: seq, 截至: queued.after, 只清停住: mark?.答题 !== undefined })
         this.queueUpdate(id, r, (q) => q.delivered(queued.id, seq))
         start()
         const events = r.buffered
@@ -1411,6 +1437,7 @@ export class Relay {
       if (err instanceof ProviderVerificationError && !r.stopping) r.providerFailure = err
       const raw = (err as Error).message
       const reason = this.friendly(r, raw)
+      if (r.turnOpen && !queued && attempted && this.deferOffline(id, r, kind, raw)) return entry
       if (queued) {
         r.buffered = undefined
         const unknown = acknowledged || (dispatched && !(err instanceof MissingResume || err instanceof SendRejected))
@@ -1939,12 +1966,15 @@ export class Relay {
       }
       case 'turn-end':
         if (!r.turnOpen || (r.turnId && e.turnId && r.turnId !== e.turnId)) return
-        if (e.状态 === '完成') this.settleMemory(r)
-        else this.flushPartial(id, r)
+        if (e.状态 === '完成') {
+          connectivity.success()
+          this.settleMemory(r)
+        } else this.flushPartial(id, r)
         if (e.状态 === '被打断' && r.stopping) this.turnMark(id, r, '你停下了')
         else if (e.状态 === '被打断') this.turnMark(id, r, '被打断')
         else if (e.状态 === '失败') {
-          const raw = e.错误 ?? '大脑报错'
+          const raw = e.错误 || r.networkTurn?.error || '大脑报错'
+          if (this.deferOffline(id, r, brain.id, raw)) return
           const text = this.friendly(r, raw)
           this.turnMark(id, r, `这一轮没做成：${text}`, text !== raw ? { 原文: raw } : undefined)
           const reminder = r.internal?.stuckReminder
@@ -1955,6 +1985,7 @@ export class Relay {
         this.endTurn(id, r, true, false, false, e.状态 === '完成')
         return
       case 'error':
+        if (r.networkTurn && connectionError(e.message)) r.networkTurn.error = e.message
         if (r.notices?.input) r.notices.failed = true
         {
           const raw = e.message
@@ -1989,12 +2020,31 @@ export class Relay {
         if (r.turnOpen) {
           this.expire(id, () => true, '大脑退出了')
           this.flushPartial(id, r)
+          if (r.networkTurn?.error && this.deferOffline(id, r, brain.id, r.networkTurn.error)) return
           this.turnMark(id, r, `${r.info?.脑 === 'codex' ? 'Codex' : '大脑'}退出了`)
           this.turnMark(id, r, '被打断')
           this.endTurn(id, r, false)
         }
         return
     }
+  }
+
+  private deferOffline(id: string, r: Runtime, brain: BrainId, reason: string) {
+    const turn = r.networkTurn
+    if (!turn || r.stopping || r.removing || r.queueUncertain || this.shuttingDown ||
+      !connectivity.failed(brain, reason) || turn.次数 >= 2) return false
+    if (r.internal) {
+      if (r.notices?.input) r.notices.wake = true
+      if (r.internal.stuckReminder && r.taskTurn) this.tasks?.retryStuckReminder(r.taskTurn, r.internal.stuckReminder)
+    } else if (!r.draftCheck) {
+      try {
+        this.queueFor(r).resume({ 目标: turn.目标, 会话: r.sessionId, 次数: turn.次数 + 1 }, turn.接收方, lastSeq(r.dir))
+      } catch { return false }
+    }
+    this.turnMark(id, r, WAIT_CHAT)
+    r.queueStart = undefined
+    this.endTurn(id, r)
+    return true
   }
 
   private observeSharing(r: Runtime, text: unknown, reply = true): void {
@@ -2885,6 +2935,7 @@ export class Relay {
           for (const x of left) if (typeof x.卡 === 'string') answered.add(x.卡)
         }
         markInterruptedIfNeeded(rec.dir)
+        if (SendQueue.exists(this.place.state, rt0.身份) && this.queueFor(rt0).next()) this.releaseQueue(rec.id, rt0)
         const last = new Map<string, string>()
         for (const e of readLog(rec.dir).entries) {
           if (e.类 !== '确认') continue
@@ -3135,30 +3186,6 @@ export class Relay {
   }
 }
 
-/** 等一个进程真退出（最多 5 秒，3 秒后强杀）；退出了返回 true。 */
-export async function waitGone(pid: number | undefined, stillOwned = () => true): Promise<boolean> {
-  if (!pid) return true
-  const alive = () => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
-  for (let i = 0; i < 100 && alive(); i++) {
-    if (i === 60 && stillOwned()) {
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        // 已经没了
-      }
-    }
-    await new Promise((r) => setTimeout(r, 50))
-  }
-  return !alive()
-}
-
 function parseAnswer(a: unknown): AskAnswer {
   if (a && typeof a === 'object') {
     const o = a as Record<string, unknown>
@@ -3172,48 +3199,6 @@ function parseAnswer(a: unknown): AskAnswer {
   throw new Error('回答不对')
 }
 
-function startTime(pid: number): string {
-  try {
-    return execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim()
-  } catch {
-    return ''
-  }
-}
-
-/** 旧 ZCode 进程按进程组 SIGKILL：Bash 可能在自己建的进程组里，只杀 -pid 会漏掉。 */
-function signalZCode(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
-  const groups = new Set([pid])
-  if (signal === 'SIGKILL') {
-    try {
-      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
-      const children = new Map<number, Array<{ child: number; group: number }>>()
-      for (const row of rows) {
-        const [child, parent, group] = row.trim().split(/\s+/).map(Number)
-        if (!child || !parent || !group) continue
-        const list = children.get(parent) ?? []
-        list.push({ child, group })
-        children.set(parent, list)
-      }
-      const pending = [pid]
-      for (const parent of pending) {
-        for (const { child, group } of children.get(parent) ?? []) {
-          pending.push(child)
-          groups.add(group)
-        }
-      }
-    } catch {
-      // 主进程组仍可清掉。
-    }
-  }
-  for (const group of groups) {
-    try {
-      process.kill(-group, signal)
-    } catch {
-      // 这一组已经退出。
-    }
-  }
-}
-
 /** Claude 的第三方使用供应商/模型；DSH 默认也可能选到外部路由。 */
 function externalModel(kind: BrainId, pick: BrainSetting, info?: BrainInfo): string | undefined {
   if (kind === 'claude') return parsePick(pick.模型) ? pick.模型 : undefined
@@ -3224,38 +3209,6 @@ function externalModel(kind: BrainId, pick: BrainSetting, info?: BrainInfo): str
   if (model?.includes('/')) return model
   if (!model) return 'dsh/未核实'
   return undefined
-}
-
-// 取消只打断候选连接的等待。由 switchBrain 的 finally 关闭候选，旧大脑继续工作。
-async function waitConnection<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return pending
-  let abort: () => void
-  const cancelled = new Promise<never>((_, reject) => {
-    abort = () => reject(signal.reason)
-    if (signal.aborted) abort()
-    else signal.addEventListener('abort', abort, { once: true })
-  })
-  try {
-    return await Promise.race([pending, cancelled])
-  } finally {
-    signal.removeEventListener('abort', abort!)
-  }
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(msg)), ms)
-    p.then(
-      (v) => {
-        clearTimeout(t)
-        resolve(v)
-      },
-      (e) => {
-        clearTimeout(t)
-        reject(e)
-      }
-    )
-  })
 }
 
 function redactPartial(r: Runtime): { 话: string[]; 命令: Array<{ 种类: string; 标题: string }> } {

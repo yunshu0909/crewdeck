@@ -1,7 +1,9 @@
+import { connectivity } from '../connectivity'
 import type { CommandProgress, CommandStatus, TrayRecord, TrayTask } from '../../shared/types'
 import { commandResult, took } from '../../shared/command'
 
 export interface CommandRecord extends CommandProgress {
+  等联网?: true
   类型: '命令'
   编号: number
   标题: string
@@ -56,6 +58,7 @@ export function commandNote(row: CommandRecord, name: string) {
 
 /** 最终状态、记录和待递话一起存，重开只补递话。 */
 export function finishCommand(row: CommandRecord, status: Exclude<CommandStatus, '在跑'>, tail: string[] = []) {
+  delete row.等联网
   delete row.进程组
   delete row.组长启动
   delete row.组员
@@ -83,6 +86,7 @@ export function finishCommand(row: CommandRecord, status: Exclude<CommandStatus,
 export function commandTray(row: CommandRecord): TrayTask {
   const { 编号, 标题, 状态, 开始, 结束, 记录, 种类, 已过, 没过, 总数, 失败项, 最后一行, 原因, 详情, 退出码 } = row
   return {
+    网络提示: 状态 === '在跑' ? connectivity.tray(!!row.等联网) : undefined,
     编号, 标题, 状态, 开始, 结束, 记录, 大脑: '', 进度: '',
     命令: { 种类, 已过, 没过, 总数, 失败项, 最后一行, 原因, 详情, 退出码 }
   }
