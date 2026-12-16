@@ -118,9 +118,47 @@ export function acceptGuard(place: Place, id: string, 凭据?: string): void {
   const snap: Snapshot = { 文件夹: fs.realpathSync(dir), 时间: new Date().toISOString(), 文件: files }
   const file = snapshotFile(place, dir)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(snap))
-  fs.renameSync(tmp, file)
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(snap), { flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+}
+
+/** 资料面板只认下从已过目原文生成的新版本。过目记录写失败时还原原件。 */
+export function writeReviewedConfig(place: Place, id: string, before: string, text: string): void {
+  const dir = employeeDirOf(place, id)
+  const file = path.join(dir, '员工.json')
+  const saved = load(place, dir)
+  const stat = fs.lstatSync(file)
+  if (!stat.isFile() || !(stat.mode & 0o222)) throw new Error('员工.json 写不进去')
+  if (saved?.文件['员工.json']?.哈希 !== sha(before)) throw new Error('设定有变化，先在对话里看一眼')
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`
+  const backup = tmp + '.old'
+  let keepBackup = false
+  try {
+    fs.writeFileSync(tmp, text, { flag: 'wx', mode: stat.mode & 0o777 })
+    fs.chmodSync(tmp, stat.mode & 0o777)
+    if (fs.readFileSync(tmp, 'utf8') !== text) throw new Error('员工.json 写入不完整')
+    if (checkGuard(place, id).凭据 !== tokenOf(saved.文件)) throw new Error('设定有变化，先在对话里看一眼')
+    fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL)
+    fs.renameSync(tmp, file)
+    try {
+      saved.文件['员工.json'] = { 哈希: sha(text) }
+      acceptGuard(place, id, tokenOf(saved.文件))
+    } catch (error) {
+      // 不覆盖本次保存之后发生的外部修改。连回退也失败时留下原件供恢复。
+      keepBackup = true
+      if (fs.readFileSync(file, 'utf8') === text) fs.renameSync(backup, file)
+      keepBackup = false
+      throw error
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true })
+    if (!keepBackup) fs.rmSync(backup, { force: true })
+  }
 }
 
 /** 员工删了：你确认过的那一版不留（拖回来要重新看一眼）。dir 用删之前算好的真实路径。 */

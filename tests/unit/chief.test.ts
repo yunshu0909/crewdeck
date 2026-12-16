@@ -22,7 +22,7 @@ describe('0.7 总管', () => {
     const d = detail(place, '总管')
     expect(d.配置?.主脑).toBe('claude')
     expect(d.配置?.工作目录).toBe('{根}/总管的桌面')
-    expect(d.我是谁).toContain('不读它们的对话、记忆')
+    expect(d.我是谁).toContain('别的员工的文件夹：照协作开关来')
   })
   it('Z2 已经有员工的数据目录升级后也建总管、排在最前；你删了它不再自动建；本来就有叫「总管」的文件夹就认它', () => {
     const place = tempPlace()

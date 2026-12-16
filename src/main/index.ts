@@ -465,10 +465,9 @@ function start(keys: ApiKeys): void {
     askClaude: () => claudeModels.refresh()
   })
   const tasks: TaskScheduler = new TaskScheduler(taskRunner, {
-    commandEnv: ({ employee }) => {
-      const rec = service.assertUsable(place, employee)
-      return brainEnv(employeeEnvironment(place, keys, employee, relay.effective(rec).脑).env)
-    },
+    peerAccess: employee => service.assertUsable(place, employee).config!.协作,
+    commandEnv: ({ employee }) => brainEnv(employeeEnvironment(place, keys, employee,
+      relay.effective(service.assertUsable(place, employee)).脑).env),
     commandNote: ({ employee }, row) => relay.commandNote(employee, commandNote(row, nameOf(employee))),
     wake: ({ employee }) => {
       try {
@@ -1255,6 +1254,7 @@ function start(keys: ApiKeys): void {
     syncChief(list)
     return { 员工: list, 新建 }
   })
+  handle('crewdeck:set-peer-access', (id, key, enabled) => service.setPeerAccess(place, id, key, enabled))
   handle('crewdeck:rename', (id, name) => withTaskCounts(service.rename(place, String(id), name)))
   // 总管对话里的草稿：全都给（「看一眼」要看最新检查结果），带一句现在能不能出卡——检查通过、桌面没后台在写才行。
   handle('crewdeck:drafts', () => {

@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { employeeIdentity } from '../brains/current'
 import { redact } from '../conversation/redact'
-import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId } from '../../shared/types'
+import { BRAIN_NAMES, LEGACY_BRAIN_NAMES, type BrainId, type PeerAccess } from '../../shared/types'
 import { readBrainSettings } from '../employees/brain-settings'
 import { FixedBriefError, readFixedBrief } from '../employees/fixed-brief'
 import { tasksEnabled } from './enabled'
@@ -111,6 +111,7 @@ function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRe
 }
 
 interface Hooks {
+  peerAccess?: (employee: string) => PeerAccess | undefined
   commandEnv?: (target: TaskTarget) => NodeJS.ProcessEnv
   commandNote?: (target: TaskTarget, row: CommandRecord) => void
   wake: (target: TaskTarget) => void
@@ -467,6 +468,7 @@ export class TaskScheduler {
           const at = draft.操作 === '已交代' ? new Date().toISOString() : writtenAt
           const task = this.edit(ref, (book) => {
             const row = applyDraft(book, draft, ++this.order, turn.origin === 'internal', at, ref.target.work)
+            if (draft.操作 === '派出' || draft.操作 === '接着说') row.协作 = this.hooks.peerAccess?.(ref.target.employee)
             if (row.状态 === '排队' && connectivity.blocked) row.等联网 ??= '开工'
             const receipt = draft.操作 === '已交代'
             if ((turn.restricted && !receipt) || (turn.origin !== 'user' && draft.操作 === '派出')) {
@@ -923,7 +925,7 @@ export class TaskScheduler {
           }
         },
         instructions: childInstructions(target.dir, uuid, queued.方式, target.methods ??
-          userOnlyFiles(methodDir).filter(f => f.startsWith('方法/')), methodDir, { brief, continuing: !!resume }),
+          userOnlyFiles(methodDir).filter(f => f.startsWith('方法/')), methodDir, { brief, continuing: !!resume, access: queued.协作 }),
         remind: () => {
           if (this.usable(ref) && !this.closing) this.note(ref, `「${queued.标题}」15 分钟没动静`)
         }

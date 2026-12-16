@@ -1,7 +1,7 @@
-import type { BrainId } from '../../shared/types'
+import type { BrainId, PeerAccess } from '../../shared/types'
 import crypto from 'node:crypto'
 import path from 'node:path'
-import { dispatchInstructions } from '../tasks/instructions'
+import { dispatchInstructions, peerRule } from '../tasks/instructions'
 import { FIXED_BRIEF_FILE } from '../employees/fixed-brief'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
@@ -15,7 +15,8 @@ export interface InstructionSection {
 /** 由 Crewdeck 或老板定的节：变了要提醒。员工自己写的「你记得的事」不在里面。 */
 const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '规矩', '派活'] as const
 
-export function instructionSections(o: {
+interface InstructionOptions {
+  协作?: PeerAccess
   名字: string
   头衔: string
   我是谁: string
@@ -32,7 +33,9 @@ export function instructionSections(o: {
   大脑?: BrainId
   /** 模型表的位置（派活点名模型时去查） */
   模型表?: string
-}): InstructionSection[] {
+}
+
+export function instructionSections(o: InstructionOptions): InstructionSection[] {
   const sections: InstructionSection[] = []
   sections.push({
     名: '身份',
@@ -46,7 +49,7 @@ export function instructionSections(o: {
       o.分身目录
         ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。里面的东西由 Crewdeck 管，你不要改。`
         : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
-      `- ${path.dirname(o.文件夹)} 下别的文件夹是别的员工的，不是你的：不要去读，也不要去改。`,
+      peerRule(o.文件夹, o.协作),
       `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
     ].join('\n')
   })
@@ -103,16 +106,7 @@ export function renderInstructions(sections: InstructionSection[]): string {
   return sections.map((s) => s.文).join('\n\n')
 }
 
-export function buildInstructions(o: {
-  名字: string
-  头衔: string
-  我是谁: string
-  文件夹: string
-  工作目录: string
-  方法: string[]
-  记忆: string[]
-  派活?: boolean
-}): string {
+export function buildInstructions(o: InstructionOptions): string {
   return renderInstructions(instructionSections(o))
 }
 
@@ -125,16 +119,7 @@ export function fingerprintsOfSections(sections: InstructionSection[]): Record<s
   return out
 }
 
-export function instructionFingerprints(o: {
-  名字: string
-  头衔: string
-  我是谁: string
-  文件夹: string
-  工作目录: string
-  方法: string[]
-  记忆: string[]
-  派活?: boolean
-}): Record<string, string> {
+export function instructionFingerprints(o: InstructionOptions): Record<string, string> {
   return fingerprintsOfSections(instructionSections(o))
 }
 

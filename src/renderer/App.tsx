@@ -1122,10 +1122,10 @@ export function App() {
               prefill(summary.id, '我想改一下你的设定：')
               if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
             }}
-            onRoutines={(list) => {
-              setDetail((d) => d && d.概要.id === summary.id
-                ? { ...d, 例行任务: list } : d)
-            }}
+            onRoutines={list => setDetail(d => d?.概要.id === summary.id ? { ...d, 例行任务: list } : d)}
+            onPeerAccess={协作 => setDetail(d => d?.概要.id === summary.id && d.配置
+              ? { ...d, 配置: { ...d.配置, 协作 } }
+              : d)}
             onCreateRoutine={() => {
               prefill(summary.id, '我想要一个例行任务：每天 ')
               if (window.innerWidth <= 1000) setPanel(false)

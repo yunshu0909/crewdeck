@@ -81,7 +81,7 @@ export function HandoffSheet(props: { file: string; text?: string; error?: strin
 }
 
 /** 资料里的删除和关分身共用定位、点框外取消、焦点归还。 */
-export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boolean; onClose: () => void }) {
+export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boolean; onClose: () => void; placement?: 'below-switch' }) {
   const sheet = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const [position, setPosition] = useState({ left: 0, top: 0 })
@@ -95,10 +95,17 @@ export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boole
       const width = node.offsetWidth
       const height = node.offsetHeight
       const gap = 8
-      const preferred = box.right + gap + width <= window.innerWidth ? box.right + gap : box.left - width - gap
+      let left = box.right + gap + width <= window.innerWidth ? box.right + gap : box.left - width - gap
+      let top = box.top - gap
+      if (props.placement === 'below-switch') {
+        // 定稿在开关右下各留 19px，空间不足时向上弹，不盖住开关。
+        left = box.right + 19 - width
+        top = box.bottom + 19
+        if (top + height + gap > window.innerHeight) top = box.top - 19 - height
+      }
       setPosition({
-        left: Math.max(gap, Math.min(preferred, window.innerWidth - width - gap)),
-        top: Math.max(gap, Math.min(box.top - 8, window.innerHeight - height - gap))
+        left: Math.max(gap, Math.min(left, window.innerWidth - width - gap)),
+        top: Math.max(gap, Math.min(top, window.innerHeight - height - gap))
       })
     }
     const resize = new ResizeObserver(layout)
@@ -110,7 +117,7 @@ export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boole
       resize.disconnect()
       window.removeEventListener('resize', layout)
     }
-  }, [props.anchor])
+  }, [props.anchor, props.placement])
   // 卸载完成后再还焦点，避免 React 在提交布局时又把焦点移走。
   useEffect(() => {
     const trigger = props.anchor

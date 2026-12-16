@@ -63,7 +63,7 @@ test('资料只列点名的技能插件，展开记忆和说明，预填给总�
   await expect(tags).toContainText('readable-output当前大脑没装')
   await expect(tags).toContainText('missing-demo本机没有')
   await expect(tags).toContainText('Playwright')
-  expect(await panel.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true)
+  // 老板 2026-12-17（#122）：加了「协作」以后小窗口里资料可以往下滚，「后续员工页面还会大改」，不再要求一屏看全
   await shot(page, '资料')
   await expect(tags).not.toContainText('zoom-')
   await expect(panel.locator('.whoami')).toHaveCSS('-webkit-line-clamp', '3')

@@ -29,6 +29,7 @@ const api: CrewdeckApi = {
   closeClone: (id, mode) => ipcRenderer.invoke('crewdeck:close-clone', id, mode),
   restoreChief: () => ipcRenderer.invoke('crewdeck:restore-chief'),
   createDemo: () => ipcRenderer.invoke('crewdeck:create-demo'),
+  setPeerAccess: (id, key, enabled) => ipcRenderer.invoke('crewdeck:set-peer-access', id, key, enabled),
   rename: (id, name) => ipcRenderer.invoke('crewdeck:rename', id, name),
   listDrafts: () => ipcRenderer.invoke('crewdeck:drafts'),
   hire: (id, 凭据) => ipcRenderer.invoke('crewdeck:hire', id, 凭据),

@@ -14,7 +14,7 @@ const FILE = '派活固定交代.md'
 const BRIEF = '开发活必须走 Shipwright'
 const SESSION = { brain: 'claude', id: '帮手会话' } as const
 
-function fixture() {
+function fixture(ready = () => true, peerAccess?: () => { 能看: boolean; 能改: boolean }) {
   const place = tempPlace()
   const dir = writeEmployee(place.root, '甲', goodConfig({ 主脑: 'claude' }))
   const target: TaskTarget = { employee: '甲', dir, brain: 'claude' }
@@ -22,7 +22,7 @@ function fixture() {
   const scrub = vi.fn((employee: string, text: string) => employee === '甲' ? text.replaceAll('虚构的保密回答', '［已打码］') : text)
   let next: Partial<TaskRunResult> = {}
   const scheduler = new TaskScheduler({
-    ready: () => true,
+    ready,
     stop: vi.fn(),
     run: async (request) => {
       requests.push(request)
@@ -31,14 +31,14 @@ function fixture() {
         exited: true, released: Promise.resolve(), ...next
       }
     }
-  }, { mark: vi.fn(), wake: vi.fn(), scrub })
+  }, { mark: vi.fn(), wake: vi.fn(), scrub, peerAccess })
 
   const submit = (draft: object, to = target) => {
     const turn = scheduler.begin(to, 'user')!
     fs.writeFileSync(path.join(to.dir, POSTS, '1.json'), JSON.stringify({ 版本: 1, ...draft }))
     scheduler.finish(turn, { normal: true })
   }
-  return { place, target, requests, submit, answer: (result: Partial<TaskRunResult>) => { next = result } }
+  return { place, target, requests, submit, scheduler, answer: (result: Partial<TaskRunResult>) => { next = result } }
 }
 
 const dispatch = (title: string) => ({ 操作: '派出', 标题: title, 方式: '只读', 交代: '查一件小事' })
@@ -140,4 +140,21 @@ it('用例 3　普通草稿无固定交代；明确写了的可过目，坏稿�
   submit(dispatch('入职后派活'), { employee: draft.id, dir: path.join(place.root, '员工', draft.id), brain: 'codex' })
   await until(() => requests.length === 1)
   expect(requests[0]!.instructions).toContain(BRIEF)
+})
+
+it('互-04 帮手排队时保留派出时的规矩，接着说时按新设置，仍遵守只读派活', async () => {
+  let ready = false
+  let access = { 能看: true, 能改: true }
+  const { target, requests, submit, scheduler } = fixture(() => ready, () => access)
+  submit(dispatch('排队'))
+  access = { 能看: false, 能改: false }
+  expect(requests).toHaveLength(0)
+  ready = true
+  scheduler.networkChanged()
+  await until(() => readBook(target.dir).活[0]?.状态 === '做完')
+  expect(requests[0]!.instructions).toContain('可以改别的员工的 例行任务.md 和 派活固定交代.md')
+  expect(requests[0]!.instructions).toContain('除了结案文件，不修改文件')
+  submit(reply('再核对一次'))
+  await until(() => requests.length === 2)
+  expect(requests[1]!.instructions).toContain('不要去读，也不要去改')
 })

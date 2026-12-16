@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { crewdeckRoot, employeeDirOf, resolveWorkDir, rootDirs, stateRoot } from '../../src/main/paths'
 import { listEmployees } from '../../src/main/employees/store'
+import { detail, setPeerAccess } from '../../src/main/service'
 import { acceptGuard, checkGuard } from '../../src/main/employees/guard'
 import { createFromTemplate } from '../../src/main/employees/template'
 import { appendInside, safePath } from '../../src/main/employees/writer'
@@ -271,5 +272,84 @@ describe('体检后补的回归（员工）', () => {
     fs.writeFileSync(path.join(target, '外面的.md'), 'x')
     fs.symlinkSync(target, path.join(dir, '交接'))
     expect(detail(place, '演练员工')).not.toHaveProperty('交接')
+  })
+})
+
+describe('资料里的协作设置', () => {
+  function setup() {
+    const place = tempPlace()
+    const old = goodConfig({ 备注: { 未来字段: '保留' } })
+    const dir = writeEmployee(place.root, '甲', old)
+    acceptGuard(place, '甲')
+    const file = path.join(dir, '员工.json')
+    const read = () => fs.readFileSync(file, 'utf8')
+    return { place, dir, file, read, old }
+  }
+
+  it('互-03、06 旧员工直读不写回，新员工同默认；只改协作，关能看再开不恢复能改', () => {
+    const { place, file, read, old } = setup()
+    const before = read()
+    createFromTemplate(place, TEMPLATE, '乙')
+    const initial = { 能看: true, 能改: false }
+    for (const id of ['甲', '乙']) expect(detail(place, id).配置?.协作).toEqual(initial)
+    expect(read()).toBe(before)
+    fs.chmodSync(file, 0o640)
+    setPeerAccess(place, '甲', '能改', true)
+    expect(JSON.parse(read())).toEqual({ ...old, 协作: { 能看: true, 能改: true } })
+    expect(fs.statSync(file).mode & 0o777).toBe(0o640)
+    expect(checkGuard(place, '甲').状态).toBe('一致')
+    expect(setPeerAccess(place, '甲', '能看', false)).toEqual({ 能看: false, 能改: false })
+    expect(() => setPeerAccess(place, '甲', '能改', true)).toThrow(/能看/)
+    expect(setPeerAccess(place, '甲', '能看', true)).toEqual(initial)
+    expect(detail(place, '乙').配置?.协作).toEqual(initial)
+  })
+
+  it('互-06 拒绝非法编号、错误参数、未过目的改动和链接', () => {
+    const { place, dir, file, read } = setup()
+    const before = read()
+    for (const id of ['../甲', '.clone-x', ['甲']]) expect(() => setPeerAccess(place, id, '能改', true)).toThrow(/编号/)
+    expect(() => setPeerAccess(place, '甲', '主脑', true)).toThrow(/协作/)
+    expect(() => setPeerAccess(place, '甲', '能改', 'true')).toThrow(/协作/)
+    fs.writeFileSync(path.join(dir, '我是谁.md'), '外面改过了')
+    expect(() => setPeerAccess(place, '甲', '能改', true)).toThrow(/过目|看一眼/)
+    expect(checkGuard(place, '甲').状态).toBe('改过')
+    fs.renameSync(file, file + '.old')
+    fs.symlinkSync(file + '.old', file)
+    expect(() => setPeerAccess(place, '甲', '能改', true)).toThrow()
+    expect(read()).toBe(before)
+  })
+
+  it('互-06 保存途中外部改动不能一并通过过目', () => {
+    const { place, dir, file, read } = setup()
+    const before = read()
+    const rename = fs.renameSync
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      rename(from, to)
+      if (to === file) fs.writeFileSync(path.join(dir, '我是谁.md'), '别处的新修改')
+    })
+    try {
+      expect(() => setPeerAccess(place, '甲', '能改', true)).toThrow(/改过/)
+    } finally { fault.mockRestore() }
+    expect(read()).toBe(before)
+    expect(checkGuard(place, '甲').状态).toBe('改过')
+  })
+
+  it.each(['员工.json', '确认过'])('P5 %s 改名失败仍保留原件和过目记录，可重试', (which) => {
+    const { place, dir, file, read } = setup()
+    const before = read()
+    const names = fs.readdirSync(dir)
+    const rename = fs.renameSync
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (which === '员工.json' ? to === file : String(to).includes('/确认过/')) throw new Error('模拟写入失败')
+      rename(from, to)
+    })
+    try {
+      expect(() => setPeerAccess(place, '甲', '能改', true)).toThrow(/失败|写不进/)
+    } finally { fault.mockRestore() }
+    expect(read()).toBe(before)
+    expect(checkGuard(place, '甲').状态).toBe('一致')
+    expect(fs.readdirSync(dir)).toEqual(names)
+    expect(fs.readdirSync(path.join(place.state, '确认过'))).toHaveLength(1)
+    expect(setPeerAccess(place, '甲', '能改', true).能改).toBe(true)
   })
 })

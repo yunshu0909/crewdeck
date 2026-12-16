@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { redact, redactReference } from '../conversation/redact'
 import { safePath } from '../employees/writer'
+import type { PeerAccess } from '../../shared/types'
 import type { TaskSession } from './runner'
 import { LEDGER, type Draft, type TaskMode } from './protocol'
 
@@ -17,6 +18,8 @@ export interface TaskRecord {
   标题: string
   交代: string
   方式: TaskMode
+  /** 派出或接着说时本人的协作设置，等联网、自动重试沿用同一份。 */
+  协作?: PeerAccess
   /** 这件活在哪个项目文件夹做；没写就在员工的工作目录。 */
   目录?: string
   /** 派出时的项目证据。没有证据不能用今天的员工设置补猜。 */
@@ -105,6 +108,7 @@ function valid(x: TaskRecord): boolean {
     typeof x.标题 === 'string' && typeof x.交代 === 'string' && (x.方式 === '只读' || x.方式 === '会改') &&
     ['排队', '在做', '等员工回答', '做完', '被打断', '卡住', '不做了'].includes(x.状态) &&
     Number.isSafeInteger(x.子轮) && Number.isSafeInteger(x.已交给) && Number.isFinite(x.顺序) &&
+    (x.协作 === undefined || (typeof x.协作?.能看 === 'boolean' && typeof x.协作.能改 === 'boolean')) &&
     (x.续接模型 === undefined || typeof x.续接模型 === 'string') &&
     (x.等联网 === undefined || x.等联网 === '开工' || x.等联网 === '续接') &&
     (x.自动续接 === undefined || [1, 2].includes(x.自动续接)) &&

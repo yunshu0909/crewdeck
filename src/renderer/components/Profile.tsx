@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredSheet } from './Overlays'
 import { ProfileTools } from './ProfileTools'
-import { type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
+import { DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { rowStatus } from './sidebarModel'
 
@@ -28,6 +28,7 @@ export function Profile(props: {
   onRename?: (name: string) => Promise<void>
   brain?: BrainId
   onAskChief: () => void
+  onPeerAccess: (value: PeerAccess) => void
   onRoutines: (list: RoutineItem[]) => void
   /** 「创建例行任务」：往输入框预填半句。 */
   onCreateRoutine?: () => void
@@ -159,6 +160,8 @@ export function Profile(props: {
           </div>
         </section>
       )}
+      {!props.face.分身 && <Collaboration employee={props.face.id} name={detail.概要.名字}
+        access={detail.配置?.协作 ?? DEFAULT_PEER_ACCESS} onChange={props.onPeerAccess} />}
       <section aria-label="它是谁">
         <h4>它是谁
           <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起 ▴' : '展开全文 ▾'}</button>
@@ -203,6 +206,109 @@ export function Profile(props: {
   )
 }
 
+function Collaboration(props: {
+  employee: string
+  name: string
+  access: PeerAccess
+  onChange: (value: PeerAccess) => void
+}) {
+  const { access } = props
+  const [anchor, setAnchor] = useState<HTMLButtonElement>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<{ key: keyof PeerAccess; reason: string }>()
+  const save = async (key: keyof PeerAccess, enabled: boolean) => {
+    if (busy) return
+    setAnchor(undefined)
+    setBusy(true)
+    setError(undefined)
+    try {
+      props.onChange(await window.crewdeck.setPeerAccess(props.employee, key, enabled))
+    } catch (e) {
+      setError({ key, reason: errText(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const row = (key: keyof PeerAccess, sub: string) => {
+    const label = key + '别的员工'
+    const disabled = key === '能改' && !access.能看
+    return (
+      <div className="line">
+        <span className="grow">
+          <span className={disabled ? 'muted' : undefined}>{label}</span>
+          <span className="peer-sub">{disabled ? '先打开「能看」' : sub}</span>
+          {error?.key === key && <span className="bad-text" role="alert">没存上：{error.reason}。再点一次试试。</span>}
+        </span>
+        <button type="button" className={access[key] ? 'sw on' : 'sw'} role="switch" aria-label={label}
+          aria-checked={access[key]} disabled={disabled || busy} onClick={e => {
+            if (key === '能改' && !access.能改) setAnchor(e.currentTarget)
+            else void save(key, !access[key])
+          }} />
+      </div>
+    )
+  }
+  return (
+    <section aria-label="协作" className="peer-access">
+      <h4>协作</h4>
+      <div className="box">
+        {row('能看', '看它们的对话、手上的活、记忆和交付，只当参考')}
+        {row('能改', '改它们的例行任务和派活固定交代；「我是谁」、记忆、对话不改')}
+      </div>
+      {anchor && <PeerEditSheet name={props.name} anchor={anchor}
+        onClose={() => setAnchor(undefined)} onConfirm={() => void save('能改', true)} />}
+    </section>
+  )
+}
+
+function useProfileSheet(props: Parameters<typeof useAnchoredSheet>[0]) {
+  const { busy, onClose } = props
+  const refs = useAnchoredSheet(props)
+  const { cancel, sheet } = refs
+  useLayoutEffect(() => {
+    // 点过说明文字或两个按钮都禁用时，键盘焦点可能已经回到窗口。
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!busy) onClose()
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        if (!busy) {
+          const confirm = sheet.current?.querySelector<HTMLButtonElement>('.danger-btn, .pri')
+          if (confirm && document.activeElement === cancel.current) confirm.focus()
+          else cancel.current?.focus()
+        }
+      } else if (busy && e.metaKey) e.stopPropagation()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [busy, onClose, cancel, sheet])
+  return refs
+}
+
+function PeerEditSheet(props: {
+  name: string
+  anchor: HTMLButtonElement
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  const { sheet, cancel, position, dismiss } = useProfileSheet({ ...props, busy: false, placement: 'below-switch' })
+  return createPortal(
+    <div className="scrim clear" onMouseDown={dismiss}>
+      <div className="clone-close-sheet peer-sheet" role="dialog" aria-modal="true" aria-labelledby="peer-title"
+        ref={sheet} style={position}>
+        <h3 id="peer-title">让{props.name}能改别的员工？</h3>
+        <p>打开后它能改别的员工的例行任务和派活固定交代。「我是谁」、记忆、对话它照样不改。随时可以关掉。</p>
+        <div className="clone-close-actions">
+          <button type="button" className="btn pri" onClick={props.onConfirm}>让它能改</button>
+          <button type="button" className="btn" ref={cancel} onClick={props.onClose}>先不打开</button>
+        </div>
+      </div>
+    </div>, document.body
+  )
+}
+
 function RoutineDeleteSheet(props: {
   employee: string
   item: RoutineItem
@@ -214,30 +320,10 @@ function RoutineDeleteSheet(props: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [gone, setGone] = useState(false)
-  const { sheet, cancel, position, dismiss } = useAnchoredSheet({ ...props, busy })
+  const { sheet, cancel, position, dismiss } = useProfileSheet({ ...props, busy })
   useLayoutEffect(() => {
     if (!busy) cancel.current?.focus()
   }, [busy, gone, cancel])
-  useLayoutEffect(() => {
-    // 正在删时两个按钮都禁用，键盘焦点可能已经回到窗口。
-    const key = (e: KeyboardEvent) => {
-      if (e.isComposing) return
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        if (!busy) onClose()
-      } else if (e.key === 'Tab') {
-        e.preventDefault()
-        if (!busy) {
-          const confirm = sheet.current?.querySelector<HTMLButtonElement>('.danger-btn')
-          if (confirm && document.activeElement === cancel.current) confirm.focus()
-          else cancel.current?.focus()
-        }
-      } else if (busy && e.metaKey) e.stopPropagation()
-    }
-    window.addEventListener('keydown', key, true)
-    return () => window.removeEventListener('keydown', key, true)
-  }, [busy, onClose, cancel, sheet])
 
   const remove = async () => {
     if (busy) return

@@ -318,7 +318,8 @@ test('1-5 关于页停着跨过北京时间零点：时间自己补上日期，�
   await settings.clock.install({ time: new Date('2026-12-16T23:59:00+08:00') })
   await settings.reload()
   await settings.getByRole('button', { name: '关于', exact: true }).click()
-  await expect(aboutState(settings)).toHaveText(latestText)
+  // 主进程真去查用的是真实时间，和页面里装的假时钟不一定同一天：这里只认「已是最新」，可能带日期
+  await expect(aboutState(settings)).toHaveText(/^已是最新 · (\d{1,2}\/\d{1,2} )?\d{2}:\d{2} 查过检查更新$/)
   const calls = fixture.calls()
   await sendStatus(settings, { phase: 'latest', at: Date.parse('2026-12-16T23:59:00+08:00') })
   await expect(aboutState(settings)).toHaveText('已是最新 · 23:59 查过检查更新')

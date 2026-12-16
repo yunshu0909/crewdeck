@@ -1,15 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { EmployeeDetail, EmployeeSummary, LogEntry } from '../shared/types'
+import type { EmployeeDetail, EmployeeSummary, LogEntry, PeerAccess } from '../shared/types'
 import { appendEntry, readLog, readTail } from './conversation/log'
 import { cloneRecord, conversationDirOf, conversationRecord } from './conversation/target'
 import { listClones, openClone as createClone } from './clones/store'
 import { plainLine, turnOutcome } from '../shared/outcome'
 import { forgetLook, inHireOrder, looksOf, rememberOrder } from './employees/look'
 import { noteHired } from './employees/hired'
-import { avatarColor } from './employees/format'
+import { avatarColor, peerAccessOf } from './employees/format'
 import { redact } from './conversation/redact'
-import { acceptGuard, checkGuard, userOnlyFiles } from './employees/guard'
+import { acceptGuard, checkGuard, userOnlyFiles, writeReviewedConfig } from './employees/guard'
 import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
 import { readInside, safePath } from './employees/writer'
 import { forBrain, localEntry } from './handoff/build'
@@ -164,6 +164,35 @@ export function ensureChief(place: Place, templatesDir: string, opts: { restore?
 export function assertRemovable(place: Place, id: string): void {
   employeeDirOf(place, id)
   if (chiefOf(place) === id) throw new Error('总管不能删')
+}
+
+/** 每次只收一个开关，另一个以盘上为准。分身编号不能用来写本人的设置。 */
+export function setPeerAccess(place: Place, id: unknown, key: unknown, enabled: unknown): PeerAccess {
+  if (!isSafeId(id)) throw new Error('员工编号不对')
+  if ((key !== '能看' && key !== '能改') || typeof enabled !== 'boolean') throw new Error('协作开关不对')
+  const dir = employeeDirOf(place, id)
+  const file = safePath(dir, '员工.json')
+  if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new Error('员工.json 不是普通文件')
+  const before = readInside(dir, '员工.json')
+  if (!before) throw new Error('员工.json 读不出来')
+  let raw: Record<string, unknown>
+  try { raw = JSON.parse(before) } catch { throw new Error('员工.json 读不出来') }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('员工.json 格式不对')
+  const access = peerAccessOf(raw.协作)
+  if (key === '能改' && enabled && !access.能看) throw new Error('先打开「能看」')
+  access[key] = enabled
+  if (!access.能看) access.能改 = false
+  const extra = raw.协作 && typeof raw.协作 === 'object' && !Array.isArray(raw.协作) ? raw.协作 : {}
+  raw.协作 = { ...extra, ...access }
+  try {
+    writeReviewedConfig(place, id, before, JSON.stringify(raw, null, 2) + '\n')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOSPC') throw new Error('磁盘空间不足')
+    if (code) throw new Error(`员工.json 写不进去（${code}）`)
+    throw error
+  }
+  return access
 }
 
 /** 你在档案里给员工改名：只改员工.json 的「名字」；是你在窗口里改的，不用再过目。设置正等你过目时先过目。 */

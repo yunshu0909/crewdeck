@@ -20,9 +20,17 @@ export const BRAIN_NAMES: Record<BrainId, string> = {
 /** 已经下线的大脑：只在读旧记录、旧台账时用来显示名字，不参与选择和校验。 */
 export const LEGACY_BRAIN_NAMES: Record<string, string> = { zcode: 'ZCode' }
 
+export interface PeerAccess {
+  能看: boolean
+  能改: boolean
+}
+
+export const DEFAULT_PEER_ACCESS: PeerAccess = { 能看: true, 能改: false }
+
 /** 员工.json 的第一版格式。 */
 export interface EmployeeConfig {
   格式: 1
+  协作?: PeerAccess
   名字: string
   头衔: string
   颜色?: string
@@ -492,6 +500,7 @@ export interface CrewdeckApi {
   restoreChief(): Promise<{ 员工: EmployeeSummary[]; 新建: boolean }>
   /** 你在档案里给员工改名（不用再过目）。 */
   rename(id: string, 名字: string): Promise<EmployeeSummary[]>
+  setPeerAccess(id: string, key: keyof PeerAccess, enabled: boolean): Promise<PeerAccess>
   /** 总管桌面上的草稿。 */
   listDrafts(): Promise<DraftSummary[]>
   /** 入职：把你看过的这一版草稿挪进员工名册。 */

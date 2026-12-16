@@ -1,10 +1,19 @@
 import { parseBrainEnv, parseSoftware } from './extras'
-import { AVATAR_COLORS, BRAIN_IDS, type BrainId, type EmployeeConfig } from '../../shared/types'
+import { AVATAR_COLORS, BRAIN_IDS, DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeConfig } from '../../shared/types'
 
 // 员工.json 第一版的校验表：每一项的类型、允许值、必不必填、出错怎么说。
 
 export const isBrain = (v: unknown): v is BrainId => BRAIN_IDS.some((brain) => brain === v)
 const show = (v: unknown) => (typeof v === 'string' ? `「${v}」` : JSON.stringify(v))
+
+/** 缺项沿用默认，不能看时始终不能改。 */
+export function peerAccessOf(value: unknown): PeerAccess {
+  if (value === undefined) return { ...DEFAULT_PEER_ACCESS }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { 能看: false, 能改: false }
+  const raw = value as Partial<PeerAccess>
+  const 能看 = raw.能看 === undefined || raw.能看 === true
+  return { 能看, 能改: 能看 && raw.能改 === true }
+}
 
 export function parseConfig(text: string): { config?: EmployeeConfig; problems: string[] } {
   let raw: unknown
@@ -67,6 +76,7 @@ export function parseConfig(text: string): { config?: EmployeeConfig; problems: 
     problems,
     config: {
       格式: 1,
+      协作: peerAccessOf(o.协作),
       名字: (o.名字 as string).trim(),
       头衔: typeof o.头衔 === 'string' ? o.头衔 : '',
       ...(color ? { 颜色: color } : {}),

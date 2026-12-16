@@ -1534,7 +1534,7 @@ export class Relay {
     const memory = listMemory(ownerDir, 20)
     const sections = instructionSections({
       名字: rec.clone ? `${cfg.名字} · ${rec.clone.number}` : cfg.名字,
-      头衔: cfg.头衔,
+      头衔: cfg.头衔, 协作: cfg.协作,
       我是谁: rec.whoami,
       文件夹: ownerDir,
       分身目录: rec.clone?.dir,
