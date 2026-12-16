@@ -8,7 +8,7 @@ import { CodexBrain } from '../../src/main/brains/codex'
 import { saveSession } from '../../src/main/brains/sessions'
 import { Relay } from '../../src/main/relay'
 import { readBrainSettings, writeBrainSetting } from '../../src/main/employees/brain-settings'
-import { appendEntry } from '../../src/main/conversation/log'
+import { appendEntry, startSegment } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { buildHandoff, writeHandoff, type HandoffOptions } from '../../src/main/handoff/build'
 import { addMemory } from '../../src/main/memory/store'
@@ -16,6 +16,54 @@ import { assertUsable, handoff } from '../../src/main/service'
 import { FAKE_CODEX, fakeEnv } from './brain-helpers'
 import { ProviderStore } from '../../src/main/provider/store'
 import { goodConfig, REPO, tempPlace, writeEmployee } from './helpers'
+
+it('首发失败后换大脑再重试，下一份交接在送达处补一次原话', async () => {
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig())
+  const options: HandoffOptions = { dir, 名字: '甲', 从: 'codex', 到: 'claude', 原因: '换大脑' }
+  const question = appendEntry(dir, '你', '整理本周记录')
+  appendEntry(dir, '标记', '开始')
+  appendEntry(dir, '标记', '大脑没接上：没登录')
+  appendEntry(dir, '标记', '结束')
+  expect(buildHandoff(options)).not.toContain('整理本周记录')
+  startSegment(dir)
+  appendEntry(dir, '标记', '换成了 Claude Code')
+  appendEntry(dir, '员工', '已接手')
+  appendEntry(dir, '标记', '开始')
+  appendEntry(dir, '标记', '重试已送达 #' + question.序号)
+  appendEntry(dir, '员工', '周报整理好了')
+  appendEntry(dir, '标记', '结束')
+  const next: HandoffOptions = { ...options, 从: 'claude', 到: 'codex' }
+  const check = (text: string) => {
+    expect.soft(text).toMatch(/已接手[\s\S]*老板：整理本周记录[\s\S]*员工：周报整理好了/)
+    expect.soft(text.match(/整理本周记录/g) ?? []).toHaveLength(1)
+    expect(text).not.toContain('重试已送达')
+  }
+  check(buildHandoff(next))
+  for (let i = 0; i < 4; i++) appendEntry(dir, '你', '后续消息' + i)
+  const { prepareSwitchHandoff } = await import('../../src/main/handoff/switch')
+  let input = ''
+  const { body } = await prepareSwitchHandoff(next).compose(undefined, async prompt => { input = prompt; return undefined })
+  check(input)
+  check(body)
+})
+
+it('交接只补最近原话对应的回执，保留答题确认和旧隔离边界', () => {
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig())
+  const text = () => buildHandoff({ dir, 名字: '甲', 从: 'codex', 到: 'claude', 原因: '换大脑' })
+  const old = appendEntry(dir, '你', '旧隔离内容', undefined, { 外部模型: true })
+  appendEntry(dir, '标记', '换成了 Codex')
+  appendEntry(dir, '标记', '重试已送达 #' + old.序号)
+  expect(text()).not.toContain('旧隔离内容')
+  const q = appendEntry(dir, '员工', '选哪个？')
+  appendEntry(dir, '你', '蓝色', undefined, { 答题: q.序号 })
+  appendEntry(dir, '标记', '接不上旧会话', undefined, { 交接起点: q.序号 + 1 })
+  appendEntry(dir, '标记', '答了题 #' + (q.序号 + 1))
+  expect(text()).not.toContain('蓝色')
+  appendEntry(dir, '标记', '答了题 #' + q.序号)
+  expect(text()).toContain('老板：蓝色')
+})
 
 it('短对话直交时只带一遍原话，窗口打开交接时展开本机位置', () => {
   const place = tempPlace()

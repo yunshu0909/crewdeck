@@ -29,7 +29,7 @@ test('自动更新无法安装时，侧栏和关于显示同一句并打开同�
 
   const settings = await openSettings(L)
   await settings.getByRole('button', { name: '关于', exact: true }).click()
-  await expect(settings.getByText(version, { exact: true })).toBeVisible()
+  await expect(settings.locator('.box').first().getByText(version, { exact: true })).toBeVisible()
   await expect(settings.getByText('新版没装上，旧版照常用')).toBeVisible()
   await settings.getByRole('button', { name: buttonName, exact: true }).click()
 
@@ -50,7 +50,7 @@ for (const [name, fixture] of [
     L = await launch({ env: { CREWDECK_TEST_RELEASE: fixture } })
     const settings = await openSettings(L)
     await settings.getByRole('button', { name: '关于', exact: true }).click()
-    await expect(settings.getByText(version, { exact: true })).toBeVisible()
+    await expect(settings.locator('.box').first().getByText(version, { exact: true })).toBeVisible()
     await expect(settings.getByRole('button', { name: /新版|重启更新|去下载/ })).toHaveCount(0)
     await expect(L.page.getByRole('button', { name: /新版|重启更新|去下载/ })).toHaveCount(0)
   })

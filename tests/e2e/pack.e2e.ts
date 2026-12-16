@@ -40,6 +40,8 @@ test('A1 一条命令打出 Crewdeck.app：名字、图标、包里带着程序�
   const res = path.join(app, 'Contents', 'Resources', 'app')
   expect(fs.existsSync(path.join(res, 'out', 'main', 'index.js'))).toBe(true)
   expect(fs.existsSync(path.join(res, 'templates', '演练员工', '员工', '员工.json'))).toBe(true)
+  // 更新内容（#113）：更新日志原样带进应用，弹卡和设置「关于」都读它
+  expect(fs.readFileSync(path.join(res, '更新日志.md'), 'utf8')).toBe(fs.readFileSync(path.join(REPO, '更新日志.md'), 'utf8'))
   // 签名照样有效（改了名字和图标后重新签过，系统才肯打开）
   expect(spawnSync('/usr/bin/codesign', ['--verify', '--deep', app]).status).toBe(0)
   // 临时打包的位置都收拾干净了，只留这一份
@@ -118,8 +120,11 @@ test('A4 发布 ZIP 和同版说明可用，解压后签名仍可验证', async 
   await expect(L.page.getByRole('button', { name: '去下载' })).toBeVisible()
   const settings = await openSettings(L)
   await settings.getByRole('button', { name: '关于', exact: true }).click()
-  await expect(settings.getByText(version, { exact: true })).toBeVisible()
+  await expect(settings.locator('.box').first().getByText(version, { exact: true })).toBeVisible()
   await expect(settings.getByRole('button', { name: '去下载' })).toBeVisible()
+  // 打包后的应用读得到包里的更新日志：关于页列出当前版，带「当前版本」
+  await expect(settings.locator('.wn-ver').first().locator('.wn-n')).toHaveText(version)
+  await expect(settings.locator('.wn-ver').first().locator('.wn-now')).toHaveText('当前版本')
 })
 
 test('A5 发布模式拒绝未定版代码，不产出旧版 ZIP', () => {
@@ -164,6 +169,8 @@ for (const [name, fixture, warning] of [
       seedEmployee(root, name, config({ 名字: name, 工作目录: '{根}/项目' }), `我是${name}。`)
       acceptGuard({ root, state }, name)
     }
+    // 正式模式下有员工、没记过版本会弹更新内容卡（#113）：这里测的是通知，先记成看过当前版
+    fs.writeFileSync(path.join(state, '更新内容.json'), JSON.stringify({ 上次看过: fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim() }))
     L = await launch({
       root, state, executablePath: path.join(app, 'Contents', 'MacOS', 'Crewdeck'),
       env: { CREWDECK_TEST: '0', PATH: bin + path.delimiter + process.env.PATH }

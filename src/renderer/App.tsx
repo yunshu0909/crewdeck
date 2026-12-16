@@ -6,12 +6,12 @@ import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
-import { CloneCloseSheet, Finder, HandoffSheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
+import { CloneCloseSheet, Finder, HandoffSheet, Sheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
 import { Composer } from './components/Composer'
 import { dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
 import { DraftCard, GuardCard, RawSteps } from './components/Cards'
-import { Sheet } from './components/Overlays'
+import { useShownPastCard } from './components/WhatsNew'
 import type { CardContent } from './components/ApprovalCard'
 import type { SendFile } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
@@ -510,7 +510,7 @@ export function App() {
     void api.unseen().then(setUnseen, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
-  const shownEmployee = detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined
+  const shownEmployee = useShownPastCard(detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined) // 更新卡挡着时不算看
   useEffect(() => {
     const report = () => void api.viewing(shownEmployee, true).catch(() => undefined)
     report()

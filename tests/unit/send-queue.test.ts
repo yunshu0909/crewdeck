@@ -106,7 +106,8 @@ it('失败和附件单发都不会清除已有文字待答，确实发送的文�
 })
 
 it('用文字回答选项，重试成功后题目收起，交接只带一份原话', async () => {
-  const { r, brain, dir } = setup()
+  const { r, brain, dir, place } = setup()
+  const rebuild = (state: string) => new SendQueue(path.join(place.state, state), dir, employeeIdentity(dir))
   await r.submit('甲', '帮我选')
   brain.choice('确认吗？')
   brain.finish()
@@ -115,10 +116,13 @@ it('用文字回答选项，重试成功后题目收起，交接只带一份原�
   brain.receipt = async () => { throw new SendRejected('这句没接上') }
   await r.submit('甲', '同意')
   expect(waiting()).toHaveLength(1)
+  expect(rebuild('失败后').waiting).toBe(true)
   expect(handoff()).not.toContain('老板：同意')
   brain.receipt = undefined
   await r.retryLast('甲')
+  brain.say('已经办好了。')
   brain.finish()
+  expect.soft(rebuild('重试后').waiting).toBe(false)
   expect.soft(waiting()).toEqual([])
   expect.soft(handoff().match(/老板：同意/g)).toHaveLength(1)
   expect(readLog(dir).entries.filter(e => e.类 === '你' && e.内容 === '同意')).toHaveLength(1)

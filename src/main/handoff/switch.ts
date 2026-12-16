@@ -1,4 +1,4 @@
-import { deliveryStatus } from '../../shared/choice'
+import { deliveryReceipt, deliveryStatus } from '../../shared/choice'
 import { BRAIN_NAMES, type LogEntry } from '../../shared/types'
 import { readLog } from '../conversation/log'
 import { redact } from '../conversation/redact'
@@ -49,7 +49,15 @@ function switchEntries(entries: LogEntry[]) {
   // 兼容旧版隔离期的记录，只从隔离结束后的对话接续。
   const lastExternal = entries.findLast((e, i) => e.外部模型 === true && delivered(e, i, entries))
   const cutoff = Math.max(boundary?.交接起点 ?? boundary?.序号 ?? 0, lastExternal?.序号 ?? 0)
-  return { boundary, lastExternal, entries: entries.filter((e) => e.序号 > cutoff) }
+  const segment = entries.filter((e) => e.序号 > cutoff)
+  // retryLast 只会重发最近一句。原话在切段前时，按回执位置补一次，不能跨过旧隔离期。
+  const previous = cutoff > 0 && entries.findLast(e => e.类 === '你' && e.序号 <= cutoff)
+  if (previous && previous.序号 > (lastExternal?.序号 ?? 0) && !previous.外部模型) {
+    const receipt = deliveryReceipt(previous)
+    const at = segment.findIndex(e => e.类 === '你' || (e.类 === '标记' && e.内容 === receipt))
+    if (segment[at]?.类 === '标记') segment.splice(at, 0, previous)
+  }
+  return { boundary, lastExternal, entries: segment }
 }
 
 function line(entry: LogEntry): string {

@@ -2,6 +2,7 @@ import { deliveredLinks } from './delivery'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deliveryReceipt } from '../../shared/choice'
 import { BRAIN_IDS, type BrainId, type DeliveryProof, type LogEntry } from '../../shared/types'
 import { employeeIdentity } from '../brains/current'
 import { ownerOfInstance } from '../clones/store'
@@ -149,7 +150,15 @@ interface Delivery {
   date: string
   quote: { size: number; key: string }
 }
+// 重试只能引用最后一句。跨文件和增量读取只保留核验结果，不缓存原话正文。
+interface Question {
+  receipt: string
+  key: string
+  limited: boolean
+}
 interface Segment {
+  incoming?: Question
+  last?: Question
   version: string
   offset: number
   prefix: string
@@ -161,21 +170,25 @@ const cache = new Map<string, Segment>()
 const hashBytes = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 
 // 缓存截至最后一轮结束的证据。文件变长也要校验已有字节，避免覆盖后追加把已删记录带回来。
-function readSegment(file: string, source: Source, place: Place): Segment {
+function readSegment(file: string, source: Source, place: Place, incoming?: Question): Segment {
   const stat = fs.lstatSync(file, { bigint: true })
   if (!stat.isFile() || stat.nlink !== 1n) throw new Error('对话段不可核实')
   const key = digest([source.instance, file])
   const version = [stat.dev, stat.ino, stat.size, stat.ctimeNs].join('/')
-  const cached = cache.get(key)
+  // 前段重读后，旧的提问依据和限用判断也可能已失效。
+  const saved = cache.get(key)
+  const cached = saved?.incoming === incoming ? saved : undefined
   if (cached?.version === version) return cached
   const bytes = fs.readFileSync(file)
   const prior = cached && bytes.length >= cached.offset && hashBytes(bytes.subarray(0, cached.offset)) === cached.prefix
     ? cached : undefined
   const data: Segment = {
+    incoming, last: prior?.last ?? incoming,
     version, offset: prior?.offset ?? 0, prefix: '', deliveries: prior?.deliveries.slice() ?? [], gap: false
   }
   let message: LogEntry | undefined
-  let question: LogEntry | undefined
+  let question: Question | undefined
+  let retry: Question | undefined
   let scope = new SharingScope()
   let denied = false
   let portable: ReturnType<typeof portableOf> | undefined
@@ -192,16 +205,23 @@ function readSegment(file: string, source: Source, place: Place): Segment {
       continue
     }
     if (e.类 === '你' || e.类 === '员工') {
-      if (scope.observe(e.内容, e.类 === '员工') || e.例行任务 || e.外部模型) denied = true
+      const limited = scope.observe(e.内容, e.类 === '员工') || !!e.例行任务 || !!e.外部模型
+      if (limited) denied = true
       if (e.类 === '你') {
-        question = e
+        question = { receipt: deliveryReceipt(e), key: questionKey(e), limited }
         message = undefined
       } else message = e
     }
-    if (e.类 !== '标记' || (e.内容 !== '结束' && e.内容 !== '被打断')) continue
+    if (e.类 !== '标记') continue
+    if (e.内容 === '开始') retry = data.last
+    if (!question && retry && e.内容 === retry.receipt) {
+      question = retry
+      if (question.limited) denied = true
+    }
+    if (e.内容 !== '结束' && e.内容 !== '被打断') continue
     const proof = e.交付依据
     if (!denied && e.内容 === '结束' && proof && message && proof.实例 === source.instance &&
-        proof.公开提问摘要 === questionKey(question) && proof.消息 === message.序号 &&
+        proof.公开提问摘要 === (question?.key ?? questionKey()) && proof.消息 === message.序号 &&
         proof.原文摘要 === digest([message.时间, message.内容]) && BRAIN_IDS.includes(proof.大脑)) {
       for (const link of links(message)) {
         if (typeof proof.文件?.[digest(link)]?.指纹 !== 'string') continue
@@ -210,10 +230,13 @@ function readSegment(file: string, source: Source, place: Place): Segment {
         data.deliveries.push({ proof, file: link, date: localDate(message.时间), quote: { key: digest(text), size: text.length } })
       }
     }
-    question = message = undefined
+    if (newline >= 0) {
+      data.offset = start
+      if (question) data.last = question
+    }
+    retry = question = message = undefined
     scope = new SharingScope()
     denied = false
-    if (newline >= 0) data.offset = start
   }
   if (!data.gap) {
     data.prefix = data.offset === prior?.offset ? prior.prefix : hashBytes(bytes.subarray(0, data.offset))
@@ -227,8 +250,10 @@ function archive(source: Source, place: Place) {
   const data = { deliveries: [] as Delivery[], gap: false }
   if (!fs.existsSync(path.join(source.dir, '对话'))) return data
   const folder = safePath(source.dir, '对话')
-  for (const name of fs.readdirSync(folder).filter(f => /^\d{4,}\.jsonl$/.test(f)).sort()) {
-    const segment = readSegment(path.join(folder, name), source, place)
+  let last: Question | undefined
+  for (const name of fs.readdirSync(folder).filter(f => /^\d{4,}\.jsonl$/.test(f)).sort((a, b) => parseInt(a) - parseInt(b))) {
+    const segment = readSegment(path.join(folder, name), source, place, last)
+    last = segment.last
     if (segment.gap) data.gap = true
     for (const delivery of segment.deliveries) data.deliveries.push(delivery)
   }

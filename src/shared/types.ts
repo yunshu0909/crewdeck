@@ -525,8 +525,8 @@ export interface CrewdeckApi {
   setSettings(s: NotifySettings): Promise<NotifySettings>
   notificationPermission(): Promise<NotifyStatus>
   notificationAction(action: 'request' | 'settings' | 'test'): Promise<NotifyStatus>
-  /** 打开或唤起设置窗口，可直达「大脑接入」、「额度」或「技能与插件」。 */
-  openSettings(tab?: 'provider' | 'quota' | 'skills'): Promise<void>
+  /** 打开或唤起设置窗口，可直达「大脑接入」、「额度」、「技能与插件」或「关于」（关于会滚到顶）。 */
+  openSettings(tab?: 'provider' | 'quota' | 'skills' | 'about'): Promise<void>
   skills(): Promise<import('./skills').Catalog>
   revealSkill(id: string): Promise<void>
   requestSkill(id: string): Promise<void>
@@ -558,8 +558,10 @@ export interface CrewdeckApi {
   quotaPreview(脑: 额度脑): Promise<额度预览>
   /** 主进程认出 Codex 换号、旧数作废时叫页面撤下旧数字；返回取消订阅。 */
   onQuotaInvalid(cb: (脑: 额度脑) => void): () => void
-  /** 设置「关于」：版本和员工文件夹。 */
+  /** 设置「关于」：版本、员工文件夹和最近 5 版更新内容。 */
   about(): Promise<关于信息>
+  /** 更新内容（#113）：不带参数取这次启动要弹的卡（没有给空）；'seen' 记下看过当前版。 */
+  whatsNew(action?: 'seen'): Promise<import('./whats-new').更新卡 | undefined>
   /** 这次运行查到的新版。没有较新版本时为空。 */
   latestRelease(): Promise<ReleaseUpdateStatus | undefined>
   onReleaseStatus(cb: (status: ReleaseUpdateStatus | undefined) => void): () => void

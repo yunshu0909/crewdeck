@@ -4,5 +4,6 @@ import './styles/tokens.css'
 import './styles/app.css'
 import './styles/settings.css'
 import './styles/access.css'
+import './styles/whats-new.css'
 
 createRoot(document.getElementById('root')!).render(<SettingsWindow />)

@@ -1,0 +1,64 @@
+/* 更新内容（#113，定稿 specs/更新内容/定稿/更新内容交互稿.html）：主窗口的弹卡、设置「关于」里的最近 5 版。颜色全用 tokens.css 的变量。 */
+
+.wn-under { display: contents; }
+
+/* ───── 弹卡：盖住整个主窗口，不参与拖窗口 ───── */
+.wn-scrim {
+  position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(0, 0, 0, 0.28); animation: fade var(--mid); -webkit-app-region: no-drag;
+}
+.wn-card {
+  width: 520px; max-width: 100%; max-height: min(560px, 100%); display: flex; flex-direction: column;
+  background: var(--bg); border-radius: 16px; box-shadow: 0 0 0 1px var(--border), var(--shadow);
+  user-select: text; -webkit-app-region: no-drag; animation: wnIn var(--mid) var(--ease);
+}
+@keyframes wnIn { from { transform: scale(0.97); } }
+.wn-head { flex: none; padding: 22px 24px 12px; }
+.wn-tag {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 1.6;
+  color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 2px 10px;
+}
+.wn-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.wn-head h2 { margin: 10px 0 2px; font-size: 19px; line-height: 1.35; }
+.wn-sub { font-size: 12.5px; line-height: 1.6; color: var(--text2); }
+.wn-body { position: relative; min-height: 0; padding: 2px 24px 6px; overflow-y: auto; overscroll-behavior: contain; }
+.wn-fade {
+  position: sticky; bottom: -6px; height: 20px; margin-top: -20px; pointer-events: none; opacity: 0;
+  background: linear-gradient(transparent, var(--bg)); transition: opacity var(--fast) var(--ease);
+}
+.wn-fade.on { opacity: 1; }
+.wn-foot { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px 16px 24px; border-top: 1px solid var(--border); }
+.wn-hint { flex: 1; font-size: 12.5px; color: var(--text2); }
+.wn-hint button { color: var(--accent); font-size: 12.5px; }
+.wn-hint button:hover { text-decoration: underline; }
+.btn.wn-ok { padding: 7px 20px; font-size: 14px; font-weight: 600; }
+
+/* ───── 一版的内容（卡和设置共用）：平铺，不折叠版本 ───── */
+.wn-list { --warn: #a34a08; user-select: text; }
+@media (prefers-color-scheme: dark) { .wn-list { --warn: #ffb46d; } }
+.wn-ver + .wn-ver { border-top: 1px solid var(--border); }
+.wn-ver-t { display: flex; align-items: baseline; gap: 8px; padding: 12px 0 6px; }
+.wn-n { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.wn-d { font-size: 12.5px; color: var(--text2); }
+.wn-now { font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 0 8px; }
+.wn-grp { display: flex; align-items: center; gap: 6px; margin: 6px 0 4px; }
+.wn-kind { font-size: 11.5px; font-weight: 600; line-height: 19px; border-radius: 999px; padding: 0 8px; color: var(--accent); background: var(--accent-soft); }
+.wn-kind.fix { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--bg)); }
+.wn-count { font-size: 12px; color: var(--text3); }
+.wn-items { list-style: none; margin: 0; padding: 2px 0 8px; }
+.wn-items li { position: relative; padding-left: 16px; margin: 0 0 8px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.wn-items li::before { content: ""; position: absolute; left: 3px; top: 0.7em; width: 5px; height: 5px; border-radius: 50%; background: var(--text3); }
+.wn-t { display: block; }
+.wn-t.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wn-open { color: var(--accent); font-size: 12.5px; }
+.wn-open:hover { text-decoration: underline; }
+/* 行内代码：和对话里的代码一个样子 */
+.wn-items code { font-family: var(--mono); font-size: 0.9em; background: var(--bubble); padding: 1px 4px; border-radius: 4px; }
+
+/* ───── 设置「关于」：页头固定、内容区自己滚 ───── */
+.about-body { gap: 16px; }
+/* 滚动区里的卡按内容撑开、不被压扁（.box 带 overflow: hidden，在弹性列里默认会缩） */
+.about-body > * { flex: none; }
+.about-log { margin-top: 4px; }
+.about-log h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text3); }
+.about-log .box { padding: 0 16px; }

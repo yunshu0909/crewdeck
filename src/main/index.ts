@@ -43,7 +43,7 @@ import { ClaudeModels } from './brains/claude-models'
 import type { Brain } from './brains/types'
 import { Relay, type LiveEvent } from './relay'
 import { readLog, readTail } from './conversation/log'
-import { readEmployee } from './employees/store'
+import { listEmployees, readEmployee } from './employees/store'
 import { plainLine, turnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { readNotify, writeNotify } from './settings'
@@ -65,7 +65,7 @@ import { UsagePageReader } from './usage/page-reader'
 import { rosterOf } from './usage/roster'
 import type { 名册结果, 用量查询 } from '../shared/usage'
 import type { WatchProcess } from './tasks/processes'
-import { listEmployees } from './employees/store'
+import { WhatsNew } from './whats-new'
 import { ModelVersions } from './brains/model-versions'
 import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
@@ -195,6 +195,7 @@ function start(keys: ApiKeys): void {
   let settingsWindow: BrowserWindow | undefined
   let bootError: string | undefined
   const currentVersion = app.isPackaged ? app.getVersion() : sourceVersion
+  const whatsNew = new WhatsNew(place, currentVersion, path.join(here, '..', '..', '更新日志.md'), { test: TEST })
   const latestRelease = createReleaseCheck(currentVersion, TEST ? async () => {
     const fixture = process.env.CREWDECK_TEST_RELEASE
     if (!fixture || fixture === '404') return new Response(null, { status: 404 })
@@ -293,7 +294,7 @@ function start(keys: ApiKeys): void {
     // 连续检查同一家也要重新定位，避免只改 hash 时旧页仍停在别的分区。
     const hash = tab === 'provider' ? `?visit=${crypto.randomUUID()}#provider${focus ? '/' + focus : ''}`
       : tab === 'skills' ? `?visit=${crypto.randomUUID()}#skills`
-      : tab === 'quota' ? '#quota' : ''
+      : tab === 'quota' || tab === 'about' ? `#${tab}` : ''
     if (settingsWindow && !settingsWindow.isDestroyed()) {
       if (!TEST) {
         if (settingsWindow.isMinimized()) settingsWindow.restore()
@@ -535,7 +536,7 @@ function start(keys: ApiKeys): void {
     if (e.t === 'info' && e.info.脑 === 'claude' && !relay.providerOf(employee)) void claudeModels.refresh(true).catch(() => undefined)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
     try {
-      if (e.t === 'notice-reply') notifier.recovered(employee, e.序号)
+      if (e.t === 'notice-reply') notifier.recovered(employee, e.重试开始 ?? e.序号)
       if (e.t === 'notice-reply' && !e.只清停住) {
         const entries = readTail(conversationDirOf(place, employee))
         const user = entries.findIndex((entry) => entry.序号 === e.序号)
@@ -1236,7 +1237,8 @@ function start(keys: ApiKeys): void {
   handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:note-quota', (id, brain) => relay.noteQuota(String(id), brain))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))
-  handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees) }))
+  handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees), 更新内容: whatsNew.recent() }))
+  handle('crewdeck:whats-new', (action) => whatsNew.handle(action))
   handle('crewdeck:latest-release', () => updater.status())
   handle('crewdeck:open-latest-release', () => updater.openPage())
   handle('crewdeck:restart-for-update', (count) => {
@@ -1487,9 +1489,7 @@ function start(keys: ApiKeys): void {
 
   const sidebar = new SidebarState(place, pageOpened)
   handle('crewdeck:sidebar', (id) => sidebar.read(String(id), relay))
-
   if (TEST) app.setActivationPolicy('accessory')
-
   app.whenReady().then(() => {
     void updater.start()
     protocol.handle('crewdeck', (req) => {

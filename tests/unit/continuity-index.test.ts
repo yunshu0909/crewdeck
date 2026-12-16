@@ -5,9 +5,56 @@ import { expect, it } from 'vitest'
 import { employeeIdentity } from '../../src/main/brains/current'
 import { digest, projectAt } from '../../src/main/continuity/project'
 import { proofFor, snapshot } from '../../src/main/continuity/records'
-import { appendEntry } from '../../src/main/conversation/log'
+import { appendEntry, startSegment } from '../../src/main/conversation/log'
 import { applyDraft, readBook, writeBook } from '../../src/main/tasks/ledger'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
+
+it.each(['同一段', '失败后读过', '换大脑后'])('%s重试交付，按原话核验且重新检查共享限制', (when) => {
+  const place = tempPlace()
+  const root = path.join(place.root, '样例仓')
+  execFileSync('git', ['init', '-q', root])
+  const project = projectAt(root)!
+  const dir = writeEmployee(place.root, '甲', goodConfig({ 工作目录: root }))
+  const instance = employeeIdentity(dir)
+  const query = () => snapshot(place, '甲', dir, '演练分身', project)
+  for (const name of ['公开', '限用', '例行', '外部', '再公开']) {
+    const file = path.join(root, name + '.md')
+    fs.writeFileSync(file, name)
+    const question = appendEntry(dir, '你', name === '限用' ? '不要共享这份报告' : '给我报告', undefined,
+      name === '例行' ? { 例行任务: { 事: '日报' } } : name === '外部' ? { 外部模型: true } : {})
+    appendEntry(dir, '标记', '开始')
+    appendEntry(dir, '标记', '大脑没接上：没登录')
+    appendEntry(dir, '标记', '结束')
+    if (when !== '同一段') query()
+    if (when === '换大脑后') {
+      startSegment(dir)
+      appendEntry(dir, '标记', '换成了 Codex')
+    }
+    appendEntry(dir, '标记', '开始')
+    appendEntry(dir, '标记', '重试已送达 #' + question.序号)
+    const msg = appendEntry(dir, '员工', '交给你 [报告](' + file + ')')
+    // 旧档即便带有摘要匹配的依据，也要按原话重新核查共享范围。
+    const proof = proofFor(msg, project, instance, 'codex', '演练', question)
+    expect(!!proof).toBe(name.endsWith('公开'))
+    const evidence = proof ?? { ...proofFor(msg, project, instance, 'codex', '演练')!,
+      公开提问摘要: digest([question.序号, question.时间, question.内容]) }
+    appendEntry(dir, '标记', '结束', undefined, { 交付依据: evidence })
+  }
+  const result = query()
+  expect(result.gap).toBe(false)
+  expect(result.facts.map(f => f.line.split(' 曾提供链接 ')[1])).toEqual(
+    ['公开', '再公开'].map(name => path.join(root, name + '.md') + '（元数据相符）'))
+  expect(query()).toEqual(result)
+  if (when === '换大脑后') {
+    const log = path.join(dir, '对话', '0001.jsonl')
+    // 只改限用标志，摘要仍相符。后一段不能继续沿用先前的公开判断。
+    const original = fs.readFileSync(log, 'utf8')
+    fs.writeFileSync(log, original.replace('"类":"你"', '"类":"你","外部模型":true'))
+    expect(query().facts.map(f => f.line)).toEqual([result.facts[1]!.line])
+    fs.writeFileSync(log, original)
+    expect(query()).toEqual(result)
+  }
+})
 
 it('离线逐项核对十件来源和状态，归档缺行后不得恢复', () => {
   const place = tempPlace()

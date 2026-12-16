@@ -54,6 +54,8 @@ export const groups = {
     /^(main\/(notify\.ts|system-notify\.ts|native\/notification-permission\.mm)|renderer\/settings\/Notify(Cards|Tab)\.tsx|shared\/notify-badge\.ts)$/),
   update: group('release-update', /^(auto-update|mac-app-update|release-update)/,
     /^(main\/(mac-app-update|release-download|release-update)\.ts|renderer\/(components\/ReleaseUpdateButton|settings\/AboutTab)\.tsx)$/),
+  'whats-new': group('whats-new release-update', /^whats-new/,
+    /^(main\/whats-new\.ts|shared\/whats-new\.ts|renderer\/(main\.tsx|components\/WhatsNew\.tsx|settings\/AboutTab\.tsx|styles\/whats-new\.css))$/),
   pack: group('pack', /^mac-app-update/, /^shared\/mac-signing\.json$/)
 }
 
@@ -107,7 +109,8 @@ const signals = {
   employees: /draftView|drafts|hire|accept-guard|create-demo|restore-chief|入职/i,
   notify: /notif(y|ication)|badgeHint|通知/i,
   routines: /routine|例行任务/i,
-  update: /release|aboutTab|restart-for-update|自动更新/i
+  update: /release|aboutTab|restart-for-update|自动更新/i,
+  'whats-new': /whats-?new|changelog|更新内容|更新日志|'about'|#about/i
 }
 
 // 这些分区在同一条接入/换脑链路里共用类型、页签和样式。其它跨区接线一律退回全套。

@@ -216,3 +216,33 @@ test('启动未登录保留一条原话和错误，登录后点重试只送一�
   await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
   expect(fake.read().filter(row => row.类 === '一轮')).toHaveLength(1)
 })
+
+test('重试发出就清除程序坞停住红点，中途停下也不残留', async () => {
+  const flag = path.join(tmp('login'), '未登录')
+  const log = path.join(tmp('notify'), '通知.jsonl')
+  const badge = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .findLast(row => row.程序坞 !== undefined)?.程序坞
+  L = await launch({ env: { FAKE_CODEX_LOGGED_OUT_FILE: flag, CREWDECK_NOTIFY_LOG: log } })
+  const { app, page, root, fake } = L
+  await page.getByRole('button', { name: '建演练员工' }).click()
+  await expect(brain(page)).toHaveAttribute('data-bill', '订阅')
+  await app.evaluate(() => (globalThis as unknown as { __crewdeckSetFront(v: boolean): void }).__crewdeckSetFront(false))
+  fs.mkdirSync(path.join(root, '.codex'))
+  for (const round of [1, 2]) {
+    fs.writeFileSync(flag, '')
+    fs.writeFileSync(path.join(root, '.codex', 'config.toml'), '# ' + round)
+    await box(page).fill('进度慢' + round)
+    await box(page).press('Enter')
+    await expect(page.locator('.input-note.bad')).toContainText('没登录')
+    await expect.poll(badge).toBe(1)
+    fs.unlinkSync(flag)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(box(page)).toBeEnabled()
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    await expect.poll(() => fake.read().filter(row => row.类 === '一轮').length).toBe(round)
+    await expect.poll(badge).toBe(0)
+    await page.getByRole('button', { name: '停下' }).click()
+    await expect(page.locator('.typing')).toHaveCount(0)
+    expect(badge()).toBe(0)
+  }
+})

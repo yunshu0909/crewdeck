@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { LogEntry, QueuedMessage, SendFile } from '../shared/types'
+import { deliveryStatus } from '../shared/choice'
 import { turnOutcome } from '../shared/outcome'
 import { storeAttachments, removeStored, type Checked } from './attachments'
 import { safePath } from './employees/writer'
@@ -54,7 +55,7 @@ function previousQuestion(entries: LogEntry[]): number | undefined {
       end = i - 1
     }
     if (entry.类 === '你' && !entry.例行任务 && typeof entry.内容 === 'string' && entry.内容.trim()) {
-      if (entry.消息ID || sent || (entry.答题 !== undefined && entries.some((e) => e.内容 === `答了题 #${entry.答题}`))) return undefined
+      if (entry.消息ID || sent || deliveryStatus(entries, i) === '已确认') return undefined
       sent = false
     }
   }

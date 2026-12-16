@@ -26,14 +26,19 @@ const TABS: Array<[Tab, string]> = [
 
 export function SettingsWindow() {
   const [tab, setTab] = useState<Tab>(() => window.location.hash === '#quota' ? 'quota'
+    : window.location.hash === '#about' ? 'about'
     : window.location.hash === '#skills' ? 'skills'
     : window.location.hash.startsWith('#provider') ? 'provider' : 'usage')
 
-  // 只清掉额度定位，让下一次“看额度”仍能触发 hashchange。大脑接入自己读取要定位的那一家。
+  // 「关于」每次被叫到（更新卡上点「设置 › 关于」、按 ⌘,）都滚回顶上
+  const [aboutVisit, setAboutVisit] = useState(0)
+  // 只清掉额度、关于定位，让下一次“看额度”“看关于”仍能触发 hashchange。大脑接入自己读取要定位的那一家。
   useEffect(() => {
     const locate = () => {
-      if (window.location.hash !== '#quota') return
-      setTab('quota')
+      const hash = window.location.hash
+      if (hash !== '#quota' && hash !== '#about') return
+      setTab(hash === '#quota' ? 'quota' : 'about')
+      if (hash === '#about') setAboutVisit((n) => n + 1)
       history.replaceState(null, '', window.location.pathname)
     }
     locate()
@@ -74,7 +79,7 @@ export function SettingsWindow() {
         {tab === 'skills' && <SkillsTab />}
         {tab === 'apiKeys' && <ApiKeysTab />}
         {tab === 'notify' && <NotifyTab />}
-        {tab === 'about' && <AboutTab />}
+        {tab === 'about' && <AboutTab visit={aboutVisit} />}
       </section>
     </div>
   )

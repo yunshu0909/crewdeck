@@ -118,6 +118,8 @@ export interface 用量页 {
 export interface 关于信息 {
   版本: string
   员工文件夹: string
+  /** 更新日志里最近 5 版，新的在前；读不出是空的。 */
+  更新内容?: import('./whats-new').版本记录[]
 }
 
 const M = 1_000_000

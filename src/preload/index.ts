@@ -87,6 +87,7 @@ const api: CrewdeckApi = {
     return () => ipcRenderer.removeListener('crewdeck:quota-invalid', fn)
   },
   about: () => ipcRenderer.invoke('crewdeck:about'),
+  whatsNew: (action) => ipcRenderer.invoke('crewdeck:whats-new', action),
   latestRelease: () => ipcRenderer.invoke('crewdeck:latest-release'),
   onReleaseStatus: (cb) => {
     const listener = (_event: unknown, status: ReleaseUpdateStatus | undefined) => cb(status)

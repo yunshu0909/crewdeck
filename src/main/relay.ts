@@ -78,7 +78,7 @@ export type LiveEvent =
   | { t: 'info'; info: BrainInfo }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | { t: 'notice-turn'; 结果: TurnOutcome; 开始: number; 例行?: string; 汇报?: TaskReport[]; 只清停住?: boolean }
-  | { t: 'notice-reply'; 序号: number; 截至?: number; 只清停住?: boolean }
+  | { t: 'notice-reply'; 序号: number; 重试开始?: number; 截至?: number; 只清停住?: boolean }
 
 class RecordedSendError extends Error {
   constructor(readonly entry: LogEntry, reason: string) { super(reason) }
@@ -1430,7 +1430,7 @@ export class Relay {
         const brain = r.brain
         if (brain) for (const event of events ?? []) this.onEvent(id, brain, event)
       } else if (entry && !sent.送达未确认 && !meta && !internal) {
-        this.emit(id, { t: 'notice-reply', 序号: entry.序号, 只清停住: mark?.答题 !== undefined })
+        this.emit(id, { t: 'notice-reply', 序号: entry.序号, 重试开始: retry ? r.queueStart : undefined, 只清停住: mark?.答题 !== undefined })
         if (clean.trim()) this.queueUpdate(id, r, (q) => q.sent(entry!.序号))
       }
       if (r.upgrade) {

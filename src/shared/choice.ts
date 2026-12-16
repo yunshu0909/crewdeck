@@ -7,10 +7,13 @@ const ANSWER = /^答了题 #(\d+)$/
 /** 这一句还没真发给大脑的记号：不算答过。 */
 const NOT_SENT = /^(大脑没接上：|你停下了（还没发给大脑）)/
 
+export function deliveryReceipt(entry: LogEntry): string {
+  return entry.答题 === undefined ? `重试已送达 #${entry.序号}` : `答了题 #${entry.答题}`
+}
+
 // 重试沿用原话。失败后只有这一句自己的送达确认才能改变结果，后来的其他回合不算。
 export function deliveryStatus(entries: LogEntry[], at: number, extraFailure?: RegExp): '已确认' | '未发出' | undefined {
-  const entry = entries[at]!
-  const receipt = entry.答题 === undefined ? `重试已送达 #${entry.序号}` : `答了题 #${entry.答题}`
+  const receipt = deliveryReceipt(entries[at]!)
   let status: '已确认' | '未发出' | undefined
   for (let j = at + 1; j < entries.length && entries[j]!.类 !== '你'; j++) {
     const x = entries[j]!
