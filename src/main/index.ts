@@ -71,8 +71,7 @@ import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
 import { version as sourceVersion } from '../../package.json'
-import { createAutoUpdate, createReleaseCheck } from './release-update'
-import { createMacInstaller } from './mac-app-update'
+import { setupReleaseUpdate } from './release-setup'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
 
@@ -196,46 +195,17 @@ function start(keys: ApiKeys): void {
   let bootError: string | undefined
   const currentVersion = app.isPackaged ? app.getVersion() : sourceVersion
   const whatsNew = new WhatsNew(place, currentVersion, path.join(here, '..', '..', '更新日志.md'), { test: TEST })
-  const latestRelease = createReleaseCheck(currentVersion, TEST ? async () => {
-    const fixture = process.env.CREWDECK_TEST_RELEASE
-    if (!fixture || fixture === '404') return new Response(null, { status: 404 })
-    if (fixture === 'offline') throw new Error('测试网络不可用')
-    return new Response(fixture)
-  } : fetch)
-  const localFixture = TEST ? process.env.CREWDECK_TEST_UPDATE_ASSET : undefined
-  const macInstaller = app.isPackaged && process.platform === 'darwin' &&
-    (!TEST || (localFixture && process.execPath.startsWith('/private/tmp/')))
-    ? createMacInstaller({
-      executable: process.execPath, resources: process.resourcesPath, state: place.state,
-      version: currentVersion, arch: process.arch, system: process.getSystemVersion(),
-      localFixture
-    }) : undefined
-  const updater = createAutoUpdate({
-    lookup: latestRelease,
-    ...macInstaller,
+  const { updater, broadcastUpdate } = setupReleaseUpdate({
+    version: currentVersion, state: place.state, test: TEST,
     count: () => tasks.pendingCount() + relay.busy().length,
     confirmRestart: () => {
       if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
       showWindow()
       mainWindow.webContents.send('crewdeck:confirm-update-restart')
     },
-    quit: () => app.quit(),
-    relaunch: () => app.relaunch(),
-    openPage: (page) => {
-      if (TEST) return logOpen({ 种类: '网页', 目标: page })
-      return shell.openExternal(page)
-    },
-    changed: broadcastUpdate
+    openPage: (page) => TEST ? logOpen({ 种类: '网页', 目标: page }) : shell.openExternal(page),
+    windows: () => [mainWindow, settingsWindow]
   })
-
-  function broadcastUpdate() {
-    const status = updater.status()
-    for (const win of [mainWindow, settingsWindow]) {
-      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-        win.webContents.send('crewdeck:release-status', status)
-      }
-    }
-  }
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
   const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
@@ -1240,7 +1210,8 @@ function start(keys: ApiKeys): void {
   handle('crewdeck:about', () => ({ 版本: currentVersion, 员工文件夹: shortHome(rootDirs(place.root).employees), 更新内容: whatsNew.recent() }))
   handle('crewdeck:whats-new', (action) => whatsNew.handle(action))
   handle('crewdeck:latest-release', () => updater.status())
-  handle('crewdeck:open-latest-release', () => updater.openPage())
+  handle('crewdeck:open-latest-release', (onlyPage) => updater.openPage(onlyPage === true))
+  handle('crewdeck:check-release', () => updater.check())
   handle('crewdeck:restart-for-update', (count) => {
     if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) updater.restart(count)
   })
@@ -1561,7 +1532,7 @@ function start(keys: ApiKeys): void {
       void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次
       // 之后每 30 秒看一遍；睡眠醒来马上看一遍。测试模式不自己转（用 __crewdeckTickRoutines 手动看）
       if (!TEST || process.env.CREWDECK_ROUTINE_TICK_MS) setInterval(() => void routines.tick(), Number(process.env.CREWDECK_ROUTINE_TICK_MS) || 30000)
-      powerMonitor.on('resume', () => void routines.tick(true))
+      powerMonitor.on('resume', () => { void routines.tick(true); void updater.check() })
       // 草稿检查：打开时先看一遍，之后每 10 秒看一眼；睡眠醒来马上看。测试模式手动触发（__crewdeckCheckDrafts）
       void draftWatch.check()
       if (!TEST || process.env.CREWDECK_DRAFT_TICK_MS) setInterval(() => void draftWatch.check(), Number(process.env.CREWDECK_DRAFT_TICK_MS) || 10000)

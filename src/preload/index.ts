@@ -100,7 +100,8 @@ const api: CrewdeckApi = {
     return () => ipcRenderer.removeListener('crewdeck:confirm-update-restart', listener)
   },
   restartForUpdate: (count) => ipcRenderer.invoke('crewdeck:restart-for-update', count),
-  openLatestRelease: () => ipcRenderer.invoke('crewdeck:open-latest-release'),
+  openLatestRelease: (onlyPage) => ipcRenderer.invoke('crewdeck:open-latest-release', onlyPage === true),
+  checkRelease: () => ipcRenderer.invoke('crewdeck:check-release'),
   viewing: (id, focused) => ipcRenderer.invoke('crewdeck:viewing', id, focused),
   unseen: () => ipcRenderer.invoke('crewdeck:unseen'),
   older: (id, before) => ipcRenderer.invoke('crewdeck:older', id, before),

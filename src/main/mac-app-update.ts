@@ -5,13 +5,12 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import identity from '../shared/mac-signing.json'
-import { downloadReleaseAsset } from './release-download'
-import { RetryableUpdateDownload, installFailed, isNewerVersion, releasePage, type Release } from './release-update'
+import { downloadReleaseAsset, type ReleaseTransport } from './release-download'
+import { IncompatibleUpdate, RetryableUpdateDownload, installFailed, isNewerVersion, releasePage, type Release } from './release-update'
 
 const exec = promisify(execFile)
 const requirement = `identifier "${identity.bundleId}" and certificate leaf = H"${identity.signingFingerprint}"`
 const signatureFailed = '无法验证新版签名或版本'
-const incompatible = '新版不支持这台 Mac 的芯片或 macOS 版本'
 const stagePrefix = '.crewdeck-update-'
 
 type FileIdentity = { dev: number; ino: number }
@@ -92,9 +91,9 @@ export async function verifyUpdate(
     const { stdout } = await run('/usr/bin/file', ['-b', binary])
     const expectedArch = arch === 'x64' ? 'x86_64' : arch === 'arm64' ? 'arm64' : undefined
     if (!expectedArch || !stdout.includes('Mach-O') || !stdout.match(/\b(?:arm64|x86_64)\b/g)?.includes(expectedArch) ||
-        !systemVersionAtLeast(system, await plist(replacement, 'LSMinimumSystemVersion'))) throw new Error(incompatible)
+        !systemVersionAtLeast(system, await plist(replacement, 'LSMinimumSystemVersion'))) throw new IncompatibleUpdate()
   } catch {
-    throw new Error(incompatible)
+    throw new IncompatibleUpdate()
   }
 }
 
@@ -106,6 +105,8 @@ type InstallerOptions = {
   arch: string
   system: string
   localFixture?: string
+  /** Electron net in the app, so downloads follow the system proxy. */
+  transport: ReleaseTransport
   swap?: Swap
   verify?: typeof verifyUpdate
 }
@@ -158,7 +159,7 @@ export function createMacInstaller(options: InstallerOptions) {
       fs.writeFileSync(receiptPath, JSON.stringify(record), { mode: 0o600 })
       const zip = path.join(stage, 'release.zip')
       reason = '新版下载失败'
-      await downloadReleaseAsset(release.asset, zip, options.localFixture)
+      await downloadReleaseAsset(release.asset, zip, options.transport, options.localFixture)
       reason = '无法解开新版安装包'
       const replacement = replacementOf(stage)
       fs.mkdirSync(path.dirname(replacement))
@@ -189,7 +190,7 @@ export function createMacInstaller(options: InstallerOptions) {
       }
     } catch (error) {
       if (stage) clearStage(stage)
-      if (error instanceof RetryableUpdateDownload) throw error
+      if (error instanceof RetryableUpdateDownload || error instanceof IncompatibleUpdate) throw error
       throw new Error(spaceError(error) ? '磁盘空间不足，无法准备新版' : reason)
     }
   }

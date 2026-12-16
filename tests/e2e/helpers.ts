@@ -33,7 +33,7 @@ export interface Launched {
 
 /** 起构建好的 Crewdeck：窗口不显示，数据根和状态目录都是临时的。 */
 export async function launch(
-  opts: { root?: string; state?: string; theme?: 'light' | 'dark'; fakeDir?: string; env?: Record<string, string>; executablePath?: string; entry?: string } = {}
+  opts: { root?: string; state?: string; theme?: 'light' | 'dark'; fakeDir?: string; env?: Record<string, string>; executablePath?: string; entry?: string; args?: string[] } = {}
 ): Promise<Launched> {
   const root = opts.root ?? tmp('root')
   const state = opts.state ?? tmp('state')
@@ -50,7 +50,7 @@ export async function launch(
   fs.writeFileSync(path.join(dshHome, '.credentials.yaml'), 'placeholder: true\n')
   const app = await electron.launch({
     // 打包好的 Crewdeck.app：直接起它自己的程序，不带入口文件（它用包里的）
-    ...(opts.executablePath ? { executablePath: opts.executablePath, args: [] } : { args: [opts.entry ?? MAIN] }),
+    ...(opts.executablePath ? { executablePath: opts.executablePath, args: opts.args ?? [] } : { args: [opts.entry ?? MAIN, ...(opts.args ?? [])] }),
     env: {
       ...process.env,
       CREWDECK_TEST: '1',

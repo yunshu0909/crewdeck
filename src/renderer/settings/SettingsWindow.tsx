@@ -33,12 +33,16 @@ export function SettingsWindow() {
   // 「关于」每次被叫到（更新卡上点「设置 › 关于」、按 ⌘,）都滚回顶上
   const [aboutVisit, setAboutVisit] = useState(0)
   // 只清掉额度、关于定位，让下一次“看额度”“看关于”仍能触发 hashchange。大脑接入自己读取要定位的那一家。
+  // 带 #about 新开窗口时关于页刚挂上（已查过一次、也在顶上），第一次定位不再算一次「被叫到」，免得多查一次。
   useEffect(() => {
+    let first = true
     const locate = () => {
+      const initial = first
+      first = false
       const hash = window.location.hash
       if (hash !== '#quota' && hash !== '#about') return
       setTab(hash === '#quota' ? 'quota' : 'about')
-      if (hash === '#about') setAboutVisit((n) => n + 1)
+      if (hash === '#about' && !initial) setAboutVisit((n) => n + 1)
       history.replaceState(null, '', window.location.pathname)
     }
     locate()

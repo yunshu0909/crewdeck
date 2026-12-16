@@ -12,9 +12,9 @@ const lookup = () => releases.createReleaseCheck(currentVersion, async () => Res
   tag_name: `v${nextVersion}`, assets: ['x64', 'universal', 'arm64'].map(asset)
 }))
 
-type Release = { version: string; page: string; asset?: string }
+type Release = { version: string; page: string; asset?: string; noMatchingAsset?: boolean }
 type Options = {
-  lookup: () => Promise<Release | undefined>
+  lookup: () => Promise<releases.CheckResult>
   prepare: (release: Release) => Promise<() => void>
   count: () => number
   quit: () => void
@@ -36,7 +36,7 @@ const createUpdate: (options: Options) => Updater = Reflect.get(releases, 'creat
   ((options: Options) => {
     let release: Release | undefined
     return {
-      async start() { release = await options.lookup() },
+      async start() { release = await options.lookup() as Release | undefined },
       status: () => release && { version: release.version, phase: 'manual' },
       restart() {},
       cancelRestart() {},
@@ -191,13 +191,17 @@ test('下载耗尽后，后台发现更高版本会自动重新准备', async ()
     const { options, swap } = fixture()
     const lookup = vi.fn<() => Promise<Release>>().mockResolvedValue(firstRelease)
     options.prepare.mockRejectedValue(new releases.RetryableUpdateDownload())
-    const update = releases.createAutoUpdate({ ...options, lookup, retryDelay: 10 })
+    const update = releases.createAutoUpdate({ ...options, lookup, retryDelay: 10, checkInterval: 2 * 60 * 60_000 })
     await update.start()
     await vi.advanceTimersByTimeAsync(70)
     expect(update.status()).toMatchObject({ phase: 'manual' })
+    // 安装包重试只重下，不额外查发布接口
+    expect(lookup).toHaveBeenCalledTimes(1)
     lookup.mockResolvedValue(newest)
     options.prepare.mockResolvedValue(swap)
     await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 - 10 * 60_000)
     expect(update.status()).toMatchObject({ phase: 'ready', version: newest.version })
     expect(options.prepare).toHaveBeenLastCalledWith(newest)
   } finally {
@@ -217,4 +221,257 @@ test('点击灰条时刷新 Release，打开更新的发布页并开始准备', 
   expect(options.prepare).toHaveBeenCalledTimes(2)
   expect(options.prepare).toHaveBeenLastCalledWith(newest)
   expect(update.status()).toMatchObject({ phase: 'ready', version: newest.version })
+})
+
+// #115 开着也会查新版；关于页看得到最后一次查的结果。
+const hour = 60 * 60_000
+type Result = Release | { failure: 'offline' | 'limited' } | undefined
+function checking(results: Result[], extra: Partial<Parameters<typeof releases.createAutoUpdate>[0]> = {}) {
+  const { options, swap } = fixture()
+  let at = Date.parse('2026-12-16T10:05:00+08:00')
+  const lookup = vi.fn(async (): Promise<Result> => results.length > 1 ? results.shift() : results[0])
+  const update = releases.createAutoUpdate({
+    ...options, lookup, checkInterval: 2 * hour, now: () => at, ...extra
+  } as Parameters<typeof releases.createAutoUpdate>[0])
+  return { options, swap, lookup, update, tick: (ms: number) => { at += ms } }
+}
+
+test('C1 启动没新版记「已是最新」和时刻；2 小时后自己再查，出了新版不重启也开始下载', async () => {
+  vi.useFakeTimers()
+  try {
+    const { options, lookup, update, tick } = checking([undefined, firstRelease])
+    const started = update.start()
+    expect(update.status()).toEqual({ phase: 'checking' })
+    await started
+    const at = Date.parse('2026-12-16T10:05:00+08:00')
+    expect(update.status()).toEqual({ phase: 'latest', at })
+    expect(options.prepare).not.toHaveBeenCalled()
+    tick(2 * hour)
+    await vi.advanceTimersByTimeAsync(2 * hour - 1)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(options.prepare).toHaveBeenCalledExactlyOnceWith(firstRelease)
+    expect(update.status()).toEqual({ version: nextVersion, phase: 'ready', count: 0 })
+    await vi.advanceTimersByTimeAsync(6 * hour)
+    expect(lookup).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('C2 没连上 10 分钟后再查；限流不加查，等下一个 2 小时', async () => {
+  vi.useFakeTimers()
+  try {
+    const offline = checking([{ failure: 'offline' }, { failure: 'offline' }, undefined])
+    await offline.update.start()
+    expect(offline.update.status()).toMatchObject({ phase: 'offline', at: expect.any(Number) })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(offline.lookup).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(offline.lookup).toHaveBeenCalledTimes(3)
+    expect(offline.update.status()).toMatchObject({ phase: 'latest' })
+    await vi.advanceTimersByTimeAsync(hour)
+    expect(offline.lookup).toHaveBeenCalledTimes(3)
+    offline.update.installOnQuit()
+
+    const limited = checking([{ failure: 'limited' }])
+    await limited.update.start()
+    expect(limited.update.status()).toMatchObject({ phase: 'limited' })
+    await vi.advanceTimersByTimeAsync(2 * hour - 1)
+    expect(limited.lookup).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(limited.lookup).toHaveBeenCalledTimes(2)
+    limited.update.installOnQuit()
+    await vi.advanceTimersByTimeAsync(10 * hour)
+    expect(limited.lookup).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('C3 睡醒、打开关于、点检查更新都当场查，连点只发一次请求，查完时刻跟着变', async () => {
+  const { lookup, update, tick } = checking([undefined])
+  await update.start()
+  tick(30 * 60_000)
+  let finish!: (value: Result) => void
+  lookup.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+  const clicks = [update.check(), update.check(), update.check()]
+  expect(lookup).toHaveBeenCalledTimes(2)
+  expect(update.status()).toEqual({ phase: 'checking' })
+  finish(undefined)
+  await Promise.all(clicks)
+  expect(update.status()).toEqual({ phase: 'latest', at: Date.parse('2026-12-16T10:35:00+08:00') })
+  await update.check()
+  expect(lookup).toHaveBeenCalledTimes(3)
+  expect(lookup).toHaveBeenLastCalledWith(true)
+})
+
+test('C4 正在下载、已下好、正在重启或退出时不重复查', async () => {
+  let release!: (value: () => void) => void
+  const { options, lookup, update } = checking([firstRelease])
+  options.prepare.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+  const started = update.start()
+  await vi.waitFor(() => expect(update.status()).toMatchObject({ phase: 'downloading', version: nextVersion }))
+  await update.check()
+  expect(lookup).toHaveBeenCalledTimes(1)
+  release(() => undefined)
+  await started
+  await update.check()
+  expect(lookup).toHaveBeenCalledTimes(1)
+  update.restart(0)
+  await update.check()
+  update.installOnQuit()
+  await update.check()
+  expect(lookup).toHaveBeenCalledTimes(1)
+})
+
+test('C5 下载中断待重试、已知新版时再查不切回「正在检查」', async () => {
+  vi.useFakeTimers()
+  try {
+    const { options, lookup, update } = checking([firstRelease], { retryDelay: 1000 })
+    options.prepare.mockRejectedValue(new releases.RetryableUpdateDownload())
+    await update.start()
+    expect(update.status()).toEqual({ version: nextVersion, phase: 'retrying' })
+    lookup.mockImplementationOnce(() => new Promise(() => undefined))
+    void update.check()
+    expect(update.status()).toEqual({ version: nextVersion, phase: 'retrying' })
+    update.installOnQuit()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('C6 没有适合这台 Mac 的包或系统版本不够记成「暂不支持」，查看说明只开页面不重下', async () => {
+  const noAsset = checking([{ version: nextVersion, page, noMatchingAsset: true }])
+  await noAsset.update.start()
+  expect(noAsset.update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+
+  const tooOld = checking([firstRelease])
+  tooOld.options.prepare.mockRejectedValue(new releases.IncompatibleUpdate())
+  await tooOld.update.start()
+  expect(tooOld.update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+  await tooOld.update.openPage(true)
+  expect(tooOld.options.openPage).toHaveBeenCalledExactlyOnceWith(page)
+  expect(tooOld.options.prepare).toHaveBeenCalledTimes(1)
+  expect(tooOld.update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+})
+
+test('R2 发布接口只有一个排期：没匹配包、关于里断网、再遇限流交错，旧的失败重查不再插队；退出全清', async () => {
+  vi.useFakeTimers()
+  try {
+    const minute = 60_000
+    const noAsset = { version: nextVersion, page, noMatchingAsset: true }
+    const { lookup, update } = checking([noAsset])
+    await update.start()
+    expect(update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+    await vi.advanceTimersByTimeAsync(8 * minute)
+    lookup.mockResolvedValueOnce({ failure: 'offline' })
+    await update.check()
+    expect(lookup).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2 * minute) // 第 10 分钟：原来旧 timer 在这里再查
+    expect(lookup).toHaveBeenCalledTimes(2)
+    lookup.mockResolvedValueOnce({ failure: 'limited' })
+    await vi.advanceTimersByTimeAsync(8 * minute) // 第 18 分钟：没连上的 10 分钟到了
+    expect(lookup).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(119 * minute) // 限流后整整等 2 小时
+    expect(lookup).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(minute)
+    expect(lookup).toHaveBeenCalledTimes(4)
+    update.installOnQuit()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('R2 安装包递增重试保留，但重试只重下，不碰发布接口（限流期间也一样）', async () => {
+  vi.useFakeTimers()
+  try {
+    const { options, lookup, update } = checking([firstRelease], { retryDelay: 1000 })
+    options.prepare.mockRejectedValue(new releases.RetryableUpdateDownload())
+    await update.start()
+    await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000)
+    expect(options.prepare).toHaveBeenCalledTimes(4)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(update.status()).toMatchObject({ phase: 'manual' })
+    update.installOnQuit()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('R2 正在下载时排到的查询顺延，下载失败后排期还在', async () => {
+  vi.useFakeTimers()
+  try {
+    let fail!: (error: Error) => void
+    const { options, lookup, update } = checking([firstRelease])
+    options.prepare.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    void update.start()
+    await vi.advanceTimersByTimeAsync(2 * hour)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    fail(new Error('无法验证新版签名或版本'))
+    await vi.advanceTimersByTimeAsync(2 * hour)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    update.installOnQuit()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('R3 当时没有包、后来同一版补上匹配包：后台再查就恢复下载', async () => {
+  const { options, lookup, update } = checking([{ version: nextVersion, page, noMatchingAsset: true }])
+  await update.start()
+  expect(update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+  lookup.mockResolvedValueOnce(firstRelease)
+  await update.check()
+  expect(options.prepare).toHaveBeenCalledExactlyOnceWith(firstRelease)
+  expect(update.status()).toEqual({ version: nextVersion, phase: 'ready', count: 0 })
+})
+
+test('R3 已核实这台 Mac 跑不了：同版再查不重下；侧栏「去下载」照原来重新准备，关于「查看说明」只开网页', async () => {
+  const tooOld = checking([firstRelease])
+  tooOld.options.prepare.mockRejectedValueOnce(new releases.IncompatibleUpdate())
+  await tooOld.update.start()
+  await tooOld.update.check()
+  expect(tooOld.options.prepare).toHaveBeenCalledTimes(1)
+  await tooOld.update.openPage(true)
+  expect(tooOld.options.prepare).toHaveBeenCalledTimes(1)
+  expect(tooOld.update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+
+  const noAsset = checking([{ version: nextVersion, page, noMatchingAsset: true }])
+  await noAsset.update.start()
+  await noAsset.update.openPage(true)
+  expect(noAsset.options.prepare).not.toHaveBeenCalled()
+  noAsset.lookup.mockResolvedValue(firstRelease)
+  await noAsset.update.openPage()
+  expect(noAsset.options.openPage).toHaveBeenLastCalledWith(page)
+  expect(noAsset.options.prepare).toHaveBeenCalledExactlyOnceWith(firstRelease)
+  expect(noAsset.update.status()).toEqual({ version: nextVersion, phase: 'ready', count: 0 })
+})
+
+test('2-1 停在「暂不支持」时同一版刚补上包，点「查看说明」只开网页、不准备；随后正常检查才准备一次', async () => {
+  const { options, lookup, update } = checking([{ version: nextVersion, page, noMatchingAsset: true }])
+  await update.start()
+  expect(update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+  lookup.mockResolvedValue(firstRelease)
+  await update.openPage(true)
+  expect(options.openPage).toHaveBeenCalledExactlyOnceWith(page)
+  expect(options.prepare).not.toHaveBeenCalled()
+  expect(update.status()).toEqual({ version: nextVersion, phase: 'unsupported' })
+  await update.check()
+  expect(options.prepare).toHaveBeenCalledExactlyOnceWith(firstRelease)
+  expect(update.status()).toEqual({ version: nextVersion, phase: 'ready', count: 0 })
+})
+
+test('2-1 「查看说明」遇到更新的版本也只开网页，交给正常检查去下载', async () => {
+  const newer = { version: '0.9.24', page: releases.releasePage('v0.9.24'), asset: 'https://github.com/fake24.zip' }
+  const { options, lookup, update } = checking([{ version: nextVersion, page, noMatchingAsset: true }])
+  await update.start()
+  lookup.mockResolvedValue(newer)
+  await update.openPage(true)
+  expect(options.openPage).toHaveBeenCalledExactlyOnceWith(newer.page)
+  expect(options.prepare).not.toHaveBeenCalled()
+  await update.check()
+  expect(options.prepare).toHaveBeenCalledExactlyOnceWith(newer)
 })

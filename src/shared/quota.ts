@@ -82,6 +82,18 @@ export function 钟点(ms: number): string {
   return partsOf(ms).钟点
 }
 
+/** 北京时间：和现在同一天写「HH:MM」，别的天写「M/D HH:MM」（关于页「几点查过」也用这个写法）。 */
+export function 时刻文案(ms: number, now: number): string {
+  const t = partsOf(ms)
+  return t.日 === partsOf(now).日 ? t.钟点 : `${t.月日} ${t.钟点}`
+}
+
+/** 离北京时间下一个零点还有几毫秒（北京不用夏令时，固定 +8）。 */
+export function 到北京明天(ms: number): number {
+  const day = 24 * 60 * 60_000
+  return day - ((ms + 8 * 60 * 60_000) % day + day) % day
+}
+
 /** R2 刷新时间：和现在同一天写「今天 HH:MM」，别的天写「M/D 周X HH:MM」。 */
 export function 刷新文案(ms: number, now: number): string {
   const t = partsOf(ms)

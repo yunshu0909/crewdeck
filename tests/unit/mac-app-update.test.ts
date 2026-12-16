@@ -1,14 +1,47 @@
 import { execFileSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import fs, { createWriteStream } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { Writable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { afterEach, expect, test, vi } from 'vitest'
 import cert from '../../src/shared/mac-signing.json'
-import { downloadReleaseAsset } from '../../src/main/release-download'
+import { downloadReleaseAsset, type ReleaseTransport } from '../../src/main/release-download'
 import { createMacInstaller, verifyUpdate } from '../../src/main/mac-app-update'
-import { createAutoUpdate, installFailed } from '../../src/main/release-update'
+import { createAutoUpdate, IncompatibleUpdate, installFailed, RetryableUpdateDownload } from '../../src/main/release-update'
+
+// 替身：照 Electron net.request 的 redirect: 'manual' 办——每次跳转先问 redirect()，它回错就不连。
+const transport = vi.fn<ReleaseTransport>(function open(url, { signal, redirect }) {
+  return new Promise((resolve, reject) => {
+    const request = http.get(url, { signal }, (response) => {
+      const location = response.headers.location
+      if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && location) {
+        response.destroy()
+        const next = new URL(location, url).href
+        const refused = redirect(next)
+        if (refused) reject(refused)
+        else open(next, { signal, redirect }).then(resolve, reject)
+        return
+      }
+      resolve({ status: response.statusCode ?? 0, body: response })
+    })
+    request.on('error', reject)
+  })
+})
+
+// 照 Electron net.request 的样子做一个替身：记下 abort 有没有被叫到。
+const netRequests: Array<EventEmitter & { abort: ReturnType<typeof vi.fn>; followRedirect: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }> = []
+vi.mock('electron', () => ({
+  app: {},
+  net: {
+    request: vi.fn(() => {
+      const request = Object.assign(new EventEmitter(), { abort: vi.fn(), followRedirect: vi.fn(), end: vi.fn() })
+      netRequests.push(request)
+      return request
+    })
+  }
+}))
 
 vi.mock('node:fs', async (original) => {
   const module = await original<typeof import('node:fs')>()
@@ -131,7 +164,7 @@ async function installFixture(mode: 'success' | 'interrupted' | 'retry' | 'slow'
       version: oldVersion, executable: path.join(installed, 'Contents/MacOS/Crewdeck'),
       resources: '', state: path.join(root, 'state'), arch: 'arm64', system: '26.2',
       localFixture: `http://127.0.0.1:${address.port}/release.zip`,
-      verify: vi.fn<typeof verifyUpdate>().mockResolvedValue(),
+      verify: vi.fn<typeof verifyUpdate>().mockResolvedValue(), transport,
       swap: vi.fn<(old: string, next: string) => void>()
     }
   }
@@ -247,7 +280,7 @@ test('下载长时间没有收到数据会超时', async () => {
   const idle = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) =>
     realTimeout(callback, ms === 30_000 ? 50 : ms, ...args))
   try {
-    await expect(downloadReleaseAsset(release.asset, path.join(root, 'idle.zip'), options.localFixture))
+    await expect(downloadReleaseAsset(release.asset, path.join(root, 'idle.zip'), transport, options.localFixture))
       .rejects.toThrow('新版下载失败')
   } finally {
     idle.mockRestore()
@@ -267,8 +300,97 @@ test('查到比换包失败更新的 Release 后清除旧失败记录', async ()
     ...afterFailure, lookup: async () => newer, openPage, count: () => 0, quit() {}, relaunch() {}, changed() {}
   })
   await update.start()
-  expect(update.status()).toMatchObject({ version: newer.version, phase: 'manual' })
+  expect(update.status()).toMatchObject({ version: newer.version, phase: 'unsupported' })
   expect(createMacInstaller(options)!.previousFailure).toBeUndefined()
   await update.openPage()
   expect(openPage).toHaveBeenCalledExactlyOnceWith(newer.page)
+})
+
+test('下载经注入的网络入口取包，每一跳先核对地址：只认 GitHub 的官方主机', async () => {
+  const hops = (chain: string[]): ReleaseTransport => async (url, { redirect }) => {
+    expect(url).toBe(chain[0])
+    for (const next of chain.slice(1)) {
+      const refused = redirect(next)
+      if (refused) throw refused
+    }
+    return { status: 200, body: Readable.from([Buffer.from('zip')]) }
+  }
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crewdeck-download-')))
+  const asset = 'https://github.com/yunshu0909/crewdeck/releases/download/v0.9.23/Crewdeck-0.9.23-macOS-arm64.zip'
+  const official = [asset, 'https://objects.githubusercontent.com/a?sig=1', 'https://release-assets.githubusercontent.com/b']
+  await downloadReleaseAsset(asset, path.join(root, 'ok.zip'), hops(official))
+  expect(fs.readFileSync(path.join(root, 'ok.zip'), 'utf8')).toBe('zip')
+  for (const bad of ['https://evil.example/x.zip', 'http://objects.githubusercontent.com/a', 'https://objects.githubusercontent.com:444/a', 'https://u:p@github.com/a']) {
+    const attempt = downloadReleaseAsset(asset, path.join(root, 'bad.zip'), hops([asset, bad]))
+    await expect(attempt).rejects.toThrow('无效的新版下载地址')
+    await expect(attempt).rejects.not.toBeInstanceOf(RetryableUpdateDownload)
+  }
+  await expect(downloadReleaseAsset(asset, path.join(root, 'loop.zip'), hops([asset, ...Array(6).fill(asset)])))
+    .rejects.toThrow('新版下载地址跳转过多')
+  await expect(downloadReleaseAsset('https://evil.example/a.zip', path.join(root, 'x.zip'), hops(['never'])))
+    .rejects.toThrow('无效的新版下载地址')
+  expect(fs.existsSync(path.join(root, 'bad.zip'))).toBe(false)
+})
+
+test('安装包核对不出能在这台 Mac 上跑，交给自动更新记成「暂不支持」而不是没装上', async () => {
+  for (const fields of [{ arch: 'x86_64' }, { minimum: '26.3' }]) {
+    await expect(verifyUpdate(oldApp, newApp, oldVersion, release.version, 'arm64', '26.2', fakeCommands(fields)))
+      .rejects.toBeInstanceOf(IncompatibleUpdate)
+  }
+  const { options } = await installFixture()
+  options.verify.mockRejectedValue(new IncompatibleUpdate())
+  const update = createAutoUpdate({
+    ...createMacInstaller(options)!, lookup: async () => release,
+    openPage: vi.fn(), count: () => 0, quit: vi.fn(), relaunch: vi.fn(), changed: vi.fn()
+  })
+  await update.start()
+  expect(update.status()).toEqual({ version: release.version, phase: 'unsupported' })
+  update.installOnQuit()
+})
+
+test('1-1 下载失败（非 200、长时间没数据、写盘失败）都会中止底层请求，不只关读取流', async () => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crewdeck-abort-')))
+  const asset = 'https://github.com/yunshu0909/crewdeck/releases/download/v0.9.23/a.zip'
+  const signals: AbortSignal[] = []
+  const answer = (status: number, body: Readable): ReleaseTransport => async (_url, { signal }) => {
+    signals.push(signal)
+    return { status, body }
+  }
+  await expect(downloadReleaseAsset(asset, path.join(root, 'a.zip'), answer(500, Readable.from([]))))
+    .rejects.toBeInstanceOf(RetryableUpdateDownload)
+  expect(signals.at(-1)!.aborted).toBe(true)
+
+  const realTimeout = globalThis.setTimeout
+  const idle = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) =>
+    realTimeout(callback, ms === 30_000 ? 30 : ms, ...args))
+  try {
+    const stalled = new Readable({ read() {} })
+    stalled.push(Buffer.alloc(8))
+    await expect(downloadReleaseAsset(asset, path.join(root, 'b.zip'), answer(200, stalled))).rejects.toBeInstanceOf(RetryableUpdateDownload)
+    expect(signals.at(-1)!.aborted).toBe(true)
+  } finally {
+    idle.mockRestore()
+  }
+
+  const diskFull = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' })
+  vi.mocked(createWriteStream).mockImplementationOnce(() =>
+    new Writable({ write(_chunk, _encoding, done) { done(diskFull) } }) as ReturnType<typeof createWriteStream>)
+  const flowing = new Readable({ read() {} })
+  flowing.push(Buffer.alloc(8))
+  await expect(downloadReleaseAsset(asset, path.join(root, 'c.zip'), answer(200, flowing))).rejects.toThrow('ENOSPC')
+  expect(signals.at(-1)!.aborted).toBe(true)
+})
+
+test('1-1 Electron 下载入口：收到响应头以后中止，仍然 abort 底层 net.request', async () => {
+  const { netTransport } = await import('../../src/main/release-setup')
+  const controller = new AbortController()
+  const opened = netTransport('https://github.com/a.zip', { signal: controller.signal, redirect: () => undefined })
+  const request = netRequests.at(-1)!
+  const body = new Readable({ read() {} })
+  request.emit('response', Object.assign(body, { statusCode: 200 }))
+  await expect(opened).resolves.toMatchObject({ status: 200 })
+  expect(request.abort).not.toHaveBeenCalled()
+  controller.abort()
+  expect(request.abort).toHaveBeenCalledTimes(1)
+  expect(body.destroyed).toBe(true)
 })

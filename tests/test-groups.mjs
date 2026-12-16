@@ -53,7 +53,7 @@ export const groups = {
     /^(v08-notify|system-notify|dock-badge)/,
     /^(main\/(notify\.ts|system-notify\.ts|native\/notification-permission\.mm)|renderer\/settings\/Notify(Cards|Tab)\.tsx|shared\/notify-badge\.ts)$/),
   update: group('release-update', /^(auto-update|mac-app-update|release-update)/,
-    /^(main\/(mac-app-update|release-download|release-update)\.ts|renderer\/(components\/ReleaseUpdateButton|settings\/AboutTab)\.tsx)$/),
+    /^(main\/(mac-app-update|release-download|release-setup|release-update)\.ts|renderer\/(components\/ReleaseUpdateButton|settings\/AboutTab)\.tsx)$/),
   'whats-new': group('whats-new release-update', /^whats-new/,
     /^(main\/whats-new\.ts|shared\/whats-new\.ts|renderer\/(main\.tsx|components\/WhatsNew\.tsx|settings\/AboutTab\.tsx|styles\/whats-new\.css))$/),
   pack: group('pack', /^mac-app-update/, /^shared\/mac-signing\.json$/)

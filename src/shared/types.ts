@@ -430,10 +430,13 @@ export interface ProviderList {
   retesting: string[]
 }
 
+/** 自动更新的状态（#95）和最后一次检查的结果（#115，at 是查完的时刻）。 */
 export type ReleaseUpdateStatus =
-  | { version: string; phase: 'downloading' | 'retrying' }
+  | { version: string; phase: 'downloading' | 'retrying' | 'unsupported' }
   | { version: string; phase: 'ready'; count: number }
   | { version: string; phase: 'manual'; reason?: string }
+  | { phase: 'checking' }
+  | { phase: 'latest' | 'offline' | 'limited'; at: number }
 
 export interface BrainAccessRow {
   id: BrainId
@@ -567,8 +570,10 @@ export interface CrewdeckApi {
   onReleaseStatus(cb: (status: ReleaseUpdateStatus | undefined) => void): () => void
   onUpdateRestartConfirmation(cb: () => void): () => void
   restartForUpdate(visibleCount: number): Promise<void>
-  /** 用默认浏览器打开已查到的新版发布页。 */
-  openLatestRelease(): Promise<void>
+  /** 用默认浏览器打开已查到的新版发布页；onlyPage 为 true 时（关于「查看说明」）只开网页，不重新准备下载。 */
+  openLatestRelease(onlyPage?: boolean): Promise<void>
+  /** 当场查一次新版（打开「关于」、点「检查更新」/「重试」）；正在下载、已下好时不查。 */
+  checkRelease(): Promise<void>
   /** 订阅实时消息，返回取消订阅的函数。 */
   onLive(cb: (l: Live) => void): () => void
 }
