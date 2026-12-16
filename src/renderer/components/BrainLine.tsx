@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { BRAIN_NAMES, type BrainBadge, type BrainId } from '../../shared/types'
+import { BRAIN_NAMES, type BrainBadge, type BrainId, type SwitchRoute } from '../../shared/types'
 
 import { resetSuffix } from '../../shared/chatQuota'
 import { BrainIcon, BrainLabel } from './BrainBadge'
@@ -103,6 +103,8 @@ export function BrainLine(props: Props) {
   const [err, setErr] = useState<string>()
   const [note, setNote] = useState<string>()
   const { d, active, phase, submit, load, setDraft, changeModel } = useTransfer(props)
+  const way = props.transfer?.路线
+  const now = useTicking(props.open && (phase === 'connecting' || phase === 'handover'))
   const target = d?.to
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -291,7 +293,7 @@ export function BrainLine(props: Props) {
         <div className="pop brain-pop" role="dialog" aria-label="大脑详情">
           <div className="pop-head">
             <h4>用哪个大脑</h4>
-            <span role="status">{!active && d && !error && (d.checking ? '正在更新模型' : d.known === false ? '未能核实模型' : '已更新模型列表')}</span>
+            <span role="status">{active ? routeStatus(phase, way, now) : d && !error && (d.checking ? '正在更新模型' : d.known === false ? '未能核实模型' : '已更新模型列表')}</span>
           </div>
           <div className="seg" role="group" aria-label="用哪个大脑">
             {all.map(x => {
@@ -348,7 +350,7 @@ export function BrainLine(props: Props) {
             </select>
           </label>
           <div className="brain-slot" aria-live="polite">
-            {active ? <Progress phase={phase} name={short} /> : (
+            {active ? <Progress phase={phase} name={short} route={way} /> : (
               <div key={error || warning || notice || summary} title={error}>
                 {message && <div className="bad-text">{message}</div>}
                 {error && d && <div>仍用 {props.name}，草稿已保留。</div>}
@@ -362,6 +364,7 @@ export function BrainLine(props: Props) {
           <div className="brain-actions">
             {error && d && !active && <button type="button" className="inspect" onClick={inspect}>检查接入</button>}
             {!d && <span>下一句起生效</span>}
+            {phase === 'handover' && <span>收起不影响交接</span>}
             {d && <button type="button" className="btn" disabled={busy} onClick={() => {
               if (phase === 'connecting' && props.transfer) {
                 void act(async () => { await window.crewdeck.cancelConnection(props.employee, props.transfer!.request) })
@@ -402,10 +405,34 @@ function listedOptions(list: Model[], route?: BrainId, versions?: Record<string,
   return nodes
 }
 
-function Progress({ phase, name }: { phase?: Transfer['phase']; name?: string }) {
+/** 三步进度：中间那步照主进程定的路线写（#118 R8）；两条连线各自伸缩（R11）。 */
+function Progress({ phase, name, route }: { phase?: Transfer['phase']; name?: string; route?: SwitchRoute }) {
   const index = phase === 'connecting' ? 0 : phase === 'handover' ? 1 : 3
   return <div className="brain-progress" data-phase={phase}>
-    {['连接 ' + name, '交接对话', '继续写'].map((text, i) =>
-      <span key={text} className={i < index ? 'done' : i === index ? 'doing' : ''}>{text}</span>)}
+    {['连接 ' + name, route?.中间 ?? '交接对话', '继续写'].flatMap((text, i) => [
+      ...(i ? [<i key={'ln' + i} className="ln" />] : []),
+      <span key={i} className={i < index ? 'done' : i === index ? 'doing' : ''}>{text}</span>])}
   </div>
+}
+
+/** 右上角状态字（#118 R9）：每一阶段从 0 计秒，满 5 秒在「约 X 秒」前加「已 N 秒 /」。 */
+export function routeStatus(phase: Transfer['phase'] | undefined, route: SwitchRoute | undefined, now: number): string {
+  if (!route || (phase !== 'connecting' && phase !== 'handover')) return ''
+  const secs = Math.max(0, Math.floor((now - route.起) / 1000))
+  const about = (x: string) => (secs >= 5 ? `已 ${secs} 秒 / ` : '') + `约 ${x} 秒`
+  if (phase === 'connecting' || route.阶段 === 'connecting') return '检查登录 · ' + about('2～6')
+  if (route.路线 === 2) return '对话很短，马上好'
+  if (route.路线 === 5 || route.约 === undefined) return '马上好'
+  return (route.路线 === 3 && route.写 ? `改由 ${BRAIN_NAMES[route.写]} 整理` : `${route.轮数} 轮对话`) + ' · ' + about(String(route.约))
+}
+
+function useTicking(on: boolean): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!on) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [on])
+  return now
 }

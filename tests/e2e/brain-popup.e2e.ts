@@ -189,7 +189,8 @@ test('Codex 没有旧会话号，长对话换到 Antigravity 时通知并交本�
   const handovers = await page.evaluateHandle(() => {
     const received: string[] = []
     window.crewdeck.onLive(event => {
-      if (event.t === 'handover') received.push(event.员工)
+      // #118：点切换时先推一次「连接」阶段的路线，交接阶段再推一次；这里只数交接阶段
+      if (event.t === 'handover' && event.路线?.阶段 !== 'connecting') received.push(`${event.员工}:${event.路线?.中间}`)
     })
     return received
   })
@@ -198,7 +199,7 @@ test('Codex 没有旧会话号，长对话换到 Antigravity 时通知并交本�
   await button('切换到 Antigravity').click()
   await expect(pop).toBeHidden()
   await expect(menu).toContainText('Antigravity')
-  expect(await handovers.jsonValue()).toEqual(['演练员工'])
+  expect(await handovers.jsonValue()).toEqual(['演练员工:整理交接摘要'])
   expect(app.fake.read().filter(e => e.类 === '交接代写')).toHaveLength(0)
   await expect(input).toHaveValue('这是一段草稿')
   await expect(page.locator('.handoff-card')).toContainText('这次用的是简版交接')

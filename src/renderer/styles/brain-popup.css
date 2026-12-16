@@ -80,9 +80,9 @@
 .brain-actions .btn.pri:disabled { opacity: .55; }
 .brain-pop:has(.brain-progress) .btn.pri { background: var(--accent-press); opacity: 1; }
 .brain-progress { display: flex; gap: 6px; font-size: 11.5px; }
-.brain-progress span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-.brain-progress span:not(:last-child) { flex: 1; }
-.brain-progress span:not(:last-child)::after { content: ''; height: 1px; background: var(--border); flex: 1; }
+.brain-progress span { display: flex; align-items: center; gap: 5px; white-space: nowrap; flex: none; }
+/* #118 R11：三步文字不伸缩，两条连线各自伸缩、最少 8px（最长的名字组合也不会把线挤没） */
+.brain-progress .ln { flex: 1; min-width: 8px; height: 1px; background: var(--border); align-self: center; }
 .brain-progress span::before { content: ''; width: 6px; height: 6px; border: 1.5px solid var(--focus); border-radius: 50%; }
 .brain-progress .done { color: var(--accent); }
 .brain-progress .done::before { background: var(--accent); border-color: var(--accent); }

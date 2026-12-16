@@ -12,6 +12,7 @@ import type { WatchProcess } from '../tasks/processes'
 import { composeText, isRealImage, type AttachFile } from './attach'
 import type { BrainSetting } from '../employees/brain-settings'
 import type { MessageChoice } from '../../shared/types'
+import { cachedLogin, loginTicket, rememberLogin } from './wait'
 
 // Codex 接头：起你电脑上的 `codex app-server`（官方给外面的壳留的正门），一行一条 JSON-RPC。
 // 不中转、不碰登录令牌；确认原样转出去，等你答了才回。
@@ -134,9 +135,13 @@ export class CodexBrain implements Brain {
     })
     await this.call('initialize', { clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }, capabilities: null })
     this.write({ method: 'initialized', params: {} })
-    let 登录 = '不知道'
-    let 计费: BrainInfo['计费'] = '不知道'
-    try {
+    // R6：10 分钟内查到过已登录，仍做 initialize，只跳过查版本和 account/read；查之前先领号，中途被清掉就不写回
+    const ticket = loginTicket('codex', this.program)
+    this.emit({ t: 'wake', 步: 'wake', 好: true })
+    const known = cachedLogin('codex', this.program)
+    let 登录 = known?.登录 ?? '不知道'
+    let 计费: BrainInfo['计费'] = known?.计费 ?? '不知道'
+    if (!known) try {
       const r = await this.call<{ account?: { type?: string; planType?: string } | null; requiresOpenaiAuth?: boolean }>('account/read', {})
       if (r.account?.type === 'chatgpt') {
         登录 = `ChatGPT 订阅${r.account.planType ? `（${r.account.planType}）` : ''}`
@@ -148,10 +153,12 @@ export class CodexBrain implements Brain {
     } catch {
       // 查不到就写不知道
     }
+    this.emit({ t: 'wake', 步: 'login', 好: true }) // R1a：account/read 回来就勾「检查登录」，列模型、查版本不算
     // 能选的模型和各自的思考等级（藏起来的不列）；列不出来就不给选（照它自己的设置）
     const models = await this.listModels()
     if (models) this.commitModels(models)
-    this.infoCache = { 脑: 'codex', 程序: this.program, 版本: await this.version(), 登录, 计费, ...(models ? { 可选模型: models.可选模型 } : {}) }
+    this.infoCache = { 脑: 'codex', 程序: this.program, 版本: known?.版本 ?? await this.version(), 登录, 计费, ...(models ? { 可选模型: models.可选模型 } : {}) }
+    if (!known && 计费 !== '不知道' && this.infoCache.版本 !== '不知道') rememberLogin('codex', this.program, this.infoCache, ticket)
     return this.infoCache
   }
 
@@ -266,6 +273,7 @@ export class CodexBrain implements Brain {
       })
     }
     this.threadId = r.thread.id
+    this.emit({ t: 'wake', 步: 'session', 好: true }) // R1a：thread/start、thread/resume 回来就进「在想」（读默认设置算在在想里）
     this.cwd = o.cwd
     this.pick = o
     this.applied = { model: asString(r.model), effort: asString(r.reasoningEffort) }

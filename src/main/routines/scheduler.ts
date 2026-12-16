@@ -1,11 +1,12 @@
 import { connectivity } from '../connectivity'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { LogEntry, RoutineItem } from '../../shared/types'
-import { rootKey, type Place } from '../paths'
-import { readInside } from '../employees/writer'
+import { employeeDirOf, rootKey, type Place } from '../paths'
+import { readInside, safePath } from '../employees/writer'
 import { redact } from '../conversation/redact'
-import { latestSlot, parseRoutines, type Routine } from './parse'
+import { latestSlot, parseRoutines, withoutRoutine, type Routine } from './parse'
 
 // 例行任务的调度：Crewdeck 主进程自己看时间（关窗口照跑），每个员工每条开着的例行任务到点就替你给它发一句话。
 // 状态记在 Crewdeck 自己的状态目录里（处理到哪、停用的、排着的队、正在跑的），不写员工文件夹、不写员工.json。
@@ -64,8 +65,12 @@ function writeAll(place: Place, all: All): void {
   fs.mkdirSync(place.state, { recursive: true })
   const target = path.join(place.state, STATE_FILE)
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(all, null, 2))
-  fs.renameSync(tmp, target)
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(all, null, 2))
+    fs.renameSync(tmp, target)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
 }
 
 function empState(place: Place, id: string): EmpState {
@@ -209,6 +214,54 @@ export class Routines {
     if (connectivity.blocked) this.d.changed?.(id)
   }
 
+  /** 确认时重新认行。同指纹的另一行还在时，它仍要沿用原来的开关和进度。 */
+  remove(id: string, taskId: unknown) {
+    if (typeof taskId !== 'string' || !/^[0-9a-f]{10}$/.test(taskId)) throw new Error('例行任务编号不对')
+    const { place } = this.d
+    const dir = employeeDirOf(place, id)
+    const file = safePath(dir, ROUTINE_FILE)
+    const result = (deleted: boolean) => ({ deleted, list: listRoutines(place, id, dir) })
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) return result(false)
+    if (!stat.isFile()) throw new Error('例行任务.md 不是普通文件')
+    const bytes = fs.readFileSync(file)
+    const text = bytes.toString('utf8')
+    if (!bytes.equals(Buffer.from(text))) throw new Error('例行任务.md 不是有效的 UTF-8 文本')
+    const next = withoutRoutine(text, taskId)
+    if (next === undefined) return result(false)
+    if (!(stat.mode & 0o222)) throw new Error('例行任务.md 写不进去（文件被设成了只读）')
+    fs.accessSync(file, fs.constants.W_OK)
+
+    const tmp = file + '.' + randomUUID() + '.tmp'
+    const before = empState(place, id)
+    const st = structuredClone(before)
+    if (!parseRoutines(next).some(r => r.id === taskId)) {
+      delete st.处理到[taskId]
+      st.停用 = st.停用.filter(x => x !== taskId)
+      st.队列 = st.队列.filter(q => q.id !== taskId)
+      if (st.正在跑?.id === taskId) delete st.正在跑
+    }
+    const changed = JSON.stringify(st) !== JSON.stringify(before)
+    try {
+      fs.writeFileSync(tmp, next, { flag: 'wx', mode: stat.mode & 0o777 })
+      // 先保存可回退的状态，写不进去时员工原件还在。最后检查员工是否又改过文件。
+      if (changed) saveEmp(place, id, st)
+      try {
+        if (!fs.lstatSync(file).isFile() || !fs.readFileSync(file).equals(bytes)) {
+          throw new Error('员工刚改过例行任务')
+        }
+        fs.renameSync(tmp, file)
+      } catch (err) {
+        if (changed) saveEmp(place, id, before)
+        throw err
+      }
+    } finally {
+      fs.rmSync(tmp, { force: true })
+    }
+    if (connectivity.blocked && changed) this.d.changed?.(id)
+    return result(true)
+  }
+
   pending(id: string) {
     return empState(this.d.place, id).队列.length > 0
   }
@@ -292,6 +345,7 @@ export class Routines {
       }
       // 发的这段时间你可能点了开关、员工又排进了新的队：重读最新的，只改这一条的结果，不拿旧的盖上去
       const cur = empState(this.d.place, id)
+      if (cur.正在跑?.id !== item.id || cur.正在跑.时刻 !== item.时刻) return // 发送期间已删除
       cur.队列 = cur.队列.filter((q) => q.id !== item.id)
       if (failed !== undefined) {
         delete cur.正在跑

@@ -17,7 +17,7 @@ import * as service from './service'
 import { evidenceVersion, findClone, isClone, listClones } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
 import { employeeEnvironment } from './employees/environment'
-import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type TextResult } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type SwitchRoute, type TextResult } from '../shared/types'
 import { imageTarget, isLinkedImage } from './open-image'
 import { sniffImage } from './brains/attach'
 import { isViewable, NOT_THERE, readTextFile, resolveOpenLink, resolveTextHref, versionOf } from './viewer'
@@ -36,7 +36,7 @@ import { ClaudeBrain } from './brains/claude'
 import { dropZCodeState } from './cleanup'
 import fs from 'node:fs'
 import os from 'node:os'
-import { brainEnv, locateProgram } from './brains/locate'
+import { brainEnv, initBrainEnv, locateProgram } from './brains/locate'
 import { BrainAccess } from './brains/access'
 import { BrainRefresh } from './brains/refresh'
 import { ClaudeModels } from './brains/claude-models'
@@ -181,7 +181,7 @@ if (!app.requestSingleInstanceLock()) {
     const report = console[method].bind(console)
     console[method] = (...args) => report(maskKeys(format(...args)))
   }
-  void keys.load().then(() => start(keys))
+  void Promise.all([keys.load(), TEST ? undefined : initBrainEnv()]).then(() => start(keys))
 }
 
 /** 窗口底色（设计规范的 --win）：浅色 #f5f3ee，深色 #17181a。 */
@@ -589,8 +589,7 @@ function start(keys: ApiKeys): void {
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟、手动看一遍（__crewdeckTickRoutines）
   const routines = new Routines({
-    place, changed: sendTraySoon,
-    now: clock,
+    place, changed: sendTraySoon, now: clock,
     employees: () => {
       try {
         return listEmployees(place)
@@ -705,7 +704,6 @@ function start(keys: ApiKeys): void {
     }
     // 照带话那边真在干的算（文件夹刚被挪走的也算）
     const childBusy = tasks.busy()
-    const cleaning = taskRunner.cleaning()
     const busy = [...new Set([...relay.busy(), ...childBusy])]
     // Update restart has already checked the same live work and obtained confirmation if needed.
     if (busy.length && !updater.isRestarting()) {
@@ -725,19 +723,17 @@ function start(keys: ApiKeys): void {
     clearInterval(versionTimer)
     clearInterval(stuckReminderTimer)
     const commandsStopped = tasks.stopTaking()
-    relay.shutdown()
+    const brainsStopped = relay.shutdown()
     usage.stop()
     usagePage.stop()
     stopQuotaChildren()
-    // 上一次异常退出留下的帮手还在收：等收完再走，别刚重开就退出、把孤儿留在机器上
-    if (childBusy.length || cleaning) {
-      ev.preventDefault()
-      closing = true
-      void Promise.allSettled([commandsStopped, taskRunner.shutdown()]).finally(() => {
-        closing = false
-        app.quit()
-      })
-    }
+    // 空闲员工也可能有预热进程。等主对话、后台活和上次异常退出的残留都收过再退出。
+    ev.preventDefault()
+    closing = true
+    void Promise.allSettled([commandsStopped, brainsStopped, taskRunner.shutdown()]).finally(() => {
+      closing = false
+      app.quit()
+    })
   })
   app.on('will-quit', () => updater.installOnQuit())
   app.on('activate', () => showWindow())
@@ -984,9 +980,9 @@ function start(keys: ApiKeys): void {
     if (connections.has(employee)) throw new Error('正在换大脑')
     const connection = typeof request === 'string' ? {
       request, controller: new AbortController(),
-      handover() {
-        connections.delete(employee)
-        send({ t: 'handover', 员工: employee, request })
+      handover(路线?: SwitchRoute) { // #118：connecting 只报走哪条路，交接阶段起就不能再取消
+        if (路线?.阶段 !== 'connecting') connections.delete(employee)
+        send({ t: 'handover', 员工: employee, request, ...(路线 ? { 路线 } : {}) })
       }
     } : undefined
     if (connection) connections.set(employee, connection)
@@ -1018,7 +1014,7 @@ function start(keys: ApiKeys): void {
   const providerVersion = () => new Promise<string | undefined>((resolve) => {
     const program = providerProgram()
     if (!program) return resolve(undefined)
-    execFile(program, ['--version'], { timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
+    execFile(program, ['--version'], { env: brainEnv(), timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
   })
   const providerList = () => ({
     providers: PROVIDER_IDS.map((id) => {
@@ -1046,7 +1042,7 @@ function start(keys: ApiKeys): void {
       await retestProvider({
         program,
         store: providerStore,
-        baseEnv: process.env,
+        baseEnv: brainEnv(),
         configDir: path.join(providerStore.home, 'claude-home'),
         cwd: place.root,
         providerId: id,
@@ -1135,7 +1131,7 @@ function start(keys: ApiKeys): void {
     await testModel({
       program,
       store: providerStore,
-      baseEnv: process.env,
+      baseEnv: brainEnv(),
       configDir: path.join(providerStore.home, 'claude-home'),
       cwd: place.root,
       providerId: id,
@@ -1236,6 +1232,7 @@ function start(keys: ApiKeys): void {
     notifier.forget('演练员工') // 以前删掉过的演练员工留下的点不接给新的
     return withTaskCounts(service.createDemo(place, TEMPLATES))
   })
+  handle('crewdeck:delete-routine', (id, 任务) => routines.remove(String(id), 任务))
   handle('crewdeck:set-routine', (id, 任务, 开着) => service.setRoutine(place, routines, String(id), 任务, 开着))
   handle('crewdeck:remove', async (id, confirmed) => {
     service.assertRemovable(place, String(id))
@@ -1461,7 +1458,7 @@ function start(keys: ApiKeys): void {
   const sidebar = new SidebarState(place, pageOpened)
   handle('crewdeck:sidebar', (id) => sidebar.read(String(id), relay))
   if (TEST) app.setActivationPolicy('accessory')
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     void updater.start()
     protocol.handle('crewdeck', (req) => {
       const url = new URL(req.url)
@@ -1493,7 +1490,8 @@ function start(keys: ApiKeys): void {
         void draftWatch.check()
         if (!TEST) checkStuckTasks()
       })
-      relay.startup()
+      await relay.startup()
+      if (quitting) return
       // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
       setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
       // 问 Claude Code 能选哪些模型（起一个不发话的它，几秒）：放后台

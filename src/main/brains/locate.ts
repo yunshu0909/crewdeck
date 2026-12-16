@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,11 +27,71 @@ export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out
 }
 
-/** 从桌面打开的应用拿到的 PATH 很短，补上常见的安装位置。 */
+const locales = ['LANG', 'LC_ALL', 'LC_CTYPE'] as const
+let loginDirs: string[] = []
+const loginLocale: NodeJS.ProcessEnv = {}
+let initialized: Promise<void> | undefined
+
+/** 主进程启动时读一次。只向登录 shell 要四个字段，不把它的其他变量带回来，也不改 process.env。 */
+export function initBrainEnv(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  return initialized ??= readLoginEnv(env).catch(() => undefined)
+}
+
+function readLoginEnv(env: NodeJS.ProcessEnv): Promise<void> {
+  return new Promise(resolve => {
+    // 给定时器调度和清理留 50 ms，整个等待预算为 2500 ms。
+    const deadline = performance.now() + 2500 - 50
+    const shell = env.SHELL || os.userInfo().shell || '/bin/zsh'
+    if (!path.isAbsolute(shell)) return resolve()
+    const base: NodeJS.ProcessEnv = { SHELL: shell }
+    for (const key of ['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'ZDOTDIR', 'PATH', ...locales]) base[key] = env[key]
+    // -i 同时加载 .zshrc。用 NUL 分隔，忽略启动脚本打印的欢迎语，路径可以有空格或换行。
+    const command = String.raw`exec /usr/bin/printf '\000%s\000%s\000%s\000%s\000' "$PATH" "$LANG" "$LC_ALL" "$LC_CTYPE"`
+    const child = spawn(shell, ['-ilc', command], {
+      cwd: env.HOME, env: base, detached: true, stdio: ['ignore', 'pipe', 'ignore']
+    })
+    let output = ''
+    let done = false
+    // 登录脚本起的后台命令可能继续运行，成功和失败时都收掉整个进程组。
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      process.off('exit', finish)
+      if (child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch { /* 已退出 */ }
+      }
+      child.stdout.destroy()
+      resolve()
+    }
+    const timer = setTimeout(finish, deadline - performance.now())
+    process.once('exit', finish)
+    child.once('error', finish)
+    child.once('close', finish)
+    child.stdout.once('error', finish)
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (done) return
+      output += chunk
+      if (output.length > 65536 || performance.now() > deadline) return finish()
+      // 后台命令可能一直占着输出管道。四个字段收齐就用，不等 close。
+      const parts = output.split('\0')
+      if (parts.length !== 6 || parts[5] !== '') return
+      // 不引入相对目录，避免切到员工工作目录后执行同名文件。
+      loginDirs = parts[1]!.split(':').filter(dir => path.isAbsolute(dir))
+      locales.forEach((key, i) => {
+        const value = parts[i + 2]
+        if (value) loginLocale[key] = value
+      })
+      finish()
+    })
+  })
+}
+
+/** 登录环境优先，再沿用应用环境，最后补常见安装位置。 */
 export function searchDirs(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
   const fromPath = (env.PATH ?? '').split(':').filter(Boolean)
   const common = ['/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local/bin'), path.join(home, '.npm-global/bin'), path.join(home, '.bun/bin'), path.join(home, '.volta/bin'), path.join(home, 'bin'), '/usr/bin', '/bin']
-  return [...new Set([...fromPath, ...common])]
+  return [...new Set([...loginDirs, ...fromPath, ...common])]
 }
 
 function isExecutable(p: string): boolean {
@@ -64,5 +125,7 @@ export function locateProgram(name: string, env: NodeJS.ProcessEnv = process.env
 export function brainEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out = cleanEnv(env)
   out.PATH = searchDirs(env).join(':')
+  Object.assign(out, loginLocale)
+  if (!locales.some(key => out[key])) out.LANG = 'en_US.UTF-8'
   return out
 }

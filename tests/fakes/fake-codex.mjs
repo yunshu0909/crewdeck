@@ -117,6 +117,8 @@ function runTurn(turnId, text) {
   current = { turnId, cancelled: false }
   note('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } })
   if (cancelled.has(turnId)) return endTurn(turnId, 'interrupted')
+  // FAKE_BRAIN_HOLD=1：每一轮都先不说话（演「在想」那一刻），等叫停
+  if (process.env.FAKE_BRAIN_HOLD === '1') return
   // 草稿检查的自动提醒：按测试设置真的动一下草稿（模拟总管改好 / 改了但还没过）
   if (text.includes('【Crewdeck 自动检查】')) {
     const fix = process.env.FAKE_BRAIN_FIX_DRAFT
@@ -485,6 +487,8 @@ rl.on('line', (line) => {
       initialized = true
       return
     case 'model/list':
+      // FAKE_CODEX_MODELS_DELAY：列模型晚这么多毫秒才回（等待行不能把这段算成「检查登录」）
+      if (Number(process.env.FAKE_CODEX_MODELS_DELAY) && !m.delayed) return void setTimeout(() => rl.emit('line', JSON.stringify({ ...m, delayed: true })), Number(process.env.FAKE_CODEX_MODELS_DELAY))
       if (!recordedSession) {
         recordedSession = true
         log({ 类: '会话进程' })
@@ -528,6 +532,8 @@ rl.on('line', (line) => {
       }
       return reply(m.id, { thread: { id: threadId, model: threadModel, reasoningEffort: threadEffort } })
     case 'account/read':
+      // FAKE_CODEX_ACCOUNT_DELAY：查账号晚这么多毫秒才回（演「检查登录」那一步）
+      if (Number(process.env.FAKE_CODEX_ACCOUNT_DELAY) && !m.delayed) return void setTimeout(() => rl.emit('line', JSON.stringify({ ...m, delayed: true })), Number(process.env.FAKE_CODEX_ACCOUNT_DELAY))
       // 测「大脑没登录」：FAKE_CODEX_LOGGED_OUT=1 时说没登录
       if (process.env.FAKE_CODEX_LOGGED_OUT === '1' || (process.env.FAKE_CODEX_LOGGED_OUT_FILE && fs.existsSync(process.env.FAKE_CODEX_LOGGED_OUT_FILE))) return reply(m.id, { account: null, requiresOpenaiAuth: true })
       // 测「换成 API Key」：官方回一个不是 chatgpt 的账号
@@ -555,6 +561,8 @@ rl.on('line', (line) => {
     }
     case 'thread/start':
     case 'thread/resume': {
+      // FAKE_CODEX_START_DELAY：开会话、接会话晚这么多毫秒才回（回执到了才进「在想」）
+      if (Number(process.env.FAKE_CODEX_START_DELAY) && !m.delayed && !m.params?.ephemeral) return void setTimeout(() => rl.emit('line', JSON.stringify({ ...m, delayed: true })), Number(process.env.FAKE_CODEX_START_DELAY))
       log({ 类: m.method === 'thread/start' ? '开会话' : '接会话', 参数: m.params })
       // 测「接会话还没回来就点停下」：把回复拖一会儿（阻塞这个假进程，主进程仍收得到停下）
       if (m.method === 'thread/resume' && process.env.FAKE_CODEX_SLOW_RESUME === '1') {

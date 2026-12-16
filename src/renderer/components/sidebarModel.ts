@@ -72,9 +72,11 @@ export function shortDuration(ms: number | undefined): string {
 }
 
 /** 在忙那一行的第二行：在做哪件事（第一件后台活，没有就是主对话在干活）和一共几件。不在忙返回 undefined。 */
-export function doingLine(e: EmployeeSummary): { what: string; count: number } | undefined {
+export function doingLine(e: EmployeeSummary): { what: string; count: number; 在想?: boolean } | undefined {
   const count = Number(working(e)) + (e.后台在做?.length ?? 0)
   if (!count) return undefined
+  // #118 R1c：主对话走到「在想」、还没见字时，副标题同步写「在想」
+  if (!e.后台在做?.length && working(e) && e.在想) return { what: '在想', count, 在想: true }
   return { what: e.后台在做?.[0] ?? '正在干活', count }
 }
 

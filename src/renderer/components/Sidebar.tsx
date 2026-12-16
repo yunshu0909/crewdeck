@@ -251,7 +251,7 @@ export function Sidebar(props: {
           {doing && (
             <span className="doing">
               {/* 满两小时变橙：跟着右边时长一起变，样式里看 .busy-meta.long */}
-              <b>在做</b>
+              {!doing.在想 && <b>在做</b>}
               <span className="doing-what">{doing.what}</span>
               {doing.count > 1 && <span className="doing-more">等 {doing.count} 件</span>}
             </span>

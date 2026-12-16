@@ -20,6 +20,8 @@ if (PIDS && !process.argv.includes('--version') && !process.argv.includes('--no-
 }
 
 if (process.argv.includes('--version')) {
+  // FAKE_DSH_VERSION_DELAY：查版本慢（「叫醒」在 initialize 回来时就该打勾，不等它）
+  if (Number(process.env.FAKE_DSH_VERSION_DELAY)) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_DSH_VERSION_DELAY)))
   console.log('0.0.0-fake-dsh')
   process.exit(0)
 }

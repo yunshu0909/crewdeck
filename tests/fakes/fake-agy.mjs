@@ -344,7 +344,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   try {
     const result = h(m.params ?? {})
     if (result === undefined) return // 故意不回
-    out({ id: m.id, result })
+    // FAKE_AGY_NEW_DELAY：开会话晚这么多毫秒才回（演换大脑时「连接」那一步）
+    const delay = m.method === 'session/new' ? Number(process.env.FAKE_AGY_NEW_DELAY) || 0 : 0
+    if (delay) setTimeout(() => out({ id: m.id, result }), delay)
+    else out({ id: m.id, result })
   } catch (e) {
     out({ id: m.id, error: e.code ? e : { code: -32603, message: String(e?.message ?? e) } })
   }

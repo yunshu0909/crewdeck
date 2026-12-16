@@ -7,6 +7,7 @@ import path from 'node:path'
 import { readProtocolLines } from '../lines'
 import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
+import { cachedLogin, forgetLogin, loginTicket, rememberLogin } from './wait'
 import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
@@ -37,6 +38,8 @@ const missingSession = (message: string) => /No conversation found with session 
 // 卡上最多给你看多少字（看不全的只能拒绝）：员工常要新建几百行的文件，放到 6 万字
 const DIFF_LIMIT = 60000
 const RESUME_WAIT_MS = 2000
+// 预热等它准备好（system/init）最多等多久；等不到不算失败，发话时照常用这个进程。
+const PREWARM_WAIT_MS = 30000
 
 let instanceSeq = 0
 
@@ -82,6 +85,17 @@ export class ClaudeBrain implements Brain {
   private resumeReply?: (error?: Error) => void
   private resumeZeroTurns = false
   private stderrTail = ''
+  /** 选中员工时预先起好的会话进程（#118 R5）：key 是起它用的说明、交接、工作目录和接哪段会话。 */
+  private warm?: { key: string; proc: ChildProcessWithoutNullStreams; sessionId: string; resumeRequested: boolean }
+  private warming?: Promise<void>
+  private spawning?: Promise<void>
+  /** --resume 已发起，等首次初始化或读设置回执。旧版可能要发话才报 init。 */
+  private resumeCheck?: Promise<boolean>
+  private onInit?: () => void
+  /** 换下来、还没确认退出的进程（应用退出时直接强关）。 */
+  private retiring = new Set<ChildProcessWithoutNullStreams>()
+  /** 预热接回时确认找不到的原会话号。 */
+  private missingResume?: string
 
   private verifyingProvider = false
   private providerId?: ProviderId
@@ -130,13 +144,19 @@ export class ClaudeBrain implements Brain {
   /** 看程序、版本、登录方式（不起会话、不花额度）。登录状态只取登没登录、怎么登录的、订阅档次；邮箱、组织不读不存。 */
   async open(): Promise<BrainInfo> {
     if (this.infoCache) return this.infoCache
+    // R6：10 分钟内查到过已登录，不再起 --version 和 auth status 两个子进程
+    const ticket = loginTicket('claude', this.program)
+    const known = cachedLogin('claude', this.program)
+    if (known) return (this.infoCache = { 脑: 'claude', 程序: this.program, ...known })
     const version = (await this.run(['--version']))?.trim() || '不知道'
     let 登录 = '没登录'
     let 计费: BrainInfo['计费'] = '订阅'
+    let loggedIn = false
     const raw = await this.run(['auth', 'status', '--json'])
     try {
       const o = JSON.parse(raw ?? '') as { loggedIn?: unknown; authMethod?: unknown; subscriptionType?: unknown }
       if (o.loggedIn === true) {
+        loggedIn = true
         if (o.authMethod === 'claude.ai') {
           登录 = `claude.ai 订阅${typeof o.subscriptionType === 'string' && /^[\w-]{1,20}$/.test(o.subscriptionType) ? `（${o.subscriptionType}）` : ''}`
           计费 = '订阅'
@@ -153,7 +173,94 @@ export class ClaudeBrain implements Brain {
       登录 = '没登录'
     }
     this.infoCache = { 脑: 'claude', 程序: this.program, 版本: version, 登录, 计费 }
+    if (loggedIn && version !== '不知道') rememberLogin('claude', this.program, this.infoCache, ticket)
     return this.infoCache
+  }
+
+  /** 起会话进程的参数里，除了会话号以外的部分：对得上才能直接用预热的进程。 */
+  private warmKey(args: string[]): string {
+    return JSON.stringify([this.cwd, args])
+  }
+
+  /** #118 R5：选中员工时起好会话进程，发一次读设置的控制请求（不发话、不花额度），等到 system/init。 */
+  prewarm(o: StartOptions): Promise<void> {
+    if (this.warming) return this.warming
+    if (this.sessionId || this.warm || this.closed || parsePick(o.模型) || o.requireResume || o.confirmResume || o.prepareHandoffIfNew) return Promise.resolve()
+    let spawned!: () => void
+    this.spawning = new Promise<void>((resolve) => { spawned = resolve })
+    const run = (async () => {
+      let p: ChildProcessWithoutNullStreams
+      try {
+        if (!this.infoCache) await this.open()
+        const join = (h?: string) => (h ? `${o.instructions}\n\n${h}` : o.instructions)
+        const handoff = o.resume ? o.handoffPending : await freshHandoff(o)
+        if (this.closed || this.sessionId || this.proc) return
+        this.cwd = o.cwd
+        const id = o.resume ?? crypto.randomUUID()
+        const base = this.baseArgs(join(handoff))
+        const args = o.resume ? [...base, '--resume', id] : base
+        this.missingResume = undefined
+        this.seenInit = false
+        p = this.spawnWith(o.resume ? args : [...base, '--session-id', id])
+        this.attach(p)
+        this.warm = { key: this.warmKey(args), proc: p, sessionId: id, resumeRequested: !!o.resume }
+        this.emit({ t: 'wake', 步: 'session', 好: false })
+      } finally {
+        spawned() // 发话只等进程起来，不等它准备好：准备好之前「准备对话」这一步照真实信号打勾
+      }
+      const init = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, PREWARM_WAIT_MS)
+        this.onInit = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      const settings = this.control({ subtype: 'get_settings' }, PREWARM_WAIT_MS).then(() => true, () => false)
+      if (o.resume) this.resumeCheck = Promise.race([settings, init.then(() => this.seenInit)])
+      await settings
+      if (!this.seenInit && this.warm?.proc === p) await init
+      if (this.warm?.proc !== p) this.onInit = undefined
+    })()
+    this.warming = run.finally(() => {
+      this.warming = undefined
+      this.spawning = undefined
+    })
+    return this.warming
+  }
+
+  /** 拿出预热的进程：对得上就接着用，对不上就关掉（发话前大脑、供应商或待交接内容变了，按新设置重开）。 */
+  private adoptWarm(key: string | undefined): { sessionId: string; resumed: boolean } | undefined {
+    const warm = this.warm
+    this.warm = undefined
+    this.resumeCheck = undefined
+    this.onInit?.()
+    this.onInit = undefined
+    if (!warm) return undefined
+    if (key !== undefined && warm.key === key && this.proc === warm.proc && !this.exited) {
+      return { sessionId: warm.sessionId, resumed: warm.resumeRequested }
+    }
+    if (this.proc === warm.proc) this.proc = undefined
+    this.seenInit = false
+    this.retire(warm.proc)
+    return undefined
+  }
+
+  /** 换下来的进程：先请它退出，2 秒还不退就强关；确认退出后才报，带话那层这时才从进程表里删掉它。 */
+  private retire(p: ChildProcessWithoutNullStreams): void {
+    const pid = p.pid
+    const gone = () => {
+      clearTimeout(force)
+      this.retiring.delete(p)
+      if (pid) this.emit({ t: 'process', exitedPid: pid })
+    }
+    const force = setTimeout(() => {
+      try { p.kill('SIGKILL') } catch { /* 已经退了 */ }
+    }, 2000)
+    force.unref()
+    this.retiring.add(p)
+    if (p.exitCode !== null || p.signalCode !== null) return gone()
+    p.once('exit', gone)
+    try { p.kill() } catch { /* 已经退了 */ }
   }
 
   private baseArgs(prompt: string): string[] {
@@ -190,9 +297,11 @@ export class ClaudeBrain implements Brain {
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
+    this.stderrTail = ''
     const p = spawn(this.program, args, { detached: !!this.watchProcess, cwd: this.cwd, env: this.spawnEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     this.watchProcess?.(p.pid, true)
     p.stderr.on('data', (d) => {
+      if (this.retiring.has(p)) return
       this.stderrTail = (this.stderrTail + String(d)).slice(-2000)
     })
     p.stdin.on('error', () => undefined)
@@ -203,6 +312,7 @@ export class ClaudeBrain implements Brain {
   private attach(p: ChildProcessWithoutNullStreams): void {
     this.proc = p
     this.exited = false
+    this.emit({ t: 'process' }) // #118 审核 1-1：进程一起来就登记进程号（强退后下次启动能回收）
     p.on('close', (code) => this.onExit(p, code))
     p.on('error', () => this.onExit(p, null))
     readProtocolLines(p.stdout, line => {
@@ -215,6 +325,7 @@ export class ClaudeBrain implements Brain {
   }
 
   async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
+    if (this.spawning) await this.spawning
     if (!this.infoCache) await this.open()
     this.cwd = o.cwd
     this.initialPick = o
@@ -239,19 +350,35 @@ export class ClaudeBrain implements Brain {
     this.effortOverridden = false
     this.applied = undefined
     this.effectiveModel = undefined
-    this.stderrTail = ''
     const join = (h?: string) => (h ? `${o.instructions}\n\n${h}` : o.instructions)
     if (o.resume && !this.providerId) {
+      const args = [...this.baseArgs(join(o.handoffPending)), '--resume', o.resume]
+      const key = this.warmKey(args)
+      // 接回尚未确认时保留预热归属。明确缺失由 onExit 记下，原话还没送出，沿用下面的新开和交接流程。
+      if (this.warm?.key === key && !this.seenInit) {
+        const ready = await this.resumeCheck
+        if (this.closed) throw new Error('Claude Code 关了')
+        if ((!this.warm || (!ready && !this.seenInit)) && this.missingResume !== o.resume) {
+          this.adoptWarm(undefined)
+          throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
+        }
+      }
+      const warm = this.adoptWarm(key)
+      if (warm?.resumed) return this.adopted(o, warm)
+      // 预热时已经确认找不到原会话：不再接一次，直接照原规则新开（必须接原会话的照样报接不上）
+      const known = this.missingResume === o.resume
+      this.missingResume = undefined
       // 带「接上次」起它：接不上的会马上报「No conversation found」并退出；两秒内没退出就是接上了
-      const p = this.spawnWith([...this.baseArgs(join(o.handoffPending)), '--resume', o.resume])
-      const gone = await new Promise<boolean>((resolve) => {
+      if (!known) this.emit({ t: 'wake', 步: 'session', 好: false })
+      const p = known ? undefined : this.spawnWith(args)
+      const gone = !p || await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), RESUME_WAIT_MS)
         p.once('close', () => {
           clearTimeout(timer)
           resolve(true)
         })
       })
-      if (!gone) {
+      if (!gone && p) {
         this.attach(p)
         this.resumed = true
         this.resumedFrom = o.resume
@@ -259,14 +386,28 @@ export class ClaudeBrain implements Brain {
         this.sessionId = o.resume
         return { sessionId: o.resume, resumed: true }
       }
-      if (!missingSession(this.stderrTail)) throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
+      if (!known && !missingSession(this.stderrTail)) throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
     }
     if (o.requireResume) throw new MissingResume('原来的会话接不上了')
+    const base = this.baseArgs(join(await freshHandoff(o)))
+    const warm = this.adoptWarm(target ? undefined : this.warmKey(base))
+    if (warm && !warm.resumed) return this.adopted(o, warm)
     const id = crypto.randomUUID()
-    this.attach(this.spawnWith([...this.baseArgs(join(await freshHandoff(o))), '--session-id', id]))
+    this.emit({ t: 'wake', 步: 'session', 好: false })
+    this.attach(this.spawnWith([...base, '--session-id', id]))
     if (target) await this.verifyProviderSession(target.providerId, target.modelName, o.思考)
     this.sessionId = id
     return { sessionId: id, resumed: false }
+  }
+
+  private adopted(o: StartOptions, warm: { sessionId: string; resumed: boolean }): { sessionId: string; resumed: boolean } {
+    this.sessionId = warm.sessionId
+    this.resumed = warm.resumed
+    if (warm.resumed) {
+      this.resumedFrom = warm.sessionId
+      this.confirmingResume = !!o.confirmResume
+    }
+    return { sessionId: warm.sessionId, resumed: warm.resumed }
   }
 
   private write(o: Json): void {
@@ -556,11 +697,10 @@ export class ClaudeBrain implements Brain {
     for (const finish of this.controls.values()) finish(new Error('Claude Code 关了'))
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Claude Code 关了' })
     this.asks.clear()
-    try {
-      this.proc?.kill()
-    } catch {
-      // 已经不在了
+    for (const old of this.retiring) {
+      try { old.kill('SIGKILL') } catch { /* 已经退了 */ }
     }
+    if (this.proc) this.retire(this.proc)
   }
 
   private unconfirmedResume(): Error {
@@ -571,6 +711,17 @@ export class ClaudeBrain implements Brain {
     if (this.proc !== p || this.exited) return
     this.exited = true
     for (const finish of this.controls.values()) finish(new Error('Claude Code 退出了'))
+    if (this.warm?.proc === p) {
+      // 预热的进程自己退了（比如原会话接不上）：不算这一轮出事，发话时重起；确认找不到原会话的记下，发话时直接照原规则新开
+      if (!this.closed) forgetLogin(this.id)
+      if (p.pid && (p.exitCode !== null || p.signalCode !== null)) this.emit({ t: 'process', exitedPid: p.pid })
+      if (this.warm.resumeRequested && !this.seenInit && missingSession(this.stderrTail)) this.missingResume = this.warm.sessionId
+      this.warm = undefined
+      this.proc = undefined
+      this.seenInit = false
+      this.onInit?.()
+      return
+    }
     if (this.verifyingProvider) return
     const lost = !!this.resumedFrom && !this.seenInit && missingSession(this.stderrTail)
     if (this.confirmingResume) {
@@ -605,6 +756,8 @@ export class ClaudeBrain implements Brain {
     }
     if (type === 'system' && m.subtype === 'init') {
       this.seenInit = true
+      this.onInit?.()
+      this.emit({ t: 'wake', 步: 'session', 好: true })
       this.confirmingResume = false
       this.resumeReply?.()
       // 起来了：之后它要问的（选择题、万一要确认的事）照常转给你。生效的权限模式照它报的，不拦（你的策略禁了全开，它就照策略问你）

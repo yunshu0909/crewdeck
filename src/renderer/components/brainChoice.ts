@@ -1,4 +1,4 @@
-import type { BrainId, SwitchOptions } from '../../shared/types'
+import type { BrainId, SwitchOptions, SwitchRoute } from '../../shared/types'
 
 export type Model = SwitchOptions['models'][number]
 export type Setting = SwitchOptions['setting']
@@ -45,6 +45,8 @@ export interface Transfer {
   phase: 'connecting' | 'handover' | 'done' | 'failed' | 'cancelled'
   error?: string
   retry?: boolean
+  /** #118：主进程报的这次走哪条路（中间那步的字、右上角的轮数和约几秒）。 */
+  路线?: SwitchRoute
 }
 
 export function candidate(d: Draft) {

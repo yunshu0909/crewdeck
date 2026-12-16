@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brainEnv, cleanEnv, locateProgram } from '../../src/main/brains/locate'
 import { buildInstructions } from '../../src/main/brains/instructions'
 import { clearSession, loadSession, saveSession } from '../../src/main/brains/sessions'
 import { MASK, redact, redactDeep } from '../../src/main/conversation/redact'
+import { until } from './brain-helpers'
 import { tempRoot } from './helpers'
 
 describe('找程序、干净环境、说明、会话号', () => {
@@ -113,5 +114,197 @@ describe('0.1 留下的：命令输出打码', () => {
     expect(r.split('\n').at(-1)).toBe('最后一行照留')
     expect(r.split('\n').at(-2)).toBe(line)
     expect((cpu.user + cpu.system) / 1000).toBeLessThan(3000)
+  })
+})
+
+describe('R12 从程序坞启动', () => {
+  it('没有任何编码设置时补 UTF-8，已有任一项时保留原值', () => {
+    expect(brainEnv({ PATH: '/usr/bin:/bin', LANG: '' }).LANG).toBe('en_US.UTF-8')
+    for (const name of ['LANG', 'LC_ALL', 'LC_CTYPE']) {
+      const env = brainEnv({ [name]: 'zh_CN.UTF-8' })
+      expect(env[name]).toBe('zh_CN.UTF-8')
+      if (name !== 'LANG') expect(env.LANG).toBeUndefined()
+    }
+  })
+  // 每次重载相当于重开 Crewdeck。只跑临时脚本，绝不加载本机的登录配置。
+  async function boot(profile: string) {
+    vi.resetModules()
+    const locate = await import('../../src/main/brains/locate')
+    const HOME = tempRoot()
+    const SHELL = path.join(HOME, 'login')
+    const env = { HOME, SHELL, PATH: '/usr/bin:/bin', PRIVATE_PARENT: 'local' }
+    fs.writeFileSync(SHELL, `#!/bin/sh
+echo called >> "$HOME/calls"
+[ "$1" = -ilc ] && [ -z "$PRIVATE_PARENT" ] || exit 1
+if read -r line; then exit 1; fi
+echo "欢迎登录"
+${profile}
+exec /bin/sh -c "$2"
+`, { mode: 0o755 })
+    const start = performance.now()
+    await Promise.all([locate.initBrainEnv(env), locate.initBrainEnv(env)])
+    return { ...locate, env, home: HOME, elapsed: performance.now() - start }
+  }
+
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('登录路径优先且去重，只取路径和编码，重复查找和启动也只读一次', async () => {
+    const app = await boot('export PATH="$HOME/带 空格:$HOME:/bin:$HOME::." LANG=zh_CN.UTF-8 HTTPS_PROXY=ignore EXTRA=ignore')
+    const { home, env } = app
+    const tool = path.join(home, 'only-in-login')
+    fs.writeFileSync(tool, '#!/bin/sh\n', { mode: 0o755 })
+    expect(app.locateProgram('only-in-login', env)).toBe(tool)
+    const child = app.brainEnv({ ...env, HTTPS_PROXY: 'original' })
+    expect(child.PATH!.split(':').slice(0, 5)).toEqual([home + '/带 空格', home, '/bin', '/usr/bin', '/opt/homebrew/bin'])
+    expect(child).toMatchObject({ LANG: 'zh_CN.UTF-8', HTTPS_PROXY: 'original' })
+    expect(child.EXTRA).toBeUndefined()
+    expect(app.brainEnv(child)).toEqual(child)
+    expect(env.PATH).toBe('/usr/bin:/bin')
+    await app.initBrainEnv(env)
+    expect(fs.readFileSync(home + '/calls', 'utf8')).toBe('called\n')
+  })
+
+  it('只设了 LC_CTYPE 时不覆盖，登录路径为空仍可找程序', async () => {
+    const app = await boot('export PATH="" LC_CTYPE=zh_CN.UTF-8')
+    const env = app.brainEnv(app.env)
+    expect(env.LC_CTYPE).toBe('zh_CN.UTF-8')
+    expect(env.LANG).toBeUndefined()
+    expect(env.PATH).toMatch(/^\/usr\/bin:\/bin:/)
+  })
+
+  it.each(['exit 1', 'echo PATH=/wrong; exit 0', 'printf "%70000s" x; export PATH=/wrong'])('登录失败、输出无效或过多时静默兜底 %s', async profile => {
+    const app = await boot(profile)
+    expect(app.brainEnv(app.env)).toMatchObject({ LANG: 'en_US.UTF-8', PATH: expect.stringMatching(/^\/usr\/bin:\/bin:\/opt\/homebrew\/bin:/) })
+  })
+
+  it('登录程序不存在时仍保留原路径和编码', async () => {
+    vi.resetModules()
+    const app = await import('../../src/main/brains/locate')
+    const env = { SHELL: tempRoot() + '/missing', PATH: '/bin', LC_ALL: 'zh_CN.UTF-8' }
+    await app.initBrainEnv(env)
+    expect(app.brainEnv(env)).toMatchObject({ PATH: expect.stringMatching(/^\/bin:/), LC_ALL: 'zh_CN.UTF-8' })
+  })
+
+  it.each(['/bin/sleep 5 &', '/bin/sleep 5 >/dev/null 2>&1 &'])('收到完整登录环境就返回并清理后台进程：%s', async command => {
+    const app = await boot(`export PATH="$HOME:$PATH" LANG=zh_CN.UTF-8
+${command}
+echo $! > "$HOME/sleep.pid"`)
+    const pid = Number(fs.readFileSync(app.home + '/sleep.pid', 'utf8'))
+    expect(pid).toBeGreaterThan(1)
+    try {
+      expect.soft(app.elapsed).toBeLessThan(2000)
+      const env = app.brainEnv(app.env)
+      expect.soft(env.PATH!.split(':')[0]).toBe(app.home)
+      expect.soft(env.LANG).toBe('zh_CN.UTF-8')
+      await vi.waitFor(() => {
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+      }, { timeout: 1000 })
+    } catch (error) {
+      // 即使回归测试失败，也不留下测试启动的 sleep。
+      try { process.kill(pid, 'SIGKILL') } catch { /* 已被收掉 */ }
+      throw error
+    }
+  })
+
+  it('登录脚本卡住时限时收掉，后续可直接运行假程序', async () => {
+    const app = await boot('echo $$ > "$HOME/pid"; trap "" TERM; /bin/sleep 10')
+    expect(app.elapsed).toBeLessThanOrEqual(2500)
+    const pid = Number(fs.readFileSync(app.home + '/pid', 'utf8'))
+    await until(() => {
+      try { process.kill(-pid, 0); return false } catch { return true }
+    }, 1000)
+    const { execFileSync } = await import('node:child_process')
+    const tool = app.home + '/tool'
+    fs.writeFileSync(tool, '#!/bin/sh\necho "$LANG:$PATH"\n', { mode: 0o755 })
+    expect(execFileSync(tool, { env: app.brainEnv(app.env), encoding: 'utf8' })).toMatch(/^en_US.UTF-8:\/usr\/bin:\/bin:/)
+  })
+
+  it('四家接头启动假会话、拉模型、写交接和查额度时都传入登录环境', async () => {
+    const { home, env } = await boot('export PATH="$HOME:$PATH" LANG=zh_CN.UTF-8')
+    const { ClaudeBrain } = await import('../../src/main/brains/claude')
+    const { CodexBrain } = await import('../../src/main/brains/codex')
+    const { AgyBrain } = await import('../../src/main/brains/agy')
+    const { DshBrain } = await import('../../src/main/brains/dsh')
+    const { askClaudeModels } = await import('../../src/main/brains/claude-models')
+    const { officialDraft } = await import('../../src/main/handoff/official')
+    const { queryAgy } = await import('../../src/main/quota/agy')
+    const { queryCodex } = await import('../../src/main/quota/codex')
+    const args = { ...env, FAKE_CLAUDE_LIST: '1', FAKE_MARK_DIR: home, CODEX_HOME: home, FAKE_AGY_SESSIONS: home + '/sessions' }
+    fs.symlinkSync(process.execPath, home + '/node')
+    for (const id of ['claude', 'codex', 'agy', 'dsh']) {
+      fs.symlinkSync(path.resolve('tests/fakes/fake-' + id + '.mjs'), home + '/' + id + '.mjs')
+      fs.writeFileSync(home + '/' + id, `#!/bin/sh
+case "$PATH:$LANG" in "$HOME:/usr/bin:/bin:"*:zh_CN.UTF-8) ;; *) exit 1 ;; esac
+echo "${id} $1" >> "$HOME/started"
+case "$*" in
+  *--safe-mode*) echo '{"result":"交接正常"}'; exit 0 ;;
+  'exec --json '*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"交接正常"}}'
+    echo '{"type":"turn.completed"}'; exit 0 ;;
+esac
+exec "$HOME/node" "$HOME/${id}.mjs" "$@"
+`, { mode: 0o755 })
+    }
+    const claude = home + '/claude'
+    const brains = [
+      new ClaudeBrain(claude, args), new CodexBrain(home + '/codex', args),
+      new AgyBrain(home + '/agy', args, { usage: home + '/usage' }),
+      new DshBrain(home + '/dsh', args, { home: home + '/dsh-home', patch: home + '/patch', credentials: home + '/fake' })
+    ]
+    for (const brain of brains) {
+      try {
+        await brain.open()
+        await brain.start({ cwd: home, instructions: '演练' })
+        // Claude 起新会话后立即返回，等假程序确认环境再关闭。
+        if (brain instanceof ClaudeBrain) await until(() => fs.readFileSync(home + '/started', 'utf8').includes('claude -p'))
+      } finally {
+        brain.close()
+      }
+    }
+    expect(await askClaudeModels(claude, args, home)).toBeInstanceOf(Array)
+    for (const id of ['claude', 'codex'] as const) {
+      expect(await officialDraft(id, home + '/' + id, args, '写交接', { cwd: home, setting: {} })).toBe('交接正常')
+    }
+    const opts = { timeoutMs: 5000, now: Date.now }
+    expect((await queryAgy(home + '/agy', args, opts)).状态).toBe('有数')
+    expect((await queryCodex(home + '/codex', args, opts)).状态).toBe('有数')
+    expect(fs.readFileSync(home + '/calls', 'utf8')).toBe('called\n')
+  })
+
+  it('设置页检测、升级、刷新版本都传入登录环境', async () => {
+    const { home } = await boot('export PATH="$HOME:$PATH" LANG=zh_CN.UTF-8')
+    const cli = home + '/claude'
+    fs.writeFileSync(cli, `#!/bin/sh
+case "$PATH:$LANG" in "$HOME:"*:zh_CN.UTF-8) ;; *) exit 1 ;; esac
+case "$1" in
+  auth) echo '{"loggedIn":true}' ;;
+  --version) if [ -e "$HOME/new" ]; then echo 2.0.0; else echo 1.0.0; fi ;;
+  update) : > "$HOME/new" ;;
+esac
+`, { mode: 0o755 })
+    fs.writeFileSync(home + '/latest', '{"claude":"2.0.0"}')
+    vi.stubEnv('HOME', home).stubEnv('CREWDECK_TEST', '1').stubEnv('CREWDECK_BRAIN_CLAUDE', cli)
+    vi.stubEnv('CREWDECK_TEST_RELEASES', home + '/latest')
+    const { BrainAccess } = await import('../../src/main/brains/access')
+    const { BrainRefresh } = await import('../../src/main/brains/refresh')
+    const refresh = new BrainRefresh()
+    refresh.check('claude')
+    expect(await refresh.available('claude')).toBe('1.0.0')
+    const access = new BrainAccess(refresh, () => false)
+    const row = () => access.snapshot().find(r => r.id === 'claude')!
+    access.snapshot('check', 'claude')
+    await until(() => !row().checking)
+    expect(row()).toMatchObject({ connection: '已连接', current: '1.0.0', latest: '2.0.0' })
+    access.snapshot('upgrade', 'claude')
+    await until(() => !row().upgrading)
+    expect(row().current).toBe('2.0.0')
+  })
+
+  it('主进程先初始化环境，第三方版本检查、手动测试和重测也沿用它', () => {
+    const main = fs.readFileSync('src/main/index.ts', 'utf8')
+    expect(main.match(/Promise\.all\(\[.*initBrainEnv\(\).*\]\)\.then\(\(\) => start\(keys\)\)/)).toBeTruthy()
+    expect(main.match(/execFile\(program, \['--version'\], \{ env: brainEnv\(\)/)).toBeTruthy()
+    for (const call of ['testModel', 'retestProvider']) {
+      expect(main.split('await ' + call + '({')[1]?.split('})')[0]).toContain('baseEnv: brainEnv()')
+    }
   })
 })

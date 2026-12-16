@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, onTestFailed } from 'vitest'
 import { ClaudeBrain } from '../../src/main/brains/claude'
+import { forgetLogin } from '../../src/main/brains/wait'
 import type { BrainEvent } from '../../src/main/brains/types'
 import { fakeEnv, until } from './brain-helpers'
 
@@ -63,6 +64,7 @@ describe('Claude Code 接头（假程序）', () => {
     brain = new ClaudeBrain(FAKE_CLAUDE, { ...fakeEnv().env, FAKE_CLAUDE_LOGIN: 'apikey' })
     expect(await brain.open()).toMatchObject({ 计费: '按量扣钱', 登录: expect.stringMatching(/钥匙/) })
     brain.close()
+    forgetLogin() // #118 R6：查到已登录会记 10 分钟；换登录方式后在设置里重测才重新查
     brain = new ClaudeBrain(FAKE_CLAUDE, { ...fakeEnv().env, FAKE_CLAUDE_LOGIN: 'none' })
     expect((await brain.open()).登录).toBe('没登录')
   })

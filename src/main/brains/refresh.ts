@@ -15,6 +15,17 @@ export function versionOf(output: string): string | undefined {
   return /\b\d+\.\d+\.\d+(?:[-+][\w.+-]+)?/.exec(output)?.[0]
 }
 
+/** 程序的完整指纹（真实路径 + 修改时间）；读不到就抛错。换版检查和 #118 的登录记忆共用这一份。 */
+export function programStamp(id: BrainId, program: string): string {
+  let stamp = fileStamp(program)
+  if (id === 'codex') {
+    // ChatGPT.app 的 Codex 入口是脚本，应用升级可能只换应用包内的可执行文件。
+    const target = path.resolve(path.dirname(fs.realpathSync(program)), '../CodexCLI.app/Contents/MacOS/codex')
+    if (fs.existsSync(target)) stamp += `\n${fileStamp(target)}`
+  }
+  return stamp
+}
+
 /** 每家 CLI 共用一次探测，员工各自比较自己已启动的版本。 */
 export class BrainRefresh {
   private known = new Map<BrainId, { stamp: string; version: string }>()
@@ -24,13 +35,7 @@ export class BrainRefresh {
     try {
       const program = locateProgram(id)
       if (!program) return undefined
-      let stamp = fileStamp(program)
-      if (id === 'codex') {
-        // ChatGPT.app 的 Codex 入口是脚本，应用升级可能只换应用包内的可执行文件。
-        const target = path.resolve(path.dirname(fs.realpathSync(program)), '../CodexCLI.app/Contents/MacOS/codex')
-        if (fs.existsSync(target)) stamp += `\n${fileStamp(target)}`
-      }
-      return { program, stamp }
+      return { program, stamp: programStamp(id, program) }
     } catch {
       return undefined
     }

@@ -143,14 +143,22 @@ async function firstStatus(page: Page, text: string) {
 
 test('首句和叫醒提示一起出现，接通后回到在想，第二句不再叫醒', async () => {
   const gate = file('延迟读设置')
-  L = await launch({ env: { FAKE_CODEX_CONFIG_DELAY_FILE: gate, FAKE_CODEX_CONFIG_DELAY: '1200' } })
+  L = await launch({ env: { FAKE_CODEX_START_DELAY: '1100', FAKE_CODEX_CONFIG_DELAY_FILE: gate, FAKE_CODEX_CONFIG_DELAY: '1200' } })
   const { page, fake } = L
   await page.getByRole('button', { name: '建演练员工' }).click()
-  expect(await firstStatus(page, '第一句慢慢说')).toBe('正在叫醒大脑')
+  // 预热已完成，回执前两处都是单行「正在干活」。thread/start 回来后，读默认设置期间一起进入「在想」。
+  await page.evaluate(() => window.crewdeck.runtime('演练员工'))
+  const side = page.locator('.row[data-emp="演练员工"] .doing-what')
+  expect(await firstStatus(page, '第一句慢慢说')).toBe('正在干活')
+  await expect(side).toHaveText('正在干活')
+  await expect(page.locator('.typing .wait-steps')).toHaveCount(0)
+  expect(fake.read().some(row => row.类 === '开会话')).toBe(false)
+  if (process.env.BW_EVIDENCE) await page.screenshot({ path: path.join(process.env.BW_EVIDENCE, 'codex-warm-opening.png') })
   await expect.poll(() => fake.read().some(row => row.类 === '读配置延迟')).toBe(true)
-  await expect(page.locator('.typing')).toHaveText('正在叫醒大脑')
-  expect(fake.read().some(row => row.类 === '一轮')).toBe(false)
+  await expect(side).toHaveText('在想')
   await expect(page.locator('.typing')).toHaveText('在想')
+  if (process.env.BW_EVIDENCE) await page.screenshot({ path: path.join(process.env.BW_EVIDENCE, 'codex-warm-thinking.png') })
+  expect(fake.read().some(row => row.类 === '一轮')).toBe(false)
   await expect(page.locator('.me')).toHaveCount(1)
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.locator('.typing')).toHaveCount(0)
@@ -160,7 +168,7 @@ test('首句和叫醒提示一起出现，接通后回到在想，第二句不�
   await page.getByRole('button', { name: '停下' }).click()
 })
 
-test('Claude 默认模型只写入原话还没回应时，保留叫醒提示', async () => {
+test('Claude 默认模型只写入原话还没回应时，停在「准备对话」这一步', async () => {
   const dir = tmp('claude-start')
   const launcher = path.join(dir, 'claude.mjs')
   const gate = path.join(dir, '等首答')
@@ -179,7 +187,9 @@ await import(${JSON.stringify(FAKE_CLAUDE)})
   try {
     await expect.poll(() => fs.existsSync(gate)).toBe(true)
     await expect(page.locator('.me')).toHaveText('请慢慢说')
-    expect(await page.locator('.typing').innerText()).toBe('正在叫醒大脑')
+    // #118：换大脑时已经叫醒、查过登录，只剩起会话进程（等 system/init）这一步
+    await expect(page.locator('.typing .wait-steps .s')).toHaveText(['准备对话', '在想'])
+    await expect(page.locator('.typing .s.now')).toHaveText('准备对话')
   } finally {
     fs.rmSync(gate, { force: true })
   }
@@ -195,6 +205,8 @@ test('启动未登录保留一条原话和错误，登录后点重试只送一�
   await expect(brain(page)).toHaveAttribute('data-bill', '订阅')
   // 预热时已登录，设置变更触发重开时才发现掉了登录。
   fs.writeFileSync(flag, '')
+  // #118 R6：查到已登录会记 10 分钟；在「大脑接入」点重测才清掉，重开时重新查
+  await page.evaluate(() => window.crewdeck.brainAccess('check', 'codex'))
   fs.mkdirSync(path.join(root, '.codex'))
   fs.writeFileSync(path.join(root, '.codex', 'config.toml'), '')
   const text = '请确认这一句'
@@ -230,6 +242,7 @@ test('重试发出就清除程序坞停住红点，中途停下也不残留', as
   fs.mkdirSync(path.join(root, '.codex'))
   for (const round of [1, 2]) {
     fs.writeFileSync(flag, '')
+    await page.evaluate(() => window.crewdeck.brainAccess('check', 'codex')) // #118 R6：重测清掉记着的登录
     fs.writeFileSync(path.join(root, '.codex', 'config.toml'), '# ' + round)
     await box(page).fill('进度慢' + round)
     await box(page).press('Enter')

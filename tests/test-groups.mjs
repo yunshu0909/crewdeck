@@ -14,7 +14,7 @@ export const groups = {
     /^(main\/employees\/(draft-watch|drafts|fixed-brief|format|guard|hired|look|template)\.ts|renderer\/components\/DraftView\.tsx)$/),
   clones: group('clone-close-confirm clone-close-stuck clones-lifecycle clones-ui clones v082-delete progress-tray',
     /^(clones-|usage-clone|v082-delete)/, /^main\/clones\/store\.ts$/),
-  chat: group('window chat-autoscroll send-queue v08-cards v08-look v086-doing-line v086-progress-dup v087-clear-on-send v0911-readable brain-chat',
+  chat: group('window brain-wait chat-autoscroll send-queue v08-cards v08-look v086-doing-line v086-progress-dup v087-clear-on-send v0911-readable brain-chat',
     /^(chat-|conversation|send-queue|relay|choice|async-choice|v08-(cards|look)|v086-(doing|progress)|markdown)/,
     /^(main\/(conversation\/(log|redact|target)|send-queue|relay)\.ts|renderer\/components\/(Composer|Timeline|Cards)\.tsx|shared\/(choice|outcome)\.ts)$/),
   approvals: group('brain claude dsh agy switch v08-cards no-port',
@@ -30,9 +30,9 @@ export const groups = {
     /^(tasks?-|no-task|post-cap|internal-turn|v0102-|v097-dispatch)/,
     /^main\/tasks\/(enabled|instructions|models|pages|protocol|silence)\.ts$/),
   routines: group('v082-routine v086-chief-back routine-third-party', /^v082-routine/, /^main\/routines\/parse\.ts$/),
-  brain: group('brain brain-chat brain-chat-quota brain-popup brain-refresh brain-seg-grid default-deepseek drop-zcode switch model-switch-context model-version v0101-model-lists v0101-model-lists-fix v08-panel v087-claude-model-name v088-dsh-providers provider-context',
-    /^(brain-settings|current-brain|drop-zcode|handoff|model-|switch|v0101-|continuity-|work-continuity)/,
-    /^(main\/(brains\/(current|model-versions|refresh|types|instructions)|employees\/brain-settings|handoff\/(build|official|prompt|switch)|continuity\/(delivery|prepare|project|records|sharing))\.ts|renderer\/(components\/(BrainBadge\.tsx|BrainLine\.tsx|brainChoice\.ts|useBrainDraft\.ts|brain-icons\/[^/]+\.svg)|styles\/brain-popup\.css))$/),
+  brain: group('brain brain-wait brain-chat brain-chat-quota brain-popup brain-refresh brain-seg-grid default-deepseek drop-zcode switch model-switch-context model-version v0101-model-lists v0101-model-lists-fix v08-panel v087-claude-model-name v088-dsh-providers provider-context',
+    /^(brain-settings|brain-wait|current-brain|drop-zcode|handoff|model-|switch|v0101-|continuity-|work-continuity)/,
+    /^(main\/(brains\/(current|model-versions|refresh|types|instructions|wait|pids)|employees\/brain-settings|handoff\/(build|official|prompt|route|switch)|continuity\/(delivery|prepare|project|records|sharing))\.ts|renderer\/(components\/(BrainBadge\.tsx|BrainLine\.tsx|brainChoice\.ts|useBrainDraft\.ts|brain-icons\/[^/]+\.svg)|styles\/brain-popup\.css))$/),
   engines: group('agy claude claude-live-settings codex-live-settings dsh dsh-live-settings dsh-task-progress brain brain-refresh switch v0812-codex-lock v0812-dsh-effort v087-claude-model-name v088-dsh-providers',
     /^(agy|claude|codex|dsh|relay|isolation|v0812-|v088-|v0938-)/,
     /^main\/brains\/(agy|claude|claude-models|codex|dsh|types|instructions)\.ts$/),
@@ -160,7 +160,7 @@ function wiringGroups(hunks) {
 
 const packaging = /^(scripts\/(pack-app|make-icon)\.mjs|tests\/(e2e\/pack\.e2e\.ts|fakes\/pack-signing\.mjs)|src\/shared\/mac-signing\.json|assets\/.*|VERSION)$/
 const infrastructure = /^(package(-lock)?\.json|.*\.config\.ts|tsconfig\.json|scripts\/test-.*\.mjs|tests\/(test-groups\.mjs|e2e\/helpers\.ts|unit\/(setup|helpers|test-tiers\.test)\.ts|run-tmp.*\.ts))$/
-const critical = /^src\/main\/(cleanup|paths|settings|brains\/sessions|quota\/(children|store)|tasks\/(processes|scheduler|runner|ledger)|routines\/scheduler|usage\/(ledger|processes|page-process|scan-process)|employees\/(store|moved|writer)|clones\/store|memory\/store|provider\/store|api-keys\/(store|vault)|native\/api-keys)\./
+const critical = /^src\/main\/(cleanup|paths|settings|brains\/(sessions|pids)|quota\/(children|store)|tasks\/(processes|scheduler|runner|ledger)|routines\/scheduler|usage\/(ledger|processes|page-process|scan-process)|employees\/(store|moved|writer)|clones\/store|memory\/store|provider\/store|api-keys\/(store|vault)|native\/api-keys)\./
 const dangerous = /before-quit|will-quit|window-all-closed|quitting|beforeQuit|closeAll|stopAll|scheduleNext|scheduler|shutdown|\.on\(['"]close[d]?['"]|\b(quit|exit|shutdown|kill|killpg|reap|terminate|dispose|spawn|fork)\s*\(|SIG(KILL|TERM|INT)|reclaim|killTree|killGroup|waitGone|shuttingDown|keychain|safeStorage|SecItem|migrat(e|ion)|schemaVersion|钥匙串|数据迁移|进程回收/i
 
 export function impact({ file, hunks = [] }) {

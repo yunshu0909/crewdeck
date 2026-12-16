@@ -257,6 +257,8 @@ function markReported(posts, text) {
 function runTurn(text) {
   current = { stopped: false, timer: null, waiting: new Map() }
   init()
+  // FAKE_BRAIN_HOLD=1：每一轮都先不说话（演「在想」那一刻），等叫停
+  if (process.env.FAKE_BRAIN_HOLD === '1') return
   // 额度页：FAKE_CLAUDE_RATE 是一份 rate_limit_info（JSON），每轮照真机先吐一行 rate_limit_event；
   // FAKE_CLAUDE_RATE_FILE 每次现读这个文件，用来演「员工干着活，额度变了」
   const rate = process.env.FAKE_CLAUDE_RATE_FILE && fs.existsSync(process.env.FAKE_CLAUDE_RATE_FILE)
@@ -444,6 +446,18 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return
   }
   if (m.type === 'control_request' && m.request?.subtype === 'get_settings') {
+    // FAKE_CLAUDE_EARLY_INIT=1：照真机 2.1.325，收到第一个控制请求时就报 system/init（不用等第一句）；FAKE_CLAUDE_INIT_DELAY 毫秒后才报
+    if (process.env.FAKE_CLAUDE_EARLY_INIT === '1') {
+      log({ 类: '预热读设置' })
+      const respond = () => {
+        init()
+        out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { effective: settings, applied: { model, effort: effort() } } } })
+      }
+      const delay = Number(process.env.FAKE_CLAUDE_INIT_DELAY) || 0
+      if (delay) setTimeout(respond, delay)
+      else respond()
+      return
+    }
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { effective: settings, applied: { model, effort: effort() } } } })
     return
   }

@@ -116,6 +116,8 @@ test('第三方首句复用未开会话的检查结果，必须重连时也能�
     await expect(page.locator('.say')).toHaveCount(2)
     await idle()
     await choose(flash)
+    // #118 R6：查到已登录会记 10 分钟，重开时不再查登录；在「大脑接入」点重测清掉，好演慢的登录检查
+    await page.evaluate(() => window.crewdeck.brainAccess('check', 'claude'))
     const text = '换模型的第一句'
     const draft = text + ' password=演练临时内容'
     fs.writeFileSync(gate, '')
@@ -145,6 +147,7 @@ test('第三方首句复用未开会话的检查结果，必须重连时也能�
     await idle()
     await choose(flash)
     fs.unlinkSync(gate + '.waiting')
+    await page.evaluate(() => window.crewdeck.brainAccess('check', 'claude')) // #118 R6：重测清掉记着的登录
     fs.writeFileSync(gate, '')
     await send('再次切换')
     await expect.poll(() => fs.existsSync(gate + '.waiting')).toBe(true)

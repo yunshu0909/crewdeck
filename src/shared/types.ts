@@ -94,6 +94,8 @@ export interface SidebarInfo {
 
 export interface EmployeeSummary {
   id: string
+  /** 主对话这一轮走到「在想」、还没见字（侧栏副标题同步写「在想」）。 */
+  在想?: boolean
   分身?: { 本人: string; 编号: number; 做完就关?: boolean }
   名字: string
   头衔: string
@@ -246,6 +248,13 @@ export type TextResult =
   | { ok: true; path: string; name: string; kind: 'md' | 'txt' | 'json'; text: string; 指纹: string; 改于: string }
   | { ok: false; 原因: string; 路径?: string }
 
+/** 新建会话的等待行（#118 R1/R2）：步骤名照 R1a，到＝正在做第几步（最后一步是「在想」），起＝发出时刻，平时＝R3 的「平时约 X 秒」。 */
+export interface WaitView { 步骤: string[]; 到: number; 起: number; 平时: number; /** Codex 还在开会话（thread/start 没回来）：「在想」先不转圈。 */ 开会话中?: true }
+
+/** 换大脑走哪条路（#118 R8/R9）：主进程点「切换」时定好，写不了改由新大脑补写时再推一次。
+ *  路线：1 旧大脑写、2 短对话直接带入、3 新大脑补写、4 新大脑写、5 两边都不写；轮数＝老板已送达的消息条数；约＝写交接大脑平时用时（秒）。 */
+export interface SwitchRoute { 阶段: 'connecting' | 'handover'; 路线: 1 | 2 | 3 | 4 | 5; 中间: string; 轮数: number; 约?: number; 写?: BrainId; 起: number }
+
 /** 主进程推给页面的实时消息。 */
 export type Live = { 员工: string } & (
   | { t: 'clone-deferred'; 开着: boolean }
@@ -255,14 +264,14 @@ export type Live = { 员工: string } & (
   | { t: 'step-start'; itemId: string; 种类: string; 标题: string }
   | { t: 'step-output'; itemId: string; text: string }
   | { t: 'entry'; entry: LogEntry }
-  | { t: 'status'; 状态: WorkStatus; 发送预览?: string; 唤醒中?: boolean; 连接供应商?: string }
+  | { t: 'status'; 状态: WorkStatus; 发送预览?: string; 唤醒中?: boolean; 连接供应商?: string; 等待?: WaitView; 在想?: boolean }
   | { t: 'tasks'; 后台活?: number; 后台在做?: string[] }
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
   | { t: 'page-opened' }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
-  | { t: 'handover'; request: string }
+  | { t: 'handover'; request: string; 路线?: SwitchRoute }
   | { t: 'turn'; 结果: TurnOutcome; 不通知?: boolean }
   | ({ t: 'unseen' } & UnseenState)
   | { t: 'go'; 序号?: number }
@@ -473,6 +482,8 @@ export interface CrewdeckApi {
   /** 关分身。时机不写：空闲就关、忙就返回问题；ask：只问不关（空闲也返回名字）；later：做完再关；now：现在停下关掉。 */
   closeClone(id: string, 时机?: 'ask' | 'later' | 'now'): Promise<CloneCloseResult>
   createDemo(): Promise<EmployeeSummary[]>
+  /** 员工已改掉该行时，deleted 为 false，仍返回最新列表。 */
+  deleteRoutine(id: string, 任务: string): Promise<{ deleted: boolean; list: RoutineItem[] }>
   /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>
   /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */

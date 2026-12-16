@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { BRAIN_NAMES } from '../../shared/types'
 import { resetSuffix } from '../../shared/chatQuota'
-import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice } from '../../shared/types'
+import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice, WaitView } from '../../shared/types'
 import { providerTag } from './BrainBadge'
 import { Avatar } from './Avatar'
 import { ApprovalCard, type CardContent } from './ApprovalCard'
@@ -195,6 +195,8 @@ export interface LiveView {
   发送预览?: string
   唤醒中?: boolean
   连接供应商?: string
+  /** #118：新建会话时等大脑的真实步骤（只剩「在想」时没有）。 */
+  等待?: WaitView
   text: string
   /** 正在跑的步骤；第：这一轮里它是第几步。 */
   steps: Array<{ itemId: string; 种类: string; 标题: string; 最后一行: string; 开始?: number; 第?: number }>
@@ -262,6 +264,8 @@ export function doingParts(l: LiveView | undefined, now = Date.now(), side = fal
     }
     return { what: `${doneLabel(last.种类, last.结果)} ${target}`, tail: `${at ? `第 ${at} 步` : ''}${ago >= 1000 ? `（已经 ${since(ago)}）` : ''}` }
   }
+  if (l?.等待?.开会话中 && !l.等待.步骤.length && !l.text) return { what: '正在干活', tail: '' }
+  if (l?.等待 && !l.text) return { what: l.等待.步骤[l.等待.到] ?? '在想', tail: '' }
   if (l?.唤醒中 && !l.text) return { what: '正在叫醒大脑', tail: '' }
   if (!n) return side ? { st: '正在干活', what: '在想', tail: '' } : { what: '在想', tail: '' }
   return side ? { st: '正在干活', what: '', tail: `第 ${n} 步` } : { what: '', tail: `第 ${n} 步` }
@@ -518,7 +522,7 @@ export function Timeline(props: {
   const [now, setNow] = useState(Date.now())
   const [pickErrors, setPickErrors] = useState<Record<number, string>>({})
   const running = props.live?.steps.length ?? 0
-  const ticking = running > 0 || (!!props.working && !!props.live?.last)
+  const ticking = running > 0 || (!!props.working && (!!props.live?.last || !!props.live?.等待))
   // 正在跑时 5 秒够用；两步之间只有刚做完的一步时每秒看一下，短空档也说得出「已经 N 秒」
   const period = running > 0 ? 5000 : 1000
   useEffect(() => {
@@ -915,7 +919,7 @@ export function Timeline(props: {
                   <Markdown text={liveText} />
                 </div>
               )}
-              <Typing
+              <Typing wait={props.busyText === undefined && !liveText && !props.live?.连接供应商 && props.live?.等待?.步骤.length ? props.live.等待 : undefined} now={now}
                 text={props.busyText ?? `${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
               />
             </>

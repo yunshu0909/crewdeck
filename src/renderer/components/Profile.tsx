@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useAnchoredSheet } from './Overlays'
 import { ProfileTools } from './ProfileTools'
-import { type BrainId, type EmployeeDetail, type EmployeeSummary } from '../../shared/types'
+import { type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { rowStatus } from './sidebarModel'
 
@@ -26,8 +28,7 @@ export function Profile(props: {
   onRename?: (name: string) => Promise<void>
   brain?: BrainId
   onAskChief: () => void
-  /** 例行任务开关。 */
-  onToggleRoutine?: (id: string, on: boolean) => Promise<void>
+  onRoutines: (list: RoutineItem[]) => void
   /** 「创建例行任务」：往输入框预填半句。 */
   onCreateRoutine?: () => void
   /** 删除这个员工（总管没有这一项）。 */
@@ -36,6 +37,7 @@ export function Profile(props: {
   busy?: boolean
 }) {
   const { detail } = props
+  const [removing, setRemoving] = useState<{ index: number; item: RoutineItem; anchor: HTMLButtonElement }>()
   const [expanded, setExpanded] = useState(false)
   const [all, setAll] = useState(false)
   const memories = [...detail.记忆].reverse()
@@ -121,34 +123,31 @@ export function Profile(props: {
       )}
       <ProfileTools owner={props.face.分身?.本人 ?? props.face.id} brain={props.brain} onAsk={props.onAskChief} />
       {!props.face.分身 && (
-        <section aria-label="例行任务">
+        <section className="rt-section" aria-label="例行任务">
           <h4>例行任务
             {props.onCreateRoutine && <button onClick={props.onCreateRoutine}>＋ 新建</button>}
           </h4>
           <div className="box">
             {detail.例行任务.length ? (
-              detail.例行任务.map((r) => (
-                <div className="line routine" key={r.id} data-routine={r.id}>
-                  {r.问题 ? (
-                    <span className="grow">
-                      <span className="bad-text">读不懂：{r.问题}</span>
-                      <span className="muted rt-what">{r.事}</span>
-                    </span>
-                  ) : (
-                    <>
-                      <span className="grow">
-                        <span className="rt-when">{r.时间}</span>
-                        <span className="rt-what">{r.事}</span>
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={r.开着}
-                        aria-label={`${r.开着 ? '停用' : '开启'}例行任务：${r.事}`}
-                        className={`sw${r.开着 ? ' on' : ''}`}
-                        onClick={() => void props.onToggleRoutine?.(r.id, !r.开着).catch((e) => setNameErr(errText(e)))}
-                      />
-                    </>
+              detail.例行任务.map((r, i) => (
+                <div className="line routine" key={r.id + '-' + i} data-routine={r.id}>
+                  <span className="grow">
+                    {r.问题 ? <span className="bad-text">读不懂：{r.问题} </span> : <span className="rt-when">{r.时间}</span>}
+                    <span className={r.问题 ? 'muted rt-what' : 'rt-what'}>{r.事}</span>
+                  </span>
+                  <button type="button" className="rt-del" aria-label={`删除例行任务：${r.事}`}
+                    aria-expanded={removing?.index === i && removing.item.id === r.id}
+                    onClick={e => setRemoving({ index: i, item: r, anchor: e.currentTarget })}>删除</button>
+                  {!r.问题 && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={r.开着}
+                      aria-label={`${r.开着 ? '停用' : '开启'}例行任务：${r.事}`}
+                      className={`sw${r.开着 ? ' on' : ''}`}
+                      onClick={() => void window.crewdeck.setRoutine(props.face.id, r.id, !r.开着)
+                        .then(props.onRoutines).catch(e => setNameErr(errText(e)))}
+                    />
                   )}
                 </div>
               ))
@@ -198,6 +197,78 @@ export function Profile(props: {
         </div>
         {props.onDelete && props.busy && <div className="note">它在干活，先让它停下</div>}
       </section>
+      {removing && <RoutineDeleteSheet {...removing} employee={props.face.id}
+        onRoutines={props.onRoutines} onClose={() => setRemoving(undefined)} />}
     </aside>
+  )
+}
+
+function RoutineDeleteSheet(props: {
+  employee: string
+  item: RoutineItem
+  anchor: HTMLButtonElement
+  onRoutines: (list: RoutineItem[]) => void
+  onClose: () => void
+}) {
+  const { item, onClose } = props
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [gone, setGone] = useState(false)
+  const { sheet, cancel, position, dismiss } = useAnchoredSheet({ ...props, busy })
+  useLayoutEffect(() => {
+    if (!busy) cancel.current?.focus()
+  }, [busy, gone, cancel])
+  useLayoutEffect(() => {
+    // 正在删时两个按钮都禁用，键盘焦点可能已经回到窗口。
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!busy) onClose()
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        if (!busy) {
+          const confirm = sheet.current?.querySelector<HTMLButtonElement>('.danger-btn')
+          if (confirm && document.activeElement === cancel.current) confirm.focus()
+          else cancel.current?.focus()
+        }
+      } else if (busy && e.metaKey) e.stopPropagation()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [busy, onClose, cancel, sheet])
+
+  const remove = async () => {
+    if (busy) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const result = await window.crewdeck.deleteRoutine(props.employee, item.id)
+      props.onRoutines(result.list)
+      if (result.deleted) onClose()
+      else setGone(true)
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return createPortal(
+    <div className="scrim clear" onMouseDown={dismiss}>
+      <div className="clone-close-sheet rt-sheet" role="dialog" aria-modal="true" aria-labelledby="rt-delete-title" ref={sheet} style={position}>
+        <h3 id="rt-delete-title">删掉这条例行任务？</h3>
+        <div className="rt-preview"><span>{item.问题 ? '读不懂：' + item.事 : item.时间 + ' · ' + item.事}</span></div>
+        {gone ? <p className="bad-text" role="alert">这条已经不在了（员工刚改过例行任务）。列表已刷新，没删别的。</p>
+          : error ? <p className="bad-text" role="alert">没删掉：{error}。原文件没动，可以再试一次。</p>
+          : <p>删了就不会再按时跑，也找不回来。只想暂停的话，关掉开关就行。</p>}
+        <div className="clone-close-actions">
+          {!gone && <button type="button" className="btn danger-btn" disabled={busy} onClick={remove}>
+            {busy ? '正在删…' : error ? '再删一次' : '删掉'}
+          </button>}
+          <button type="button" className="btn" disabled={busy} ref={cancel} onClick={onClose}>{gone ? '知道了' : '先不删'}</button>
+        </div>
+      </div>
+    </div>, document.body
   )
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { DraftSummary, GuardState, LogEntry } from '../../shared/types'
+import type { DraftSummary, GuardState, LogEntry, WaitView } from '../../shared/types'
 import { linkKind, parseMarkdown, type Block, type Inline } from '../../shared/markdown'
 import { codexWriterLock } from '../../shared/outcome'
 
@@ -628,7 +628,7 @@ export function GuardCard(props: {
 }
 
 /** 在干活：灰底小块里三个跳动的点 + 一句在干什么（只有一条，在最下面）。 */
-export function Typing({ text }: { text: string }) {
+export function Typing({ text, wait, now = Date.now() }: { text: string; wait?: WaitView; now?: number }) {
   return (
     <div className="typing" aria-label="正在干">
       <span className="dots">
@@ -636,8 +636,19 @@ export function Typing({ text }: { text: string }) {
         <i />
         <i />
       </span>
-      <span className="what">{text}</span>
+      <span className="what">{wait ? <WaitSteps wait={wait} now={now} /> : text}</span>
     </div>
+  )
+}
+
+/** #118 新建会话的等待行：每步一个圈（没到灰圈、正在做转圈、做完打勾），满 5 秒补「已 N 秒 · 平时约 X 秒」。 */
+function WaitSteps({ wait, now }: { wait: WaitView; now: number }) {
+  const secs = Math.max(0, Math.floor((now - wait.起) / 1000))
+  return (
+    <span className="wait-steps">
+      {wait.步骤.map((step, i) => <span key={step} className={'s' + (i < wait.到 ? ' ok' : i === wait.到 && !(wait.开会话中 && i === wait.步骤.length - 1) ? ' now' : '')}>{step}</span>)}
+      {secs >= 5 && <span className="t">已 {secs} 秒 · 平时约 {wait.平时} 秒</span>}
+    </span>
   )
 }
 

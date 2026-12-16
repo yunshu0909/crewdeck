@@ -31,11 +31,11 @@ function bullet(line: string): string | undefined {
   return m ? m[1]!.trim() : undefined
 }
 
-export function parseRoutines(text: string): Routine[] {
-  const out: Routine[] = []
+function* routineLines(lines: string[]) {
   let fence: { ch: string; len: number } | undefined
   let comment = false
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.replace(/\r?\n$/, '')
     // Markdown 注释块里的、代码块（围栏的字符和长度要对得上才算结束）里的示例行不算任务
     if (comment) {
       if (line.includes('-->')) comment = false
@@ -55,7 +55,23 @@ export function parseRoutines(text: string): Routine[] {
       continue
     }
     const body = bullet(line)
-    if (!body) continue
+    if (body) yield { body, index }
+  }
+}
+
+/** 连同行尾只去掉首个匹配行，其余行的换行符和尾空白原样留着。 */
+export function withoutRoutine(text: string, id: string): string | undefined {
+  const lines = text.split(/(?<=\n)/)
+  for (const { body, index } of routineLines(lines)) {
+    if (idOf(body) !== id) continue
+    lines.splice(index, 1)
+    return lines.join('')
+  }
+}
+
+export function parseRoutines(text: string): Routine[] {
+  const out: Routine[] = []
+  for (const { body } of routineLines(text.split(/\r?\n/))) {
     const orig = body
     const id = idOf(orig)
     const bad = (问题: string): Routine => ({ id, 原文: orig, 时间: '', 事: orig, 问题 })
@@ -81,7 +97,7 @@ export function parseRoutines(text: string): Routine[] {
       out.push(bad('每月要写成「每月 1 号 10:00」这样（号数后面写「号」）'))
       continue
     } else {
-      out.push(bad('读不懂什么时候跑：要写成「每天 9:00」「每周一 9:00」「每月 1 号 9:00」，后面接要干的事'))
+      out.push(bad('看不出是每天、每周还是每月'))
       continue
     }
     // 时间：11:05、11：05、9点、9点30分、9点30（紧挨着点写的数字当分钟；隔了空格的是正文）、9点半
@@ -94,7 +110,7 @@ export function parseRoutines(text: string): Routine[] {
       h = Number(m[1])
       min = m[4] ? 30 : m[2] ? Number(m[2]) : m[3] ? Number(m[3]) : 0
     } else {
-      out.push(bad('读不懂时间：要写成「9:00」「11:05」或「9点30分」'))
+      out.push(bad('时间要写成「9:00」「11:05」或「9点30分」'))
       continue
     }
     rest = rest.slice(m[0].length)

@@ -2,6 +2,7 @@ import type { BrainId, MessageChoice } from '../../shared/types'
 import type { AttachFile } from './attach'
 import type { BrainSetting } from '../employees/brain-settings'
 import type { HandoffRequest } from '../handoff/official'
+import type { WakeStep } from './wait'
 
 // 大脑接头共用的约定：接头把各家自己的格式翻成这几种，带话的只认这几种。
 
@@ -83,6 +84,8 @@ export type BrainEvent =
   /** 接上的会话其实已经没了（起来后才报找不到）：丢掉旧会话号，下一句新开一段、带交接要点。 */
   | { t: 'session-lost' }
   | { t: 'handoff-skipped' }
+  /** 新建会话的等待步骤（#118 R1a）：好＝false 这一步开始真做，true 做完了。 */
+  | { t: 'wake'; 步: WakeStep; 好: boolean }
 
 export interface StartOptions {
   cwd: string
@@ -142,6 +145,8 @@ export interface Brain {
   stale?(pick: BrainSetting): Promise<boolean>
   /** 重新问一次它能选哪些模型（打开大脑面板时）；有变化经 info 事件推给面板。不开新会话、不打断正在聊的。 */
   refreshModels?(): Promise<void>
+  /** 选中员工时先把会话进程起好、等到它准备好（Claude 等到 system/init；不发话、不花额度）。发话时设置对得上就直接用，对不上关掉重开。 */
+  prewarm?(opts: StartOptions): Promise<void>
   /** 开一个会话或接上次的。逐句接头等真开始后通过 turn-start 确认会话号。 */
   start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */

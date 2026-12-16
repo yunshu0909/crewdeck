@@ -396,7 +396,7 @@ export class DshBrain implements Brain {
       clientInfo: { name: 'crewdeck', title: 'Crewdeck', version: crewdeckVersion }
     })
     this.canImage = init?.agentCapabilities?.promptCapabilities?.image === true
-    // 钥匙：只看它自己的凭据文件在不在，不打开
+    this.emit({ t: 'wake', 步: 'wake', 好: true }) // #118 R1a：initialize 回来就勾叫醒（查版本不算）。钥匙只看凭据文件在不在，不打开
     const 登录 = fs.existsSync(this.paths.credentials) ? 'DeepSeek 钥匙（它自己存的）' : '没登录'
     // 列表全等它目录里报的（开会话、接会话时回来）；之前面板写「正在读」
     this.modelChoices = new Map()

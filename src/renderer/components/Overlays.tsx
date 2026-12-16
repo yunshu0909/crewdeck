@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { CloneCloseResult, EmployeeSummary } from '../../shared/types'
 import { Avatar } from './Avatar'
 
@@ -80,19 +80,12 @@ export function HandoffSheet(props: { file: string; text?: string; error?: strin
   )
 }
 
-export function CloneCloseSheet(props: {
-  question: Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
-  anchor: HTMLButtonElement
-  busy: boolean
-  error?: string
-  onClose: () => void
-  /** 空闲框的「关掉」不带时机；忙时的框带 later / now。 */
-  onConfirm: (mode?: 'later' | 'now') => void
-}) {
+/** 资料里的删除和关分身共用定位、点框外取消、焦点归还。 */
+export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boolean; onClose: () => void }) {
   const sheet = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const [position, setPosition] = useState({ left: 0, top: 0 })
-  useEffect(() => {
+  useLayoutEffect(() => {
     const trigger = props.anchor
     const layout = () => {
       const node = sheet.current
@@ -116,6 +109,12 @@ export function CloneCloseSheet(props: {
     return () => {
       resize.disconnect()
       window.removeEventListener('resize', layout)
+    }
+  }, [props.anchor])
+  // 卸载完成后再还焦点，避免 React 在提交布局时又把焦点移走。
+  useEffect(() => {
+    const trigger = props.anchor
+    return () => {
       if (trigger.isConnected) trigger.focus()
     }
   }, [props.anchor])
@@ -125,6 +124,19 @@ export function CloneCloseSheet(props: {
     e.preventDefault()
     props.onClose()
   }
+  return { sheet, cancel, position, dismiss }
+}
+
+export function CloneCloseSheet(props: {
+  question: Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
+  anchor: HTMLButtonElement
+  busy: boolean
+  error?: string
+  onClose: () => void
+  /** 空闲框的「关掉」不带时机；忙时的框带 later / now。 */
+  onConfirm: (mode?: 'later' | 'now') => void
+}) {
+  const { sheet, cancel, position, dismiss } = useAnchoredSheet(props)
   const q = props.question
   // 空闲框点「关掉」时分身恰好忙了，框原地换成三按钮的：光标跟到新框的「先不关」
   useEffect(() => cancel.current?.focus(), [q.状态])

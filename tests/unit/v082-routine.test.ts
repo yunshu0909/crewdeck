@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { buildInstructions } from '../../src/main/brains/instructions'
 import { listRoutines, Routines, type RoutineDeps } from '../../src/main/routines/scheduler'
 import { latestSlot, parseRoutines } from '../../src/main/routines/parse'
@@ -474,4 +474,100 @@ it('离线时例行任务到点只入队，复网后按时刻各发一次', asyn
     await r.tick()
     expect(t.sent.map(x => x.meta.事)).toEqual(['甲事', '乙事'])
   } finally { blocked.mockRestore() }
+})
+
+describe('资料删除例行任务', () => {
+  it('D9 不认识日期时给出定稿里的短原因，不连写两次读不懂', () => {
+    expect(parseRoutines('- 周末找时间整理一下笔记')[0]!.问题).toBe('看不出是每天、每周还是每月')
+  })
+
+  it('D7 同指纹只去掉第一条，跳过注释、代码块，混合换行、尾空白和末行不变', () => {
+    const line = '- 每天 9:00 早报'
+    const head = '# 标题  \r\n<!--\n' + line + '\n-->\r\n~~~\n' + line + '\n~~~\r\n'
+    const tail = '\n说明  \r\n* 每天  9:00 早报  '
+    const t = mk({ text: head + line + '\r\n' + tail })
+    const id = parseRoutines(line)[0]!.id
+    const r = t.make()
+    r.setEnabled('甲', id, false)
+    expect(r.remove('甲', id)).toMatchObject({ deleted: true, list: [{ id, 开着: false }] })
+    expect(fs.readFileSync(t.file, 'utf8')).toBe(head + tail)
+    expect(r.remove('甲', id)).toEqual({ deleted: true, list: [] })
+    expect(fs.readFileSync(t.file, 'utf8')).toBe(head + '\n说明  \r\n')
+    expect(fs.readFileSync(path.join(t.place.state, '例行任务状态.json'), 'utf8')).not.toContain(id)
+  })
+
+  it('D6 员工改了原行或删了文件，返回新列表，不能删同位置的新任务', () => {
+    const t = mk()
+    const id = listRoutines(t.place, '甲', t.dir)[0]!.id
+    const r = t.make()
+    fs.writeFileSync(t.file, '- 每天 8:00 新任务')
+    expect(r.remove('甲', id)).toMatchObject({ deleted: false, list: [{ 事: '新任务' }] })
+    expect(fs.readFileSync(t.file, 'utf8')).toBe('- 每天 8:00 新任务')
+    fs.unlinkSync(t.file)
+    expect(r.remove('甲', id)).toEqual({ deleted: false, list: [] })
+    expect(fs.existsSync(t.file)).toBe(false)
+  })
+
+  it('D5 文件只读、链接均不改原件，状态不丢', () => {
+    const t = mk()
+    const id = listRoutines(t.place, '甲', t.dir)[0]!.id
+    const r = t.make()
+    r.setEnabled('甲', id, false)
+    const original = fs.readFileSync(t.file)
+    fs.chmodSync(t.file, 0o444)
+    expect(() => r.remove('甲', id)).toThrow(/只读/)
+    expect(fs.readFileSync(t.file)).toEqual(original)
+    expect(listRoutines(t.place, '甲', t.dir)[0]!.开着).toBe(false)
+    fs.renameSync(t.file, t.file + '.old')
+    fs.symlinkSync(t.file + '.old', t.file)
+    expect(() => r.remove('甲', id)).toThrow(/链接/)
+    expect(fs.lstatSync(t.file).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(t.file)).toEqual(original)
+  })
+
+  it.each(['例行任务.md', '例行任务状态.json'])('D5 %s 改名中断，原件、停用状态不变，不留临时文件', target => {
+    const t = mk()
+    const id = listRoutines(t.place, '甲', t.dir)[0]!.id
+    const r = t.make()
+    r.setEnabled('甲', id, false)
+    const original = fs.readFileSync(t.file)
+    const rename = fs.renameSync
+    const mock = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(to)) === target) throw new Error('无法改名')
+      rename(from, to)
+    })
+    try {
+      expect(() => r.remove('甲', id)).toThrow('无法改名')
+    } finally {
+      mock.mockRestore()
+    }
+    expect(fs.readFileSync(t.file)).toEqual(original)
+    expect(listRoutines(t.place, '甲', t.dir)[0]!.开着).toBe(false)
+    expect([t.dir, t.place.state].flatMap(dir => fs.readdirSync(dir)).filter(f => f.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('D7 删除排队、发送中的任务，旧发送返回不能写回残留，重启后不补跑', async () => {
+    const t = mk({ text: '- 每天 11:05 早报\n- 每天 11:05 整理\n- 每天 11:05 保留\n' })
+    const [a, b, c] = listRoutines(t.place, '甲', t.dir)
+    const r = t.make()
+    r.setEnabled('甲', c!.id, false)
+    await r.tick()
+    t.setNow('2026-11-28T11:05:01')
+    const sending = r.tick()
+    expect(t.sent).toHaveLength(1)
+    expect(r.pending('甲')).toBe(true)
+    r.remove('甲', b!.id)
+    expect(r.pending('甲')).toBe(false)
+    r.remove('甲', a!.id)
+    await sending
+    const state = fs.readFileSync(path.join(t.place.state, '例行任务状态.json'), 'utf8')
+    expect(state).not.toContain(a!.id)
+    expect(state).not.toContain(b!.id)
+    expect(state).toContain(c!.id)
+    const restarted = t.make()
+    restarted.start()
+    t.setNow('2026-11-29T11:06:00')
+    await restarted.tick()
+    expect(t.sent).toHaveLength(1)
+  })
 })

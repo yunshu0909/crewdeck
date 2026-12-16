@@ -8,6 +8,7 @@ import { queryAgy } from '../quota/agy'
 import { agyEnv } from './agy'
 import { brainEnv, locateProgram } from './locate'
 import { BrainRefresh, versionOf } from './refresh'
+import { forgetLogin } from './wait'
 
 const packages = {
   claude: '@anthropic-ai/claude-code',
@@ -142,6 +143,8 @@ export class BrainAccess {
 
   snapshot(action?: unknown, target?: unknown): BrainAccessRow[] {
     if (action === 'upgrade' && !isBrain(target)) throw new Error('不认识这家大脑')
+    // #118 R6：在「大脑接入」点重试、检测、升级，立刻清掉记着的版本和登录
+    if (action === 'check' || action === 'upgrade') forgetLogin(isBrain(target) ? target : undefined)
     for (const row of this.rows) {
       if (row.upgrading || row.checking) continue
       if (row.waiting && !this.inUse(row.id)) row.waiting = false

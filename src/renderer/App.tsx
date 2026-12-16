@@ -272,7 +272,7 @@ export function App() {
       if (l.t === 'handover') {
         setTransfers(all => {
           const t = all[id]
-          return t?.request === l.request ? { ...all, [id]: { ...t, phase: 'handover' } } : all
+          return t?.request === l.request ? { ...all, [id]: { ...t, phase: l.路线?.阶段 ?? 'handover', ...(l.路线 ? { 路线: l.路线 } : {}) } } : all
         })
       } else if (l.t === 'entry') {
         setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === l.entry.序号) ? { ...d, 对话: [...d.对话, l.entry] } : d))
@@ -317,10 +317,10 @@ export function App() {
         const lastLine = l.text.trim().split('\n').at(-1) ?? ''
         setLives((m) => ({ ...m, [id]: { ...m[id], text: m[id]?.text ?? '', steps: (m[id]?.steps ?? []).map((s) => (s.itemId === l.itemId && lastLine ? { ...s, 最后一行: lastLine.slice(0, 120) } : s)) } }))
       } else if (l.t === 'status') {
-        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态 } : e)))
-        if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 唤醒中: l.唤醒中, 连接供应商: l.连接供应商 } }))
-        else if (l.唤醒中) setLives(m => ({ ...m, [id]: { ...(m[id] ?? { text: '', steps: [] }), 唤醒中: true, 连接供应商: undefined } }))
-        else setLives(m => m[id]?.连接供应商 || m[id]?.唤醒中 ? { ...m, [id]: { ...m[id], 唤醒中: undefined, 连接供应商: undefined } } : m)
+        setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态, 在想: l.在想 } : e)))
+        if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 唤醒中: l.唤醒中, 连接供应商: l.连接供应商, 等待: l.等待 } }))
+        else if (l.唤醒中) setLives(m => ({ ...m, [id]: { ...(m[id] ?? { text: '', steps: [] }), 唤醒中: true, 连接供应商: undefined, 等待: l.等待 } }))
+        else setLives(m => m[id]?.连接供应商 || m[id]?.唤醒中 || m[id]?.等待 ? { ...m, [id]: { ...m[id], 唤醒中: undefined, 连接供应商: undefined, 等待: undefined } } : m)
         if (l.状态 === '空闲') {
           rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
           if (id === chiefId.current) {
@@ -1063,7 +1063,7 @@ export function App() {
                         onSwitch={async (draft, setting, request) => {
                           const id = summary.id
                           const update = (phase: Transfer['phase'], error?: string) => setTransfers(all => ({
-                            ...all, [id]: { draft, request, phase, error, retry: all[id]?.phase === 'connecting' }
+                            ...all, [id]: { draft, request, phase, error, retry: all[id]?.phase === 'connecting', 路线: phase === 'connecting' ? undefined : all[id]?.路线 }
                           }))
                           update('connecting')
                           try {
@@ -1122,9 +1122,9 @@ export function App() {
               prefill(summary.id, '我想改一下你的设定：')
               if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
             }}
-            onToggleRoutine={async (task, on) => {
-              const list = await api.setRoutine(summary.id, task, on)
-              setDetail((d) => (d && d.概要.id === summary.id ? { ...d, 例行任务: list } : d))
+            onRoutines={(list) => {
+              setDetail((d) => d && d.概要.id === summary.id
+                ? { ...d, 例行任务: list } : d)
             }}
             onCreateRoutine={() => {
               prefill(summary.id, '我想要一个例行任务：每天 ')

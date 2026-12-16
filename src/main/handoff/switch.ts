@@ -134,18 +134,24 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
   return {
     count: tasks?.active.length,
     simple: short,
+    /** 这段对话里老板已送达的消息条数（#118 R9「N 轮对话」）。 */
+    turns: talk.filter((e) => e.类 === '你' && !e.例行任务).length, // 只算已送达、不是例行任务的老板消息
     fallback,
-    async compose(old?: WriteDraft, target?: WriteDraft) {
+    /** hooks.fallback：旧会话没写成、改由目标补写时报一声；hooks.wrote：写成一份合格交接的用时（#118 R9 的样本）。 */
+    async compose(old?: WriteDraft, target?: WriteDraft, hooks: { fallback?(): void; wrote?(who: 'old' | 'target', ms: number): void } = {}) {
       if (short) return { body: fallback(true), simplified: false }
       const drafts = [
-        old && { run: old, input: handoffPrompt(ledger, where) },
-        target && { run: target, input: handoffPrompt(ledger, where, kept.join('\n\n')) }
+        old && { who: 'old' as const, run: old, input: handoffPrompt(ledger, where) },
+        target && { who: 'target' as const, run: target, input: handoffPrompt(ledger, where, kept.join('\n\n')) }
       ]
       for (const draft of drafts) {
         if (!draft) continue
+        if (draft.who === 'target' && old) hooks.fallback?.()
+        const started = Date.now()
         try {
           const reply = prepare((await draft.run(draft.input) ?? '').trim())
           if (!validHandoffDraft(reply)) continue
+          hooks.wrote?.(draft.who, Date.now() - started)
           return { body: header + reply, simplified: false }
         } catch {
           // 旧会话失败可试目标模型，目标失败只交本机简版。
