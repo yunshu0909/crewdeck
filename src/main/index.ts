@@ -43,7 +43,7 @@ import { ClaudeModels } from './brains/claude-models'
 import type { Brain } from './brains/types'
 import { Relay, type LiveEvent } from './relay'
 import { readLog, readTail } from './conversation/log'
-import { listEmployees, readEmployee } from './employees/store'
+import { listEmployees, readEmployee, type EmployeeRecord } from './employees/store'
 import { plainLine, turnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { readNotify, writeNotify } from './settings'
@@ -208,8 +208,8 @@ function start(keys: ApiKeys): void {
   })
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
-  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string): Brain => {
-    let { env, ownDirs } = employeeEnvironment(place, keys, employee, b)
+  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string, reviewed?: EmployeeRecord): Brain => {
+    let { env, ownDirs } = employeeEnvironment(place, keys, employee, b, reviewed)
     const track = (brain: Brain) => Object.assign(brain, { keyRevision: keys.revision })
     // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
     if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
@@ -465,7 +465,7 @@ function start(keys: ApiKeys): void {
     askClaude: () => claudeModels.refresh()
   })
   const tasks: TaskScheduler = new TaskScheduler(taskRunner, {
-    peerAccess: employee => service.assertUsable(place, employee).config!.协作,
+    peerAccess: employee => service.taskPeerAccess(place, employee),
     commandEnv: ({ employee }) => brainEnv(employeeEnvironment(place, keys, employee,
       relay.effective(service.assertUsable(place, employee)).脑).env),
     commandNote: ({ employee }, row) => relay.commandNote(employee, commandNote(row, nameOf(employee))),
@@ -797,12 +797,13 @@ function start(keys: ApiKeys): void {
     lastChiefIdentity = now
   }
 
-  const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] => {
-    return list.map(s => {
+  const withTaskCounts = (list: EmployeeSummary[]): EmployeeSummary[] =>
+    list.map(s => {
       // 开分身、入职、过目也会换整份名册，不能让其他员工因此变回待命。
       const base: EmployeeSummary = {
         ...s,
         状态: relay.status(s.id),
+        在想: relay.thinking(s.id),
         等你回答: relay.queueState(s.id).等你回答,
         ...(s.分身 ? { 分身: { ...s.分身, 做完就关: relay.cloneDeferred(s.id) } } : {})
       }
@@ -810,7 +811,6 @@ function start(keys: ApiKeys): void {
       const { 件数, 在做 } = tasks.summary(s.id)
       return { ...base, 后台活: 件数, 后台在做: 在做 }
     })
-  }
 
   handle('crewdeck:list', () => {
     const list = withTaskCounts(service.list(place))

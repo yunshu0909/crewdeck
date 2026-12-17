@@ -353,14 +353,26 @@ export function older(place: Place, id: string, before: unknown): { 对话: LogE
   return { 对话: page.map((e) => localEntry(e, rec.dir, place.root)), 还有更早: all.length > page.length }
 }
 
-/** 能不能跟这个员工说话：格式要对、「只有你能改」的文件要和你确认过的一致。每次发消息前都重查。 */
-export function assertUsable(place: Place, id: string): EmployeeRecord {
+/** 只有原来过目过、现在有外部改动时返回变化的文件名。缺失、格式坏了、新员工仍报错。 */
+function checkedEmployee(place: Place, id: string): EmployeeRecord | { 变化: string[] } {
   const rec = conversationRecord(place, id)
   if (rec.problems.length) throw new Error(`这个员工的设置有问题，先修好：${rec.problems[0]}`)
   const g = checkGuard(place, rec.clone?.ownerId ?? id)
   if (g.状态 === '新来的') throw new Error('这个员工的设定你还没看过：先看一眼它的设定')
-  if (g.状态 === '改过') throw new Error('它的设置在 Crewdeck 以外被改过，先看看改了什么')
-  return rec
+  return g.状态 === '改过' ? { 变化: g.变化.map(c => c.文件) } : rec
+}
+
+export function taskPeerAccess(place: Place, id: string) {
+  const rec = checkedEmployee(place, id)
+  return '变化' in rec ? rec : rec.config!.协作
+}
+
+/** 每次发消息前重查。只有后台帮手可带回本轮开工时已过目的设置。 */
+export function assertUsable(place: Place, id: string, reviewed?: EmployeeRecord): EmployeeRecord {
+  const rec = checkedEmployee(place, id)
+  if (!('变化' in rec)) return rec
+  if (reviewed?.id === id) return reviewed
+  throw new Error('它的设置在 Crewdeck 以外被改过，先看看改了什么')
 }
 
 export function send(place: Place, id: string, text: unknown): LogEntry {

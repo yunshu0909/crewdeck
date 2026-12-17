@@ -79,6 +79,8 @@ export type BrainEvent =
   | { t: 'turn-end'; turnId: string; 状态: '完成' | '被打断' | '失败'; 错误?: string }
   | { t: 'error'; message: string }
   | { t: 'exit'; code: number | null }
+  /** 预热进程自行退出，只清接头，不打断发话。明确缺失的会话不用再试接。 */
+  | { t: 'warm-exit'; missingResume?: string }
   /** 员工选的模型、思考等级不在这家这次报的列表里（下架了）：这一句照它自己的默认，带话那层在对话里说一声。 */
   | { t: 'delisted'; 模型?: string; 思考?: string }
   /** 接上的会话其实已经没了（起来后才报找不到）：丢掉旧会话号，下一句新开一段、带交接要点。 */
@@ -92,6 +94,8 @@ export interface StartOptions {
   instructions: string
   /** 上次的会话号，接得上就接。 */
   resume?: string
+  /** 上一个接头预热时已经确认这段会话不存在。 */
+  resumeMissing?: boolean
   /** 换新版后，明确确认接回原会话才算成功。 */
   confirmResume?: boolean
   /** 你给这个员工选的模型、思考等级（不写就照它自己的设置）。 */

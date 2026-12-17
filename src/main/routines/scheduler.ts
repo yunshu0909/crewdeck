@@ -233,32 +233,32 @@ export class Routines {
     fs.accessSync(file, fs.constants.W_OK)
 
     const tmp = file + '.' + randomUUID() + '.tmp'
-    const before = empState(place, id)
-    const st = structuredClone(before)
-    if (!parseRoutines(next).some(r => r.id === taskId)) {
+    try {
+      fs.writeFileSync(tmp, next, { flag: 'wx', mode: stat.mode & 0o777 })
+      if (!fs.lstatSync(file).isFile() || !fs.readFileSync(file).equals(bytes)) {
+        throw new Error('员工刚改过例行任务')
+      }
+      fs.renameSync(tmp, file)
+    } finally {
+      fs.rmSync(tmp, { force: true })
+    }
+
+    // 先删行再清状态，中途退出也不会让停用的任务重新开启。调度时会撤掉文件里已没有的队列项。
+    if (parseRoutines(next).some(r => r.id === taskId)) return result(true)
+    try {
+      const st = empState(place, id)
+      const before = JSON.stringify(st)
       delete st.处理到[taskId]
       st.停用 = st.停用.filter(x => x !== taskId)
       st.队列 = st.队列.filter(q => q.id !== taskId)
       if (st.正在跑?.id === taskId) delete st.正在跑
-    }
-    const changed = JSON.stringify(st) !== JSON.stringify(before)
-    try {
-      fs.writeFileSync(tmp, next, { flag: 'wx', mode: stat.mode & 0o777 })
-      // 先保存可回退的状态，写不进去时员工原件还在。最后检查员工是否又改过文件。
-      if (changed) saveEmp(place, id, st)
-      try {
-        if (!fs.lstatSync(file).isFile() || !fs.readFileSync(file).equals(bytes)) {
-          throw new Error('员工刚改过例行任务')
-        }
-        fs.renameSync(tmp, file)
-      } catch (err) {
-        if (changed) saveEmp(place, id, before)
-        throw err
+      if (JSON.stringify(st) !== before) {
+        saveEmp(place, id, st)
+        if (connectivity.blocked) this.d.changed?.(id)
       }
-    } finally {
-      fs.rmSync(tmp, { force: true })
+    } catch (err) {
+      console.error(redact(`[crewdeck] ${id} 例行任务已删除，清理状态失败：${err instanceof Error ? err.message : String(err)}`))
     }
-    if (connectivity.blocked && changed) this.d.changed?.(id)
     return result(true)
   }
 

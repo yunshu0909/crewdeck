@@ -318,6 +318,11 @@ export class WaitHub {
     this.lines.get(id)?.end()
   }
 
+  /** 刷新名册只取当前阶段，不为画等待步骤再读一次用时样本。 */
+  thinking(id: string): boolean {
+    return this.lines.get(id)?.thinking ?? false
+  }
+
   status(id: string): { active: boolean; 等待?: WaitView; 在想?: boolean } {
     const line = this.lines.get(id)
     if (!line?.active) return { active: false }

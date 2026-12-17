@@ -525,7 +525,7 @@ describe('资料删除例行任务', () => {
     expect(fs.readFileSync(t.file)).toEqual(original)
   })
 
-  it.each(['例行任务.md', '例行任务状态.json'])('D5 %s 改名中断，原件、停用状态不变，不留临时文件', target => {
+  it('D5 例行任务.md 改名中断，原件、停用状态不变，不留临时文件', () => {
     const t = mk()
     const id = listRoutines(t.place, '甲', t.dir)[0]!.id
     const r = t.make()
@@ -533,7 +533,7 @@ describe('资料删除例行任务', () => {
     const original = fs.readFileSync(t.file)
     const rename = fs.renameSync
     const mock = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      if (path.basename(String(to)) === target) throw new Error('无法改名')
+      if (path.basename(String(to)) === '例行任务.md') throw new Error('无法改名')
       rename(from, to)
     })
     try {
@@ -543,6 +543,65 @@ describe('资料删除例行任务', () => {
     }
     expect(fs.readFileSync(t.file)).toEqual(original)
     expect(listRoutines(t.place, '甲', t.dir)[0]!.开着).toBe(false)
+    expect([t.dir, t.place.state].flatMap(dir => fs.readdirSync(dir)).filter(f => f.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('D7 删除停用任务时两次改名之间中断，重开后不再列出也不补跑', async () => {
+    const t = mk({ text: '- 每天 11:05 发日报\n' })
+    const id = listRoutines(t.place, '甲', t.dir)[0]!.id
+    const r = t.make()
+    r.setEnabled('甲', id, false)
+    await r.tick()
+    const written = at('2026-11-28T10:00:00')
+    fs.utimesSync(t.file, written, written) // 旧行若还在，重开时已错过发日报的时刻
+    const state = path.join(t.place.state, '例行任务状态.json')
+    const before = fs.readFileSync(state, 'utf8')
+    const interrupted = new Error('模拟进程中断')
+    const rename = fs.renameSync
+    let committed = false
+    const mock = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (committed) throw interrupted // 第二次改名和任何回退都来不及写盘
+      rename(from, to)
+      committed = true
+    })
+    try {
+      r.remove('甲', id)
+    } catch (err) {
+      if (err !== interrupted) throw err
+    } finally {
+      mock.mockRestore()
+    }
+    const restarted = t.make()
+    restarted.start()
+    expect.soft(listRoutines(t.place, '甲', t.dir)).toEqual([])
+    expect.soft(fs.readFileSync(state, 'utf8')).toBe(before)
+    t.setNow('2026-11-29T15:00:00')
+    await restarted.tick()
+    expect(t.sent).toEqual([])
+  })
+
+  it('D7 例行任务状态.json 改名失败只记日志，删除成功且列表保留其他任务', () => {
+    const keep = '- 每天 12:00 整理\n'
+    const t = mk({ text: '- 每天 11:05 发日报\n' + keep })
+    const [item, other] = listRoutines(t.place, '甲', t.dir)
+    const r = t.make()
+    r.setEnabled('甲', item!.id, false)
+    const state = path.join(t.place.state, '例行任务状态.json')
+    const rename = fs.renameSync
+    const mock = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(to)) === '例行任务状态.json') throw new Error('状态无法改名')
+      rename(from, to)
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(r.remove('甲', item!.id)).toEqual({ deleted: true, list: [other] })
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('状态无法改名'))
+    } finally {
+      mock.mockRestore()
+      log.mockRestore()
+    }
+    expect(fs.readFileSync(t.file, 'utf8')).toBe(keep)
+    expect(fs.readFileSync(state, 'utf8')).toContain(item!.id)
     expect([t.dir, t.place.state].flatMap(dir => fs.readdirSync(dir)).filter(f => f.endsWith('.tmp'))).toEqual([])
   })
 

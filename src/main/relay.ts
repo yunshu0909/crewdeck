@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parsePick, ProviderSwitch } from './provider/guard'
 import { ProviderVerificationError } from './provider/verify'
-import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type CloneCloseResult, type Live, type LogEntry, type QueuedMessage, type SubmitResult, type WorkStatus } from '../shared/types'
+import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type CloneCloseResult, type Live, type LogEntry, type QueuedMessage, type SubmitResult, type SwitchRoute, type WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
 import { clearSession, loadSession, saveSession, sessionOlderThanFolder, sessionWasZCode } from './brains/sessions'
@@ -41,15 +41,13 @@ import { cloneRecord, conversationDirOf } from './conversation/target'
 import { employeeDirOf, resolveWorkDir, rootDirs, type Place } from './paths'
 import { assertUsable, chiefOf, openClone as createClone } from './service'
 import { appendInside, readInside } from './employees/writer'
-import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, finishSwitchSettings, pendingHandoff, setCurrentBrain, verifiedExternalHandoff } from './brains/current'
+import { allowedBrains, clearPendingHandoff, clearZCodeNotice, currentBrainInfo, employeeIdentity, finishSwitchSettings, forgetCurrentBrain, pendingHandoff, setCurrentBrain, verifiedExternalHandoff } from './brains/current'
 import { forgetNotice, hasHistory, isMoved, noticeEmployee } from './employees/moved'
 import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './handoff/build'
 import { prepareSwitchHandoff } from './handoff/switch'
-import type { SwitchRoute } from '../shared/types'
 import { WAIT_CHAT, turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
 import { choiceState } from '../shared/choice'
 import { attachmentPath, checkAttachments, removeStored, storeAttachments } from './attachments'
-import { forgetCurrentBrain } from './brains/current'
 import { forgetLook } from './employees/look'
 import { forgetRoutines } from './routines/scheduler'
 import type { AttachFile } from './brains/attach'
@@ -125,6 +123,7 @@ interface Runtime {
   turnSentAt?: number
   quotaNotices: Map<BrainId | ProviderId, number>
   sessionId?: string
+  missingResume?: string
   confirmSession?: (sessionId: string) => void
   memoryCursor?: string
   sentMemoryCursor?: string
@@ -210,6 +209,7 @@ export class Relay {
   private usage?: UsageHooks
   private claudeModels?: () => ClaudeChoices
   private waits: WaitHub
+  readonly thinking = (id: string) => !!this.rt.get(id)?.turnOpen && this.waits.thinking(id)
   private pids: BrainPids
 
   constructor(
@@ -1347,7 +1347,7 @@ export class Relay {
           let work: string | undefined
           try { work = this.workDir(rec) } catch { work = undefined }
           r.taskTurn = this.tasks.begin({
-            employee: id, dir: rec.dir, brain: kind, ...(work ? { work } : {}),
+            employee: id, dir: rec.dir, brain: kind, reviewed: rec, ...(work ? { work } : {}),
             methods: userOnlyFiles(rec.clone?.ownerDir ?? rec.dir).filter((file) => file.startsWith('方法/')),
             ...(rec.clone ? { methodDir: rec.clone.ownerDir, ownerId: rec.clone.ownerId } : {})
           }, origin)
@@ -1578,7 +1578,7 @@ export class Relay {
     const handoffOptions = { dir: rec.dir, memoryDir: ownerDir, root: this.place.root, 名字: cfg.名字, 到: eff.脑, 原因: handoffReason, ...(zcodeBefore ? { 从名字: 'ZCode' } : {}), upTo }
     const handoff = switched ?? (!modelRestart && !pendingFile && history ? buildHandoff(handoffOptions) : undefined)
     // 送给大脑的说明也打码：你在我是谁里贴过的钥匙不跟着发出去
-    const base = { cwd: work, instructions: redact(instructions), ...(handoff ? { [switched !== undefined ? 'handoffPending' : 'handoffIfNew']: forBrain(handoff, rec.dir, this.place.root) } : {}), ...(canResume ? { resume: last!.会话 } : {}) }
+    const base = { cwd: work, instructions: redact(instructions), ...(handoff ? { [switched !== undefined ? 'handoffPending' : 'handoffIfNew']: forBrain(handoff, rec.dir, this.place.root) } : {}), ...(canResume ? { resume: last!.会话, resumeMissing: last!.会话 === r.missingResume } : {}) }
     return { cfg, eff, external, memory, sections, 指纹, last, 身份, sameSession, canResume, modelRestart, pendingSession, pendingFile, switched, handoffOptions, handoff, base }
   }
 
@@ -1818,14 +1818,14 @@ export class Relay {
     if (!r || r.brain !== brain) return // 旧大脑的消息不算
     // 文件夹已经换成别人了：旧大脑这一轮剩下的字、步骤、收尾都不许写进新档案
     if (r.身份 !== employeeIdentity(r.dir)) return
+    if (e.t === 'warm-exit' || (r.switching && e.t === 'exit')) {
+      if (e.t === 'warm-exit') r.missingResume = e.missingResume
+      r.brain = undefined
+      r.info = undefined
+      r.sessionId = undefined
+      return
+    }
     if (r.switching) {
-      if (e.t === 'exit') {
-        // 换的时候旧大脑自己退出了：放掉它；换不成的话，下一句重新起它、接回旧会话
-        r.brain = undefined
-        r.info = undefined
-        r.sessionId = undefined
-        return
-      }
       // 正在换大脑：旧大脑这时冒出来的确认一律回绝，别的不收
       if (e.t === 'ask') {
         try {

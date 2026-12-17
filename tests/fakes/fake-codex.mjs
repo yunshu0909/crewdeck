@@ -482,6 +482,7 @@ rl.on('line', (line) => {
   }
   switch (m.method) {
     case 'initialize':
+      if (process.env.FAKE_CODEX_INIT_GATE && fs.existsSync(process.env.FAKE_CODEX_INIT_GATE)) return void setTimeout(() => rl.emit('line', line), 25)
       return reply(m.id, { userAgent: 'fake', codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos' })
     case 'initialized':
       initialized = true

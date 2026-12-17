@@ -3,7 +3,6 @@ import { deferOffline, interruptedWaiting, requeueInterrupted, started } from '.
 import { maskKeys } from '../api-keys/mask'
 import { commandLog, CommandRun, type CommandLaunch } from './command-runner'
 import { finishCommand, type CommandRecord } from './command-record'
-import type { CommandDraft } from './protocol'
 import { restrictedTask } from '../continuity/sharing'
 import { projectAt } from '../continuity/project'
 import fs from 'node:fs'
@@ -19,21 +18,10 @@ import { childInstructions } from './instructions'
 import {
   applyDraft, nextNumber, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, stuckSince, writeBook, type TaskBook, type TaskRecord
 } from './ledger'
-import { clearPosts, clearVerdict, POSTS, readPosts, readVerdict } from './protocol'
+import { clearPosts, clearVerdict, POSTS, readPosts, readVerdict, type CommandDraft } from './protocol'
 import type { TaskRunner } from './runner'
-
-export interface TaskTarget {
-  employee: string
-  dir: string
-  brain: BrainId
-  methods?: readonly string[]
-  /** 做事方法所在文件夹：分身用本人的（方法共享），不写就用 target.dir。 */
-  methodDir?: string
-  /** 分身本人的员工编号，用于共享资料里的保密值打码。 */
-  ownerId?: string
-  /** 员工的工作目录：没写目录的活在这里做，排队时和写了目录的活按真实路径比。 */
-  work?: string
-}
+import { dispatchAccess, type TaskTarget } from './target'
+export type { TaskTarget } from './target'
 
 type Origin = 'user' | 'internal' | 'routine' | 'other'
 
@@ -50,6 +38,8 @@ interface EmployeeTasks {
   target: TaskTarget
   identity: string
   book: TaskBook
+  /** 仅收稿时待过目的子轮用开轮设置，按派活顺序隔开，不写进台账。 */
+  pendingReview?: Map<number, TaskTarget>
   notes: Note[]
   turn?: TaskTurn
   storageBlocked?: boolean
@@ -111,7 +101,7 @@ function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRe
 }
 
 interface Hooks {
-  peerAccess?: (employee: string) => PeerAccess | undefined
+  peerAccess?: (employee: string) => PeerAccess | { 变化: string[] } | undefined
   commandEnv?: (target: TaskTarget) => NodeJS.ProcessEnv
   commandNote?: (target: TaskTarget, row: CommandRecord) => void
   wake: (target: TaskTarget) => void
@@ -466,9 +456,14 @@ export class TaskScheduler {
           try { writtenAt = fs.statSync(path.join(ref.target.dir, POSTS, submitted.file)).mtime.toISOString() } catch { /* 用现在 */ }
           // 已交代记收轮这一刻：员工常先写稿再说汇报，记稿件时刻会让老板中途插话就提前收起
           const at = draft.操作 === '已交代' ? new Date().toISOString() : writtenAt
+          let fallback: TaskTarget | undefined
           const task = this.edit(ref, (book) => {
             const row = applyDraft(book, draft, ++this.order, turn.origin === 'internal', at, ref.target.work)
-            if (draft.操作 === '派出' || draft.操作 === '接着说') row.协作 = this.hooks.peerAccess?.(ref.target.employee)
+            if (draft.操作 === '派出' || draft.操作 === '接着说') {
+              const snapshot = dispatchAccess(ref.target, this.hooks.peerAccess?.(ref.target.employee))
+              row.协作 = snapshot.access
+              fallback = snapshot.fallback
+            }
             if (row.状态 === '排队' && connectivity.blocked) row.等联网 ??= '开工'
             const receipt = draft.操作 === '已交代'
             if ((turn.restricted && !receipt) || (turn.origin !== 'user' && draft.操作 === '派出')) {
@@ -478,7 +473,9 @@ export class TaskScheduler {
             }
             return row
           })
+          if (fallback) (ref.pendingReview ??= new Map()).set(task.顺序, fallback)
           if (draft.操作 === '撤掉') {
+            ref.pendingReview?.delete(task.顺序)
             if (task.停止) this.runner.stop(task.UUID)
             else wakeFor.push(task.UUID)
           }
@@ -870,7 +867,8 @@ export class TaskScheduler {
   }
 
   private async run(ref: EmployeeTasks, queued: TaskRecord): Promise<void> {
-    const { target } = ref
+    const fallback = ref.pendingReview?.get(queued.顺序)
+    const target = fallback ?? ref.target
     const uuid = queued.UUID
     const update = (change: (task: TaskRecord) => void) => {
       this.edit(ref, (book) => change(book.活.find((t) => t.UUID === uuid && t.子轮 === queued.子轮)!))
@@ -905,7 +903,7 @@ export class TaskScheduler {
       clearVerdict(target.dir, uuid)
       let pendingModel: Pick<TaskRecord, '实际模型' | '实际思考'> | undefined
       const request = (resume: TaskRecord['会话'], prompt: string) => this.runner.run({
-        employee: target.employee, uuid,
+        employee: target.employee, uuid, reviewed: fallback?.reviewed,
         prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(brain ? { brain } : {}),
         expectedModel: resuming ? queued.续接模型 : undefined,
         ...(queued.模型 ? { 模型: queued.模型, ...(queued.思考 ? { 思考: queued.思考 } : {}) } : {}),
@@ -991,6 +989,7 @@ export class TaskScheduler {
         }
       }
     } finally {
+      if (fallback && !ref.book.活.some(t => t.顺序 === queued.顺序 && t.状态 === '排队')) ref.pendingReview?.delete(queued.顺序)
       await (released ?? this.runner.releaseOf?.(uuid))
     }
   }

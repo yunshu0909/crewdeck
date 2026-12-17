@@ -70,7 +70,7 @@ export class ClaudeBrain implements Brain {
   private refused?: string
   /** 它实际生效的权限模式核对过了没有（核对前来的确认一律回绝）。 */
   private verified = false
-  private initialPick?: BrainSetting
+  private initialPick?: StartOptions
   private resumed = false
   private nativeModel?: string
   private nativeEfforts = new Map<string, string | null>()
@@ -185,7 +185,7 @@ export class ClaudeBrain implements Brain {
   /** #118 R5：选中员工时起好会话进程，发一次读设置的控制请求（不发话、不花额度），等到 system/init。 */
   prewarm(o: StartOptions): Promise<void> {
     if (this.warming) return this.warming
-    if (this.sessionId || this.warm || this.closed || parsePick(o.模型) || o.requireResume || o.confirmResume || o.prepareHandoffIfNew) return Promise.resolve()
+    if (this.sessionId || this.warm || this.closed || parsePick(o.模型) || o.resumeMissing || o.requireResume || o.confirmResume || o.prepareHandoffIfNew) return Promise.resolve()
     let spawned!: () => void
     this.spawning = new Promise<void>((resolve) => { spawned = resolve })
     const run = (async () => {
@@ -366,7 +366,7 @@ export class ClaudeBrain implements Brain {
       const warm = this.adoptWarm(key)
       if (warm?.resumed) return this.adopted(o, warm)
       // 预热时已经确认找不到原会话：不再接一次，直接照原规则新开（必须接原会话的照样报接不上）
-      const known = this.missingResume === o.resume
+      const known = o.resumeMissing || this.missingResume === o.resume
       this.missingResume = undefined
       // 带「接上次」起它：接不上的会马上报「No conversation found」并退出；两秒内没退出就是接上了
       if (!known) this.emit({ t: 'wake', 步: 'session', 好: false })
@@ -720,6 +720,9 @@ export class ClaudeBrain implements Brain {
       this.proc = undefined
       this.seenInit = false
       this.onInit?.()
+      // 只有发话已在等这段会话、且允许改为新开时，才由这次 start 接着交接。必须接回的会报错，仍要清旧接头。
+      const restarting = this.missingResume && this.initialPick?.resume === this.missingResume && !this.initialPick.requireResume
+      if (!this.closed && !restarting) this.emit({ t: 'warm-exit', missingResume: this.missingResume })
       return
     }
     if (this.verifyingProvider) return

@@ -584,7 +584,7 @@ describe('1-5 可续的官方旧会话也预热（接回）', () => {
 })
 
 describe('1-5 预热时确认接不上原会话', () => {
-  it.each(['立即发', '稍后发', '必须接回', '写入后才报缺失'] as const)('%s：只在确定缺失且允许新开时带交接送一次', async (mode) => {
+  it.each(['立即发', '稍后发', '登录变化', '必须接回', '写入后才报缺失'] as const)('%s：只在确定缺失且允许新开时带交接送一次', async (mode) => {
     const sessions = path.join(fs.mkdtempSync(path.join(tempPlace().root, '..', 'sessions-')), 's')
     const first = office('claude', { FAKE_CLAUDE_EARLY_INIT: '1', FAKE_CLAUDE_SESSIONS: sessions })
     await relay!.send('甲', '第一句')
@@ -598,15 +598,22 @@ describe('1-5 预热时确认接不上原会话', () => {
     }
     relay = new Relay(first.place, first.make, () => undefined)
     await relay.prepare('甲')
-    if (mode === '稍后发') {
+    if (mode === '稍后发' || mode === '登录变化') {
       await until(() => first.f.read().filter((l) => l.类 === '起').length === 2)
-      await new Promise((r) => setTimeout(r, 300))
+      await until(() => !pidsOf(first.place.state).length)
+    }
+    if (mode === '登录变化') {
+      first.f.env.FAKE_CLAUDE_LOGIN = 'none'
+      expect((await relay.prepare('甲'))?.登录).toBe('没登录')
+      first.f.env.FAKE_CLAUDE_LOGIN = 'claude.ai'
     }
     if (mode === '必须接回') {
       await expect(relay.send('甲', '答复', undefined, undefined, { 要求会话: previous })).rejects.toThrow(/接不上/)
       expect(first.f.read().filter(l => l.类 === '起')).toHaveLength(2)
       expect(first.f.read().filter(l => l.类 === '一轮')).toHaveLength(1)
       expect(loadSession(first.place.state, first.dir)?.会话).toBe(previous)
+      first.f.env.FAKE_CLAUDE_LOGIN = 'none'
+      expect((await relay.prepare('甲'))?.登录).toBe('没登录')
       return
     }
     const result = await relay.submit('甲', '第二句')
@@ -621,6 +628,7 @@ describe('1-5 预热时确认接不上原会话', () => {
       return
     }
     expect(first.f.read().filter(l => l.类 === '一轮').at(-1)?.说明).toContain('第一句')
+    expect(readLog(first.dir).entries.some(e => e.类 === '标记' && String(e.内容).startsWith('接不上上次的会话，新开了一段'))).toBe(true)
     expect(starts).toHaveLength(3)
     expect(starts.filter((a) => a.includes('--resume'))).toHaveLength(1)
     expect(first.f.read().filter((l) => l.类 === '一轮').map((l) => l.内容)).toEqual(['第一句', '第二句'])
@@ -814,6 +822,59 @@ process.stdin.once('data', () => {
       }
     }
   })
+})
+
+it.each(['重新打开', '直接发话'])('Claude 预热异常退出后，同一位员工%s重查登录，恢复后再次退出也生效', async (action) => {
+  const { place, f, dir, make } = office('claude', { FAKE_CLAUDE_EARLY_INIT: '1' })
+  f.env.FAKE_CLAUDE_SESSIONS = path.join(f.mark, '会话')
+  const sent = () => f.read().filter(l => l.类 === '一轮').map(l => l.内容)
+  for (const text of ['第一句', '第二句']) {
+    const before = sent()
+    expect((await relay!.prepare('甲'))?.登录).toContain('订阅')
+    await until(() => !!relay!.info('甲')?.模型)
+    const pid = pidsOf(place.state)[0]!
+    process.kill(pid, 'SIGKILL')
+    await until(() => !pidsOf(place.state).includes(pid))
+    f.env.FAKE_CLAUDE_LOGIN = 'none'
+    if (action === '重新打开') {
+      const info = relay!.info('甲') ?? await relay!.prepare('甲')
+      expect(info?.登录).toBe('没登录')
+    } else {
+      const result = relay!.send('甲', text).finally(() => until(() => relay!.status('甲') === '空闲'))
+      await expect(result).rejects.toThrow(/没登录/)
+    }
+    expect(sent()).toEqual(before)
+    expect(relay!.status('甲')).toBe('空闲')
+    expect(readLog(dir).entries.some(e => e.内容 === '被打断')).toBe(false)
+    f.env.FAKE_CLAUDE_LOGIN = 'claude.ai'
+    if (action === '直接发话') await relay!.retryLast('甲')
+    else await relay!.send('甲', text)
+    await until(() => relay!.status('甲') === '空闲')
+    expect(sent()).toEqual([...before, text])
+    await relay!.shutdown()
+    relay = new Relay(place, make, () => undefined)
+  }
+})
+
+it('Claude 预热转为正式发话后退出，报本轮失败，不重发，下一次重查登录', async () => {
+  const { f, dir } = office('claude', { FAKE_CLAUDE_EARLY_INIT: '1' })
+  await relay!.prepare('甲')
+  await until(() => !!relay!.info('甲')?.模型)
+  await relay!.send('甲', '退出')
+  await until(() => relay!.status('甲') === '空闲')
+  expect(readLog(dir).entries.filter(e => e.内容 === '这一轮没做成：Claude Code 退出了')).toHaveLength(1)
+  f.env.FAKE_CLAUDE_LOGIN = 'none'
+  expect((await relay!.prepare('甲'))?.登录).toBe('没登录')
+  expect(f.read().filter(l => l.类 === '一轮')).toHaveLength(1)
+})
+
+it('Claude 主动关闭预热进程保留登录记忆', async () => {
+  office('claude', { FAKE_CLAUDE_EARLY_INIT: '1' })
+  await relay!.prepare('甲')
+  await until(() => !!relay!.info('甲')?.模型)
+  expect(cachedLogin('claude')).toBeDefined()
+  await relay!.shutdown()
+  expect(cachedLogin('claude')).toBeDefined()
 })
 
 it('Claude 预热异常退出后，另一位员工重查登录，旧查询不能回填', async () => {

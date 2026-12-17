@@ -62,13 +62,14 @@ export function childInstructions(
   fixed?: { brief?: string; continuing: boolean; access?: PeerAccess }
 ): string {
   const brief = fixed?.brief
+  const access = fixed?.access ?? DEFAULT_PEER_ACCESS
   const fixedBrief = brief
     ? ['## 派活固定交代', '以本轮这份为准，只补充本件做法。派活单的方式、工作目录、允许修改的范围和结案位置照原要求。', '', brief]
     : fixed?.continuing ? ['本轮没有固定交代，原会话里以前的固定交代已撤回。'] : []
   return [
     '你是 Crewdeck 的独立子活，只领本件交代和原会话的业务续话。',
     'API 密钥只用 $变量名，不许打印密钥、贴进回复或写进文件。缺密钥时请主员工在对话里发起存一把密钥，只交名称和变量名。',
-    peerRule(methodDir, fixed?.access),
+    peerRule(methodDir, mode === '只读' ? { ...access, 能改: false } : access),
     mode === '只读' ? '在原工作目录做只读查询。除了结案文件，不修改文件。' : '在原工作目录只改交代允许的范围。',
     '做完一段，单独写一行「进度：……」，写清现在到哪一步（例如「进度：在跑全套测试」）。老板在对话页靠这句看进度，别写命令和内部说法。',
     ...methods.map((method) => `开工前按需只读方法：${path.join(methodDir, method)}`),

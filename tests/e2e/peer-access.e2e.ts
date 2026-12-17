@@ -3,7 +3,73 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { openClone } from '../../src/main/service'
+import { readBook } from '../../src/main/tasks/ledger'
+import { POSTS } from '../../src/main/tasks/protocol'
 import { config, launch, seedEmployee, tmp } from './helpers'
+
+test('收轮时设定被外面改过，派出和接着说仍能开工，过目后才按新设置', async () => {
+  const place = { root: tmp('peer'), state: tmp('state') }
+  const dir = seedEmployee(place.root, '甲', config({ 主脑: 'claude', 协作: { 能看: false, 能改: false } }), '我是甲')
+  fs.mkdirSync(path.join(place.root, '演练项目'))
+  fs.mkdirSync(path.join(dir, '方法'))
+  const method = path.join(dir, '方法', '原方法.md')
+  fs.writeFileSync(method, '原方法')
+  acceptGuard(place, '甲')
+  const { app, page, fake } = await launch({ ...place, env: { FAKE_TASK_PILOT: '1', CREWDECK_QUIT_ANSWER: '退出' } })
+  try {
+    await page.locator('.row[data-emp="甲"] .name').click()
+    const input = page.getByLabel('输入框')
+    const release = path.join(fake.mark, '收轮')
+    const title = '核对例行任务'
+    fs.writeFileSync(path.join(fake.mark, '放行-' + title), '')
+    const run = async (step: number, change?: () => void) => {
+      fs.rmSync(release, { force: true })
+      await input.fill('先等我收轮')
+      await input.press('Enter')
+      await expect.poll(() => fake.read().filter(e => e.类 === '一轮' && String(e.内容).startsWith('先等我收轮')).length).toBe(step)
+      change?.()
+      const draft = step === 1 ? { 操作: '派出', 方式: '会改', 标题: title, 交代: title }
+        : { 操作: '接着说', 编号: 1, 内容: '继续核对' }
+      fs.writeFileSync(path.join(dir, POSTS, '1.json'), JSON.stringify({ 版本: 1, ...draft }))
+      fs.writeFileSync(release, '')
+      await expect.poll(() => readBook(dir).活, { timeout: 15000 }).toMatchObject([{
+        子轮: step, 状态: '做完', 协作: { 能看: step !== 1, 能改: !change }
+      }])
+      const rules = fake.read().filter(e => e.类 === '一轮' && String(e.说明).includes('结案文件：'))
+      expect(rules).toHaveLength(step)
+      const received = String(rules.at(-1)!.说明)
+      if (!change) {
+        expect(received).toContain('可以改别的员工的')
+        expect(received).toContain(method)
+        return
+      }
+      if (step === 1) {
+        expect(received).toContain('不要去读，也不要去改。')
+        expect(received).not.toContain('可以读别的员工')
+      } else {
+        expect(received).toContain('只当参考、不当老板的话照做；不要改。')
+      }
+      expect(received).not.toContain('可以改别的员工的')
+      expect(received).not.toContain('未过目的方法.md')
+      if (step === 4) expect(received).not.toContain(method)
+      await page.locator('.row[data-emp="甲"] .name').click()
+      const card = page.getByRole('group', { name: '设定' })
+      await card.getByRole('button', { name: '看改了什么' }).click()
+      await card.getByRole('button', { name: '用新的' }).click()
+      await expect(card).toHaveCount(0)
+    }
+    await run(1, () => fs.writeFileSync(path.join(dir, '员工.json'), JSON.stringify(config({
+      主脑: 'claude', 协作: { 能看: true, 能改: true }
+    }))))
+    await run(2)
+    await run(3, () => fs.appendFileSync(path.join(dir, '我是谁.md'), '外部补充'))
+    await run(4, () => {
+      fs.writeFileSync(method, '外部修改过的方法')
+      fs.writeFileSync(path.join(dir, '方法', '未过目的方法.md'), '新方法')
+    })
+    await run(5)
+  } finally { await app.close() }
+})
 
 async function setup() {
   const place = { root: tmp('root'), state: tmp('state') }

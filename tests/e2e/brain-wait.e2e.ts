@@ -160,7 +160,7 @@ for (const look of [
   })
 }
 
-test('S2 Claude 点开员工时已预热：第一句只剩平时的「在想」，不画步骤', async () => {
+test('S2 Claude 点开员工时已预热：第一句只剩「在想」，聚焦和再点员工后侧栏仍同步', async () => {
   const o = office('claude')
   L = await launch({ ...o, env: { FAKE_CLAUDE_EARLY_INIT: '1', FAKE_BRAIN_HOLD: '1' } })
   const { page, fake } = L
@@ -174,18 +174,42 @@ test('S2 Claude 点开员工时已预热：第一句只剩平时的「在想」�
   await expect(page.locator('.row[data-emp="研发员工"] .doing-what')).toHaveText('在想')
   expect(fake.read().filter((l) => l.类 === '起')).toHaveLength(1)
   await page.screenshot({ path: evidence('new-warm-after-light-std.png'), animations: 'disabled' })
-  await stop(page)
+  const sidebar = page.locator('.row[data-emp="研发员工"] .doing-what')
+  for (const action of ['聚焦', '再点员工']) {
+    if (action === '再点员工') {
+      await box(page).fill('再看一遍')
+      await box(page).press('Enter')
+      await expect(sidebar).toHaveText('在想')
+    }
+    // 等新员工出现在侧栏，确认这次名册已经替换完，避免在刷新前误通过。
+    const id = action + '时入职'
+    seedEmployee(o.root, id, config({ 名字: id, 工作目录: '{根}/项目' }), '新同事')
+    acceptGuard(o, id)
+    if (action === '聚焦') await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    else await select(page)
+    await expect(page.locator(`.row[data-emp="${id}"]`)).toBeVisible()
+    await expect(page.locator('.typing')).toHaveText('在想')
+    expect.soft(await sidebar.textContent(), action).toBe('在想')
+    await stop(page)
+    await expect(page.locator('.typing')).toHaveCount(0)
+    await expect(sidebar).toHaveCount(0)
+  }
 })
 
 test('S3 Codex 冷启动：叫醒 Codex → 检查登录 → 在想', async () => {
   const o = office('codex')
-  L = await launch({ ...o, env: { FAKE_CODEX_ACCOUNT_DELAY: '2500', FAKE_BRAIN_HOLD: '1' } })
+  // 选中时已经开始预热。让握手等到发出第一句，确保测到完整的冷启动。
+  const gate = path.join(tmp('gate'), '等叫醒')
+  fs.writeFileSync(gate, '')
+  L = await launch({ ...o, env: { FAKE_CODEX_INIT_GATE: gate, FAKE_CODEX_ACCOUNT_DELAY: '2500', FAKE_BRAIN_HOLD: '1' } })
   const { page } = L
   await select(page)
   await box(page).fill('帮我看下 0.9.31 还差什么')
   await box(page).press('Enter')
   const line = page.locator('.typing .wait-steps')
   await expect(line.locator('.s')).toHaveText(['叫醒 Codex', '检查登录', '在想'])
+  await expect(line.locator('.s.now')).toHaveText('叫醒 Codex')
+  fs.rmSync(gate)
   await expect(line.locator('.s.now')).toHaveText('检查登录')
   await expect(line.locator('.s.now')).toHaveText('在想', { timeout: 8000 })
   await expect(page.locator('.row[data-emp="研发员工"] .doing-what')).toHaveText('在想')

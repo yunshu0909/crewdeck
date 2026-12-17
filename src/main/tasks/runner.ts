@@ -13,6 +13,7 @@ import { PRESETS } from '../provider/presets'
 import { parsePick } from '../provider/guard'
 import { brainSettingsProblem, readBrainSettings, type BrainSetting } from '../employees/brain-settings'
 import { safePath } from '../employees/writer'
+import type { EmployeeRecord } from '../employees/store'
 import { resolveWorkDir, type Place } from '../paths'
 import { assertUsable } from '../service'
 import { tasksEnabled } from './enabled'
@@ -63,6 +64,7 @@ export interface TaskSession {
 
 export interface TaskRequest {
   employee: string
+  reviewed?: EmployeeRecord
   uuid: string
   prompt: string
   instructions: string
@@ -92,7 +94,7 @@ export interface TaskRunResult {
   released: Promise<void>
 }
 
-export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess, token?: string) => Brain
+export type MakeTaskBrain = (employee: string, kind: BrainId, watch: WatchProcess, token?: string, reviewed?: EmployeeRecord) => Brain
 
 interface Lane {
   provider?: string
@@ -286,7 +288,7 @@ export class TaskRunner {
     if (this.closing) return
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.uuid)) throw new Error('子活编号不对')
     if (this.lanes.has(input.uuid)) throw new Error('这件活的接头还没退出')
-    const employee = assertUsable(this.place, input.employee)
+    const employee = assertUsable(this.place, input.employee, input.reviewed)
     const primary = currentBrain(this.place.state, employee.dir, employee.config!)
     // 这件活指定了大脑就用它，没写用员工现在的大脑；旧会话是别的大脑就不能接着用了
     const kind = input.brain ?? primary
@@ -538,7 +540,7 @@ export class TaskRunner {
       // 按「原会话接不上」处理：调度会带上原交代新开一段，还算同一件事
       if (unpicked) throw new Error(`大脑面板里没给这位员工的 ${BRAIN_NAMES[kind]} 选模型，先选好再接着做`)
       if (stale) throw new Error('原来的会话接不上了（换了大脑或模型）')
-      brain = this.make(input.employee, kind, watched, token)
+      brain = this.make(input.employee, kind, watched, token, input.reviewed)
       lane.keyRevision = brain.keyRevision
       brain.onEvent(onEvent)
       const info = await brain.open()
