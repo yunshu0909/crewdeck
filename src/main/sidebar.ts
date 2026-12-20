@@ -1,4 +1,4 @@
-import { pendingPage } from './memory/long-page'
+import { pageReminder } from './memory/long-page'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -92,10 +92,15 @@ export class SidebarState {
       entries = readLog(dir).entries
     }
     out.actions = questions(entries, pending, seq)
-    const card = !rec.clone && pendingPage(this.place.state, dir)
+    const { card, draft } = rec.clone ? {} : pageReminder(this.place.state, dir)
     if (card) out.actions.push({
-      label: '看一眼长期页', at: card.时间, seq: 0, // 对话记录从 1 开始，0 定位到末尾的长期页卡。
-      text: card.类型 === '过目' ? '第一版长期页整理好了' : '长期页有改动，等你看一眼'
+      label: '看一眼长期页', at: card.时间,
+      ...(card.类型 === '过目' ? { longPage: true } : { seq: 0 }),
+      text: card.类型 === '过目' ? '第一版长期页整理好了，等你看一眼' : '长期页有改动，等你看一眼'
+    })
+    else if (draft?.状态 === '没整理好') out.actions.push({
+      label: '重新整理', at: draft.时间, longPage: true,
+      text: '第一版长期页没整理好：' + (draft.超时 ? '这次没在 20 分钟里写完' : draft.原因)
     })
     // 员工请老板存一把密钥、还没处理：也是要老板做的事（#104）。存好、不存、关掉后 keyCard 就没了。
     const keyAsk = relay.keyCard(id)

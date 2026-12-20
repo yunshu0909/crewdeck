@@ -61,7 +61,7 @@ export interface GuardChange {
 }
 
 /** 所有需要老板处理的待办事项种类（单一权威登记表：新增种类必须同步在侧栏生产者与呈现表补齐，否则编译与守护单测直接报错）。 */
-export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥', '看一眼长期页'] as const
+export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥', '看一眼长期页', '重新整理'] as const
 export type BossTodoLabel = (typeof BOSS_TODO_LABELS)[number]
 export type BossTodoSource = 'main/sidebar.ts' | 'renderer/components/sidebarModel.ts'
 
@@ -70,6 +70,7 @@ export const BOSS_TODO_META: Record<BossTodoLabel, { tone: 'ask' | 'normal'; sou
   验收: { tone: 'normal', source: 'main/sidebar.ts' },
   看一眼: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
   入职: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
+  重新整理: { tone: 'normal', source: 'main/sidebar.ts' },
   看一眼长期页: { tone: 'normal', source: 'main/sidebar.ts' },
   存密钥: { tone: 'normal', source: 'main/sidebar.ts' }
 }
@@ -79,6 +80,7 @@ export function bossTodoClassName(label: BossTodoLabel): string {
 }
 
 export interface SidebarAction {
+  longPage?: boolean
   label: BossTodoLabel
   text: string
   at: number
@@ -265,11 +267,14 @@ export interface TrayTask {
   记录: TrayRecord[]
 }
 
-export type DailyActivity = { 补写: boolean; 名字: string; 时间: string }
+type Activity = { 员工: string; 名字: string; 开始: string }
+export type DailyActivity = Activity & { 类型: '日报'; 补写: boolean }
+export type FirstPageActivity = Activity & { 类型: '整理' }
+export type MemoryActivity = FirstPageActivity | DailyActivity
 export type DailyProfile = { 开着: boolean; 日报: { 日期: string; 标题: string }[]; 总数: number; 读失败?: boolean }
 
 export interface TrayView {
-  日报?: DailyActivity
+  记忆活动?: MemoryActivity[]
   任务: TrayTask[]
 }
 
@@ -530,6 +535,7 @@ export interface CrewdeckApi {
   listDrafts(): Promise<DraftSummary[]>
   /** 入职：把你看过的这一版草稿挪进员工名册。 */
   hire(id: string, 凭据: string): Promise<EmployeeSummary[]>
+  retryLongPage(id: string): Promise<void>
   decideLongPage(id: string, token: string, use: boolean): Promise<string | undefined>
   acceptGuard(id: string, 凭据: string): Promise<EmployeeSummary[]>
   boot(): Promise<{ 根: string; 错误?: string }>

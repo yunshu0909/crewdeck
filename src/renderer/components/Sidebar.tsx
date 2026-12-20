@@ -361,7 +361,7 @@ export function Sidebar(props: {
             <>
               <h2>等你的<span>{actions.length + waiting.length}</span></h2>
               {actions.map((a, i) => (
-                <button type="button" className="todo-row"
+                <button type="button" className="todo-row" data-long-page={a.longPage || undefined}
                   key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
                   <Avatar e={a.employee} />
                   <span className="todo-main">

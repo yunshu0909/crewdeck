@@ -18,6 +18,7 @@ const Chev = () => (
 )
 
 export function Profile(props: {
+  pageTarget?: { page: string; daily: boolean }
   writingDaily?: boolean
   detail: EmployeeDetail
   face: EmployeeSummary
@@ -177,8 +178,8 @@ export function Profile(props: {
           </button>
         </div>
       </section>
-      <PageSection view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
-      <DailySection owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
+      <PageSection id={props.face.分身?.本人 ?? props.face.id} target={props.pageTarget?.daily ? undefined : props.pageTarget} view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
+      <DailySection target={props.pageTarget?.daily ? props.pageTarget : undefined} owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
       <section>
         <div className="box">
           <button type="button" className="line" onClick={props.onOpenFolder}>

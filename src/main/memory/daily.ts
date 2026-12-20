@@ -35,6 +35,7 @@ export class DailySummaries {
     private unavailable: (id: string) => boolean) {}
 
   opening(dir: string) { return openingReports(this.place, dir) }
+  activities() { return Array.from(this.jobs.values()).flatMap(job => job.activity ?? []) }
   activity(id: string) { return this.jobs.get(id)?.activity }
 
   profile(id: string, now: Date, enabled?: unknown, all = false): DailyProfile {
@@ -147,7 +148,7 @@ export class DailySummaries {
       const 补写 = away || !!plan.pending || data.day < through || +now - +new Date(workDay(now) + 'T03:00:00') > 5 * 60_000
       plan.pending = data.day
       savePlan(this.place, id, plan)
-      job.activity = { 补写, 名字: redact(cfg.名字), 时间: now.getHours() + ':' + now.toTimeString().slice(3, 5) }
+      job.activity = { 类型: '日报', 员工: id, 补写, 名字: redact(cfg.名字), 开始: new Date(started).toISOString() }
       this.changed?.(id)
       timer = setTimeout(() => deadline.abort(), DAILY_TIMEOUT)
       brain = this.make(id, kind)

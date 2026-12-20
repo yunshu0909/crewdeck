@@ -1,5 +1,5 @@
-import { Fragment, useRef, useState } from 'react'
-import { entry, parsePage, type PageCard, type PageView } from '../../shared/long-page'
+import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { entry, parsePage, type DraftStatus, type PageCard, type PageView } from '../../shared/long-page'
 import { errText } from './useBrainDraft'
 import '../styles/long-page.css'
 
@@ -32,17 +32,96 @@ function modified(ms?: number) {
   return ' · ' + day + ' ' + d.toTimeString().slice(0, 5) + ' 改过'
 }
 
-export function PageSection({ view, ask }: { view?: PageView; ask: () => void }) {
+function FirstReview({ id, card }: { id: string; card: PageCard }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const toggle = useRef<HTMLButtonElement>(null)
+  async function apply(use: boolean) {
+    if (busy) return
+    setError('')
+    setBusy(true)
+    try {
+      const stale = await window.crewdeck.decideLongPage(id, card.id, use)
+      if (stale) setError(stale)
+    } catch (e) {
+      setError('没换上：' + errText(e) + '再点一次「' + (use ? '用新的' : '不用') + '」试试。')
+    } finally { setBusy(false) }
+  }
+  useLayoutEffect(() => {
+    if (!open) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return
+      e.stopPropagation()
+      setOpen(false)
+      toggle.current?.focus()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [open])
+  return <>
+    <div className="line">
+      <span className="grow">第一版长期页整理好了，等你看一眼
+        <small>从以前记的 {card.原条数} 条整理出 {count(card.全文)} 条。点「用新的」后下一句起开场带它</small>
+      </span>
+      <button ref={toggle} className="btn" disabled={busy} onClick={() => setOpen(!open)} aria-expanded={open}>
+        {open && !busy && !error ? '收起' : '看一眼'}
+      </button>
+    </div>
+    {open && <div className="page-doc first-doc" role="dialog" aria-label="第一版长期页全文">
+      <div className="first-actions">
+        <span>看过选一个：用新的，下一句起开场带它；不用，从空白开始，旧记忆不删</span>
+        <button className="btn" disabled={busy} onClick={() => void apply(false)}>不用</button>
+        <button className="btn pri" disabled={busy} onClick={() => void apply(true)}>{busy ? '正在换上…' : '用新的'}</button>
+      </div>
+      {error && <div className="bad-text" role="alert">{error}</div>}
+      <Document body={card.全文} />
+    </div>}
+  </>
+}
+
+function DraftLine({ id, draft }: { id: string; draft: DraftStatus }) {
+  const [error, setError] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const retry = async () => {
+    setRetrying(true)
+    setError('')
+    try { await window.crewdeck.retryLongPage(id) }
+    catch (e) { setError(errText(e)) }
+    finally { setRetrying(false) }
+  }
+  if (draft.状态 === '在整理') return <div className="line" role="status">
+    <span className="grow">正在整理第一版长期页
+      <small>{new Date(draft.时间).toTimeString().slice(0, 5)} 开始，最多 20 分钟。整理时开场照旧带最近 20 条</small>
+    </span>
+  </div>
+  return <div className="line">
+    <span className="grow">第一版长期页没整理好<small>{draft.原因}之前开场照旧带最近 20 条</small>
+      {error && <span className="bad-text" role="alert">{error}</span>}
+    </span>
+    <button className="btn pri" disabled={retrying} onClick={() => void retry()}>重新整理</button>
+  </div>
+}
+
+export function PageSection({ id, target, view, ask }: {
+  id: string; target?: { page: string }; view?: PageView; ask: () => void
+}) {
+  const section = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (target) section.current?.scrollIntoView({ block: 'center' })
+  }, [target])
   const dialog = useRef<HTMLDialogElement>(null)
   const body = view?.全文 ?? ''
   const total = count(body)
   const empty = !total && !body.replace(/^### .*$/gm, '').trim()
-  return <section className="long-page" aria-label="长期要记的">
+  return <section ref={section} className="long-page" aria-label="长期要记的">
     <h4>长期要记的<button onClick={ask} title="在输入框里填好半句，你接着说">想改？跟它说 ›</button></h4>
     <div className="box">
       {view?.重建提示 && <div className="line" role="status">{view.重建提示}</div>}
-      {view?.卡?.类型 === '过目' ? <div className="line"><span className="grow">第一版长期页等你看一眼<small>在对话里的卡上点「用新的」才生效；之前开场照旧带最近 20 条</small></span></div>
-        : view?.读失败 ? <div className="line bad-text">长期页读不出来，请检查员工文件夹。</div>
+      {view?.读失败 ? <div className="line bad-text">长期页读不出来，请检查员工文件夹。</div>
+        : view?.卡?.类型 === '过目' ? <FirstReview key={view.卡.id} id={id} card={view.卡} />
+        : view?.整理 ? <DraftLine key={view.整理.时间} id={id} draft={view.整理} />
+        : view?.有旧档 ? <div className="line muted">开场照旧带最近 20 条</div>
         : empty ? <div className="line"><span className="grow muted">还是空的。它干活时听到你定的事，会自己记进来。</span></div>
         : <div className="lp">
           <div className="lpt"><span className="n">{total} 条{modified(view?.修改时间)}</span>
@@ -53,6 +132,7 @@ export function PageSection({ view, ask }: { view?: PageView; ask: () => void })
           </Fragment>)}
         </div>}
     </div>
+    {empty && view?.已拒绝 && <div className="page-done">没用这版，从空白长期页开始；以前的记忆留在它文件夹里。</div>}
     <dialog className="page-doc" ref={dialog} aria-label="长期页全文" onKeyDown={e => e.stopPropagation()} onClick={e => {
       if (e.target === dialog.current && !dialog.current?.matches(':hover')) dialog.current?.close()
     }}>
@@ -85,44 +165,36 @@ function Review({ id, name, card, onDone }: { id: string; name: string; card: Pa
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const first = card.类型 === '过目'
-  const n = first ? count(card.全文) : card.变化.length
+  const n = card.变化.length
   async function submit(use: boolean) {
     if (busy) return
     setBusy(true)
     setError('')
     try {
       const stale = await window.crewdeck.decideLongPage(id, card.id, use)
-      onDone(stale ?? (first
-        ? use ? `✓ ${name}的长期页已换上，下一次说话起开场带它（${n} 条）` : `没用这版。${name}从空白长期页开始，以后干活时自己往里记；以前的记忆留在它文件夹里。`
-        : use ? `✓ 这次改动已换上（含你定的 ${n} 条）` : '没用这次改动，你定的条目照旧。'))
+      onDone(stale ?? (use ? `✓ 这次改动已换上（含你定的 ${n} 条）` : '没用这次改动，你定的条目照旧。'))
     } catch (e) {
       setError('没换上：' + errText(e) + '再点一次「' + (use ? '用新的' : '不用') + '」试试。')
     } finally { setBusy(false) }
   }
-  return <div className="card guard long-page" role="group" data-seq="0" aria-label={first ? '长期页' : '长期页改动'}>
+  return <div className="card guard long-page" role="group" data-seq="0" aria-label="长期页改动">
     <div className="guard-h">
-      <span className="grow">{first ? `${name}的第一版长期页整理好了，先看一眼`
-        : n ? `${name}刚才改长期页，动了你定的 ${n} 条规矩` : `${name}刚才改长期页，${card.全文.trim() ? '缺了标题' : '清空了整页'}`}
-        <span className="s">{first
-          ? `从它以前记的 ${card.原条数} 条整理出 ${n} 条。看过点「用新的」，下一轮起开场带它；之前照旧带最近 20 条。`
-          : '这次改动先没生效。看过点「用新的」才换上；之前照旧。不影响你跟它说话。'}</span>
+      <span className="grow">{n ? `${name}刚才改长期页，动了你定的 ${n} 条规矩` : `${name}刚才改长期页，${card.全文.trim() ? '缺了标题' : '清空了整页'}`}
+        <span className="s">这次改动先没生效。看过点「用新的」才换上；之前照旧。不影响你跟它说话。</span>
       </span>
-      <button className="btn" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? '收起' : first ? '看一眼' : '看改了什么'}</button>
+      <button className="btn" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? '收起' : '看改了什么'}</button>
       <button className="btn" disabled={busy} onClick={() => void submit(false)}>不用</button>
       <button className="btn pri" disabled={busy} onClick={() => void submit(true)}>{busy ? '正在换上…' : '用新的'}</button>
     </div>
     {error && <div className="bad-text pad" role="alert">{error}</div>}
-    {open && (first
-      ? <div className="review-b"><div className="page-doc"><Document body={card.全文} /></div></div>
-      : <Changes card={card} />)}
+    {open && <Changes card={card} />}
   </div>
 }
 
 export function PageReview({ id, name, view, seq }: { id: string; name: string; view?: PageView; seq?: number }) {
   const [done, setDone] = useState<{ seq?: number; text: string }>()
   const card = view?.卡
-  if (card) return <Review key={card.id} {...{ id, name, card }} onDone={text => setDone({ seq, text })} />
+  if (card?.类型 === '改动') return <Review key={card.id} {...{ id, name, card }} onDone={text => setDone({ seq, text })} />
   const status = view?.提示 || (done?.seq === seq && done?.text)
   return status ? <div className="page-done" role="status">{status}</div> : null
 }

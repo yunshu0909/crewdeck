@@ -34,11 +34,12 @@ export function addMemory(dir: string, text: string, now: Date = new Date(), sou
 
 type IndexedMemory = MemoryItem & { source?: string }
 
-function memoryIndex(dir: string): IndexedMemory[] {
+function memoryIndex(dir: string, strict = false): IndexedMemory[] {
   let text: string | undefined
   try {
     text = readInside(dir, path.join('记忆', 'MEMORY.md'))
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     return []
   }
   if (!text) return []
@@ -48,6 +49,15 @@ function memoryIndex(dir: string): IndexedMemory[] {
     if (m) items.push({ 一句话: m[1]!, 时间: m[2]!, 文件: m[3]!, ...(m[4] ? { source: m[4] } : {}) })
   }
   return items
+}
+
+// 索引按收轮顺序只追加。过目卡的原条数就是这一版读到的末尾，重试会产生新边界。
+export function memoryAfter(dir: string, count: number): string[] {
+  return memoryIndex(dir, true).slice(count).map(item => {
+    if (path.basename(item.文件) !== item.文件) throw new Error('旧记忆文件不可用')
+    const full = readInside(dir, path.join('记忆', item.文件))
+    return redact(full?.trim() || item.一句话)
+  })
 }
 
 /** 最近几条（按记下的先后）。 */

@@ -1,13 +1,16 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { PageCard } from '../../shared/long-page'
+import type { DraftStatus, PageCard } from '../../shared/long-page'
 import { employeeIdentity } from '../brains/current'
 
 type Proposal = PageCard & { base?: string; author?: string; edits?: string }
 export type Reminder = { id: string; author: string; edits: string }
 export interface Review {
   drafting?: boolean
+  failure?: Extract<DraftStatus, { 状态: '没整理好' }>
+  declined?: boolean
+  unfiled?: string[]
   day?: number
   protected?: string[]
   card?: Proposal
@@ -78,6 +81,13 @@ function valid(review: Review) {
     if (!Number.isFinite(day) || !Array.isArray(names) || !names.every(n => typeof n === 'string')) return false
   }
   if (drafting !== undefined && typeof drafting !== 'boolean') return false
+  if (review.declined !== undefined && typeof review.declined !== 'boolean') return false
+  if (review.unfiled !== undefined && (!Array.isArray(review.unfiled) ||
+      !review.unfiled.every(note => typeof note === 'string' && note.trim()))) return false
+  const failure = review.failure
+  if (failure !== undefined && (!drafting || !failure || failure.状态 !== '没整理好' ||
+      typeof failure.原因 !== 'string' || !Number.isFinite(failure.时间) ||
+      (failure.超时 !== undefined && typeof failure.超时 !== 'boolean'))) return false
   if (review.rebuilt !== undefined && !Number.isFinite(review.rebuilt)) return false
   if (review.retryDraft !== undefined && typeof review.retryDraft !== 'boolean') return false
   if (card !== undefined && (!card || typeof card.id !== 'string' || typeof card.全文 !== 'string' ||

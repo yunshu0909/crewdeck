@@ -104,3 +104,13 @@ export function SentAttachments(props: { e: LogEntry }) {
     </div>
   )
 }
+
+/** 粘贴来的截图没有原文件：读出内容（base64）交给主进程存。 */
+export function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader()
+    r.onerror = () => reject(new Error(`读不了「${file.name}」`))
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''))
+    r.readAsDataURL(file)
+  })
+}

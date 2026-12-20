@@ -1,4 +1,5 @@
-import { offerFirst, decide, pendingPage } from '../../src/main/memory/long-page'
+import { addMemory } from '../../src/main/memory/store'
+import { claimDraft, failDraft, offerFirst, decide, pendingPage } from '../../src/main/memory/long-page'
 import { blankPage } from '../../src/shared/long-page'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -28,10 +29,10 @@ import { goodConfig, tempPlace, writeEmployee } from './helpers'
 const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
-  'src/main/relay.ts': 3177,
+  'src/main/relay.ts': 3173,
   'src/main/index.ts': 1591,
-  'src/renderer/App.tsx': 1246,
-  'src/main/brains/dsh.ts': 1037
+  'src/renderer/App.tsx': 1239,
+  'src/main/brains/dsh.ts': 1011
 }
 
 export const REQUIRED_INVARIANT_ANCHORS: Record<number, readonly string[]> = {
@@ -340,6 +341,25 @@ describe('要老板处理的事项种类集中登记与真实生产/消退/组�
           return {
             active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
             resolved: { emps: [neutralEmp], details: { 甲: resolvedInfo }, drafts: [] }
+          }
+        }
+      },
+      重新整理: {
+        expectedSource: 'main/sidebar.ts',
+        expectedClass: 'todo-kind',
+        build: () => {
+          const place = tempPlace()
+          const dir = writeEmployee(place.root, '甲', goodConfig())
+          addMemory(dir, '整-07 旧档')
+          const state = new SidebarState(place, () => false)
+          claimDraft(place.state, dir, false)
+          failDraft(place.state, dir, '演练超时', true)
+          const active = state.read('甲', baseRelay)
+          expect(active.actions[0]?.longPage).toBe(true)
+          claimDraft(place.state, dir, true)
+          return {
+            active: { emps: [neutralEmp], details: { 甲: active }, drafts: [] },
+            resolved: { emps: [neutralEmp], details: { 甲: state.read('甲', baseRelay) }, drafts: [] }
           }
         }
       },

@@ -152,7 +152,8 @@ export interface Brain {
   /** 选中员工时先把会话进程起好、等到它准备好（Claude 等到 system/init；不发话、不花额度）。发话时设置对得上就直接用，对不上关掉重开。 */
   prewarm?(opts: StartOptions): Promise<void>
   /** 开一个会话或接上次的。逐句接头等真开始后通过 turn-start 确认会话号。 */
-  start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean }>
+  /** note：接上旧会话时顺带要在对话里说一声的话（比如原来的模型下架了，已改过来接上）。 */
+  start(opts: StartOptions): Promise<{ sessionId?: string; resumed: boolean; note?: string }>
   /** 在发话前为这一轮应用面板选择。等待途中可以停下。 */
   setTurnSettings?(settings: BrainSetting, stopped: () => boolean): Promise<void> | void
   /** 说一句；files 是你附的图片和文件（大脑能直接看图的交图，其余把位置写进话里）。 */

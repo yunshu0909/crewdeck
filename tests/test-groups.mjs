@@ -3,9 +3,9 @@
 const group = (names, unit, source) => ({ e2e: names.split(' '), unit, source })
 
 export const groups = {
-  memory: group('daily-summary long-page clones skills-panel brain switch',
-    /^(daily-summary|long-page|clones-relay|conversation|internal-turn|v086-instruction-update|handoff|work-continuity)/,
-    /^(main\/memory\/(daily(-files|-limits|-material|-rules)?|long-page|first-page|page-state|rules|store)\.ts|shared\/long-page\.ts|renderer\/(components\/(LongPage|DailySection)\.tsx|styles\/(long-page|daily)\.css))$/),
+  memory: group('daily-summary long-page first-page clones skills-panel brain switch',
+    /^(daily-summary|main-log|long-page|clones-relay|conversation|internal-turn|v086-instruction-update|handoff|work-continuity)/,
+    /^(main\/main-log\.ts|main\/memory\/(daily(-files|-limits|-material|-rules)?|long-page|first-page|page-state|rules|store)\.ts|shared\/long-page\.ts|renderer\/(components\/(LongPage|DailySection)\.tsx|styles\/(long-page|daily)\.css))$/),
   sidebar: group('v0944-drag-order v08-look v081-avatar v086-chief-back v086-doing-line clones-ui v08-panel',
     /^(sidebar-|repo-guards|avatar|v0944-|v08-look|v086-(chief-back|doing-line)|employees)/,
     /^(main\/(sidebar|paths)\.ts|renderer\/components\/(Sidebar\.tsx|sidebarModel\.ts|Avatar\.tsx))$/),
@@ -38,7 +38,7 @@ export const groups = {
     /^(main\/(brains\/(current|model-versions|refresh|types|instructions|wait|pids)|employees\/brain-settings|handoff\/(build|official|prompt|route|switch)|continuity\/(delivery|prepare|project|records|sharing))\.ts|renderer\/(components\/(BrainBadge\.tsx|BrainLine\.tsx|brainChoice\.ts|useBrainDraft\.ts|brain-icons\/[^/]+\.svg)|styles\/brain-popup\.css))$/),
   engines: group('agy claude claude-live-settings codex-live-settings dsh dsh-live-settings dsh-task-progress brain brain-refresh switch v0812-codex-lock v0812-dsh-effort v087-claude-model-name v088-dsh-providers',
     /^(agy|claude|codex|dsh|relay|isolation|v0812-|v088-|v0938-)/,
-    /^main\/brains\/(agy|claude|claude-models|codex|dsh|types|instructions)\.ts$/),
+    /^main\/brains\/(agy|claude|claude-models|codex|dsh|dsh-config|dsh-resume|types|instructions)\.ts$/),
   access: group('brain-access provider-ui brain-refresh brain-popup v0919-keys-page-removed usage-settings',
     /^(brain-access|locate|provider-|current-brain)/,
     /^(main\/brains\/(access|locate)\.ts|renderer\/(settings\/(AccessTab\.tsx|icons\/[^/]+\.svg)|styles\/access\.css))$/),

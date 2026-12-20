@@ -49,8 +49,24 @@ const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 
 if (process.argv[2] === 'exec' && process.env.FAKE_HANDOFF_BODY) {
-  process.stdin.resume()
-  for await (const chunk of process.stdin) void chunk
+  process.stdin.setEncoding('utf8')
+  let prompt = ''
+  for await (const chunk of process.stdin) prompt += chunk
+  const scenario = process.env.FAKE_FIRST_PAGE
+  if (scenario && prompt.startsWith('请按下面长期页规则')) {
+    log({ 类: '整理', 字节: Buffer.byteLength(prompt), 新规矩: prompt.includes('老板喜欢短句') })
+    const mode = () => fs.readFileSync(scenario, 'utf8')
+    while (mode() === '等待') await new Promise(resolve => setTimeout(resolve, 25))
+    if (mode() === '报错') {
+      out({ type: 'turn.failed', error: { message: '已达到使用上限，19:00 后恢复。' } })
+      process.exit(1)
+    }
+    if (mode() === '缺节') {
+      out({ type: 'item.completed', item: { type: 'agent_message', text: process.env.FAKE_HANDOFF_BODY.replace('### 东西在哪', '') } })
+      out({ type: 'turn.completed' })
+      process.exit(0)
+    }
+  }
   const resume = process.argv.indexOf('resume')
   log({ 类: '交接代写', 会话: resume < 0 ? undefined : process.argv[resume + 1] })
   if (PIDS && process.env.FAKE_DAILY_CHILD === '1') {

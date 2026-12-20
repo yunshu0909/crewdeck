@@ -8,8 +8,9 @@ import { redactOutput } from '../conversation/redact'
 import { brainEnv } from './locate'
 import { DSH_DEFAULT_MODEL, DSH_OFFICIAL, type BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
-import { freshHandoff } from './types'
-import type { AskAnswer, AskDetail, Brain, BrainEvent, BrainInfo, DshJobChange, StartOptions, StepKind } from './types'
+import { freshHandoff, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type DshJobChange, type StartOptions, type StepKind } from './types'
+import { repairDelisted, resumeGone, type RepairOptions } from './dsh-resume'
+import { dshPatch, readDefaultFromDump, SAFE, type DshDefault } from './dsh-config'
 import type { WatchProcess } from '../tasks/processes'
 
 // DeepSeek Harness 接头：起你电脑上的 `dsh --profile acp`（它官方的自动化入口，通用 ACP 协议）。
@@ -22,8 +23,6 @@ type ConfigOption = { id?: string; currentValue?: string; options?: Array<Config
 type ConfigState = { configOptions?: ConfigOption[] }
 const DSH_PROVIDER = DSH_OFFICIAL
 const QIANFAN_PROVIDER = 'baiduqianfan'
-// 模型、档位的值原样交回给它：只收字母数字和 . _ -（不写死有哪些，列表全用它报的）
-const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const IMAGE_PROVIDERS = new Set([DSH_PROVIDER, QIANFAN_PROVIDER])
 const CONFIG_TIMEOUT_MS = 6000
 /** 回「结束」后等输出安静多久再收这一轮（新版最后一段话可能随后才到）。 */
@@ -118,52 +117,7 @@ export interface DshPaths {
   draftOnly?: boolean
 }
 
-/** 它自己设置里的默认模型和思考等级（「agent-default-model」那一项）。 */
-export type DshDefault = { provider: string; model: string; effort?: string }
-/** 读默认的结果：读到了 / 确认没有这一项（官方兜底）/ 有这一项但读不懂或读不了（不能猜）。 */
-type DshDefaultRead = { state: 'found'; value: DshDefault } | { state: 'none' } | { state: 'invalid' }
-
-// 供应商、模型名都照它报的收；`@` 开头的模型 ID（有的供应商这样写）也要认，别把合法的第三方默认判成读不懂。
-const DEFAULT_PART = /^[A-Za-z0-9@][A-Za-z0-9@._:/-]{0,127}$/
-
-/** 从 `dsh --dump-config` 打出的整份配置里只取「默认模型」那一项（供应商、模型、思考等级）；别的一概不看、不留。 */
-function readDefaultFromDump(dump: string): DshDefaultRead {
-  const lines = dump.split('\n')
-  const start = lines.findIndex((l) => l.trim() === '- id: agent-default-model')
-  if (start < 0) return { state: 'none' }
-  const found: Record<string, string> = {}
-  for (const line of lines.slice(start + 1)) {
-    if (/^- /.test(line) || /^#/.test(line)) break
-    const m = /^\s+(provider|model|reasoningEffort):\s*(.+?)\s*$/.exec(line)
-    if (m) found[m[1]!] = m[2]!.replace(/^(['"])(.*)\1$/, '$2')
-  }
-  const { provider, model, reasoningEffort } = found
-  // 这一项在、但供应商或模型读不懂：不能当成「没设默认」去走官方按量
-  if (!provider || !model || !DEFAULT_PART.test(provider) || !DEFAULT_PART.test(model)) return { state: 'invalid' }
-  return { state: 'found', value: { provider, model, ...(reasoningEffort && SAFE.test(reasoningEffort) ? { effort: reasoningEffort } : {}) } }
-}
-
-/** 只认可用的默认；没有这一项或读不懂都返回 undefined（要区分这两种情况的调用者用 readDefaultFromDump）。 */
-export function defaultFromDump(dump: string): DshDefault | undefined {
-  const got = readDefaultFromDump(dump)
-  return got.state === 'found' ? got.value : undefined
-}
-
-/** 覆盖层：凭据文件在哪、起步模型（它自己设置里的默认；读不到用官方 flash）、权限全开。不写钥匙。 */
-export function dshPatch(credentials: string, start?: DshDefault, draftOnly = false): string {
-  return [
-    '# Crewdeck 生成：告诉 DeepSeek Harness 它自己的凭据文件在哪（Crewdeck 不读这个文件），起步模型用它自己设置里的默认',
-    '- id: credentials', '  config:',
-    `    path: ${JSON.stringify(credentials)}`,
-    '    watch: false',
-    '- id: acp', '  config:',
-    `    provider: ${JSON.stringify(start?.provider ?? DSH_PROVIDER)}`,
-    `    model: ${JSON.stringify(start?.model ?? DSH_DEFAULT_MODEL)}`,
-    // 日报独立起草沿用默认权限，遇到工具请求就中止。
-    ...(draftOnly ? [] : ['- id: permission', '  config:', '    defaultPreset: danger-full-access']),
-    ''
-  ].join('\n')
-}
+export { dshPatch, defaultFromDump, type DshDefault } from './dsh-config'
 
 let instanceSeq = 0
 
@@ -186,7 +140,7 @@ export class DshBrain implements Brain {
   private msgs = new Map<string, string>() // 这一轮还没说完的话：messageId → 字
   private sessionId?: string
   private prefix?: string
-  private handoffRecipient?: string // 新会话第一句前面要带的员工说明
+  private handoffRecipient?: string; private instructionsOnly?: string // 新会话第一句前面要带的员工说明（单独记一份不带交接的）
   private turnId?: string
   private turnSeq = 0
   private inst = ++instanceSeq
@@ -225,6 +179,8 @@ export class DshBrain implements Brain {
   private desktopSeen?: string
   /** 正在读它默认配置的那个子进程（关接头时一起关）。 */
   private dumping?: ReturnType<typeof execFile>
+  /** 正在修旧会话的临时进程（见 dsh-resume.ts；关接头时一起关）。 */
+  private repairing?: ReturnType<typeof spawn>
   /** 打开面板时正在重新问目录：这一句的设置等它问完再设，免得被它设回的旧值盖掉。 */
   private refreshing?: Promise<void>
 
@@ -518,12 +474,12 @@ export class DshBrain implements Brain {
     this.emit({ t: 'info', info: this.infoCache })
   }
 
-  async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
+  async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean; note?: string }> {
     // 先把还在路上的探测会话等完：不然它晚到的回执会盖掉真正这一句的模型
     if (this.probePromise) await this.probePromise.catch(() => undefined)
     if (!this.proc) await this.open()
     this.cwd = o.cwd
-    this.handoffRecipient = o.handoffRecipient
+    this.handoffRecipient = o.handoffRecipient; this.instructionsOnly = o.instructions
     if (o.resume && this.probeResume === o.resume) {
       // 选中员工时已经接回旧会话拿过目录：这一句直接用，不再接一次
       this.sessionId = o.resume
@@ -534,20 +490,19 @@ export class DshBrain implements Brain {
     }
     if (o.resume) {
       this.resuming = true // 接会话期间它要是重放旧话、旧步骤，一律不翻译、不记
+      let note: string | undefined
       try {
-        const state = await this.call<ConfigState>('session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers: [] })
+        const resume = () => this.call<ConfigState>('session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers: [] })
+        // 会话里记的模型下架了，它连会话都不让接：另起临时进程把会话改到它的默认模型再接（见 dsh-resume.ts），随后照面板选的再设
+        const state = await resume().catch(async (err) => !this.closed && (note = await repairDelisted(err, this.repairOptions(o.resume!, o.cwd, o.模型))) ? resume() : Promise.reject(err))
         this.sessionId = o.resume
         // 接上的也带一遍最新的说明：你过目改过的身份、新记的记忆才到得了它；还没交到的交接也带上
         this.prefix = o.handoffPending ? `${o.instructions}\n\n${o.handoffPending}` : o.instructions
         this.lastPick = undefined
         this.applyConfigState(state)
-        return { sessionId: o.resume, resumed: true }
+        return { sessionId: o.resume, resumed: true, ...(note ? { note } : {}) }
       } catch (err) {
-        if (o.confirmResume || o.prepareHandoffIfNew || o.requireResume) {
-          const message = (err as Error).message.replace(/^Invalid params: /, '')
-          // Crewdeck 的存档号只来自本地的 ACP 主会话，子代理不会写进这里。
-          if (!/^session not found$/i.test(message) && message !== `session is not resumable: ${o.resume}`) throw err
-        }
+        if ((o.confirmResume || o.prepareHandoffIfNew || o.requireResume) && !resumeGone(err, o.resume)) throw err
       } finally {
         this.resuming = false
       }
@@ -570,6 +525,23 @@ export class DshBrain implements Brain {
     this.lastPick = {}
     this.applyConfigState(r)
     return { sessionId: r.sessionId, resumed: false }
+  }
+
+  /** 修旧会话用的：占位文件放哪、改到哪个模型（面板选的第三方模型优先，没选用它设置里的默认；读不到默认、日报起草都不修）。 */
+  private repairOptions(sessionId: string, cwd: string, pick?: string): RepairOptions {
+    const [p, m] = pick?.includes('/') && (!this.modelChoices?.size || this.modelChoices.has(pick)) ? pick.split('/').map(decodeURIComponent) : [] // 目录里已经没有的选择不用
+    const targets = this.paths.draftOnly ? [] : [...(p && m ? [{ provider: p, model: m }] : []), ...(this.defaultRead === 'fail' ? [] : [this.ownDefault ?? { provider: DSH_PROVIDER, model: DSH_DEFAULT_MODEL }])]
+    return {
+      program: this.program,
+      env: this.env,
+      home: this.paths.home,
+      file: `${this.paths.patch}.repair`,
+      sessionId,
+      cwd,
+      targets,
+      officials: [DSH_PROVIDER, 'deepseek-account'],
+      track: (child) => { this.repairing = child }
+    }
   }
 
   /** 收下 DSH 报的模型目录；返回这次回执里有没有完整、可用的 model。 */
@@ -762,9 +734,9 @@ export class DshBrain implements Brain {
     this.turnId = turnId
     this.stopping = false
     const recipient = this.actualProvider === DSH_PROVIDER ? 'official' : this.actualKey
-    if (this.prefix && this.handoffRecipient && recipient !== this.handoffRecipient) {
-      // 它的实时默认或下架回退可能已换成另一家；旧说明和交接一起留在本机。
-      this.prefix = undefined
+    if (this.prefix && this.prefix !== this.instructionsOnly && this.handoffRecipient && recipient !== this.handoffRecipient && recipient !== 'official') {
+      // 实时默认或下架回退换成了另一家第三方：交接留在本机，员工说明照带；换成官方的照常带（官方本来不用额外核对）
+      this.prefix = this.instructionsOnly
       this.handoffRecipient = undefined
       this.emit({ t: 'handoff-skipped' })
     }
@@ -865,6 +837,7 @@ export class DshBrain implements Brain {
     try {
       if (this.paths.draftOnly) return killDraft(this.dumping?.pid, this.proc?.pid)
       this.dumping?.kill()
+      this.repairing?.kill()
       this.proc?.stdin.end()
       this.proc?.kill('SIGTERM')
     } catch {
@@ -877,6 +850,7 @@ export class DshBrain implements Brain {
     this.exited = true
     const wasClosed = this.closed
     this.closed = true
+    this.repairing?.kill() // 正常进程先退了：修会话的临时进程别再接着改存档
     for (const c of this.calls.values()) c.fail(err ?? new Error('DeepSeek Harness 退出了'))
     this.calls.clear()
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'DeepSeek Harness 退出了' })
@@ -898,7 +872,7 @@ export class DshBrain implements Brain {
       const c = this.calls.get(id as number)
       if (!c) return
       this.calls.delete(id as number)
-      if (m.error) c.fail(new Error(String((m.error as Json).message ?? 'DeepSeek Harness 报错')))
+      if (m.error) c.fail(Object.assign(new Error(String((m.error as Json).message ?? 'DeepSeek Harness 报错')), { details: (m.error as Json).data }))
       else c.ok(m.result ?? {})
       return
     }

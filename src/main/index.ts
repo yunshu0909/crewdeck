@@ -3,7 +3,8 @@ import { ApiKeys } from './api-keys/store'
 import { keychain } from './api-keys/vault'
 import { maskKeys, maskFields } from './api-keys/mask'
 import type { KeyAction } from '../shared/api-keys'
-import { format } from 'node:util'
+import { installMainLog } from './main-log'
+import { firstPageLimit } from './memory/first-page'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -162,6 +163,7 @@ if (isolationProblem) {
 
 app.setName('Crewdeck')
 const place: Place = { root: crewdeckRoot(), state: stateRoot() }
+installMainLog(place.state, app.isPackaged, TEST)
 const providerStore = new ProviderStore(place.state)
 /** 正在自动重测的供应商：界面据此显示「重测中」。 */
 const providerRetesting = new Set<string>()
@@ -177,10 +179,6 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   protocol.registerSchemesAsPrivileged([{ scheme: 'crewdeck', privileges: { standard: true, secure: true } }])
   const keys = new ApiKeys(place.state, keychain(TEST))
-  for (const method of ['error', 'warn', 'log'] as const) {
-    const report = console[method].bind(console)
-    console[method] = (...args) => report(maskKeys(format(...args)))
-  }
   void Promise.all([keys.load(), TEST ? undefined : initBrainEnv()]).then(() => start(keys))
 }
 
@@ -566,18 +564,19 @@ function start(keys: ApiKeys): void {
   const trayTimers = new Map<string, NodeJS.Timeout>()
   const trayFor = (employee: string) => {
     const rec = conversationRecord(place, employee)
-    const 日报 = relay.daily.activity(rec.clone?.ownerId ?? employee)
     const brain = relay.effective(rec).脑
     const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
     const tray = tasksEnabled(brain) ? readTray(rec.dir, brain, work, liveTrayProgress(rec)) : { 任务: [] }
-    return 日报 ? { ...tray, 日报 } : tray
+    // 台账跟着当前对话走。整理和日报按本人各列一行，可直接定位到对应员工。
+    return { ...tray, 记忆活动: [...relay.firstPages.activities(), ...relay.daily.activities()] }
   }
   const sendTrayNow = (employee: string): void => {
     try { send({ 员工: employee, t: 'tray', 托盘: trayFor(employee) }) } catch { /* 员工可能正在删除 */ }
   }
-  relay.daily.changed = id => {
+  relay.firstPages.timeout = firstPageLimit(app.isPackaged, TEST)
+  relay.firstPages.changed = relay.daily.changed = id => {
     sendTrayNow(id)
-    if (viewingId && isClone(viewingId)) sendTrayNow(viewingId)
+    if (viewingId && viewingId !== id) sendTrayNow(viewingId)
   }
   const sendTraySoon = (employee: string): void => {
     if (trayTimers.has(employee)) return
@@ -1267,6 +1266,7 @@ function start(keys: ApiKeys): void {
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
     return withTaskCounts(list)
   })
+  handle('crewdeck:retry-long-page', id => relay.retryPage(String(id)))
   handle('crewdeck:decide-long-page', (id, token, use) => relay.reviewPage(String(id), token, use))
   handle('crewdeck:accept-guard', (id, token) => {
     const who = String(id)

@@ -11,7 +11,14 @@ export interface PageCard {
   变化: PageChange[]
   缺标题?: boolean
 }
+export type DraftStatus =
+  | { 状态: '在整理'; 时间: number; 原因?: undefined }
+  | { 状态: '没整理好'; 时间: number; 原因: string; 超时?: boolean }
+
 export interface PageView {
+  整理?: DraftStatus
+  已拒绝?: boolean
+  有旧档?: boolean
   全文?: string
   修改时间?: number
   卡?: PageCard

@@ -64,42 +64,63 @@ export function useTaskTray(api: CrewdeckApi, sel: string | undefined, selNow: R
   return { trays, setTrays, activeTask, setSelectedTask, onCommand }
 }
 
-export function ProgressTray({ tasks, daily, selected, onSelect, onOpen }: {
-  tasks: TrayTask[]
-  daily?: TrayView['日报']
+function TrayHead({ label, tone, name, time, task, open, onClick }: {
+  label: string
+  tone: string
+  name: string
+  time: string
+  task?: TrayTask
+  open?: boolean
+  onClick: () => void
+}) {
+  const command = task?.命令
+  const title = command ? `${command.种类} · ${name}` : name
+  const action = task ? (open ? '收起' : '展开') + '进度记录' : '打开员工资料'
+  return (
+    <button type="button" className={command ? 't-head command-row' : 't-head'}
+      aria-expanded={open} aria-label={`${title}，${label}，${action}`} onClick={onClick}>
+      <span className={`st-tag ${tone}${task?.待验收 ? ' pending' : ''}`}>{label}</span>
+      <span className="t-name" title={title}>{command && <span className="t-kind">{command.种类}</span>}{name}</span>
+      <span className="t-meta" title={command?.原因}>
+        {command ? <CommandMeta task={task} time={time} compact /> : <span>{time}</span>}
+      </span>
+      <span className="t-chev" aria-hidden="true">›</span>
+    </button>
+  )
+}
+
+export function ProgressTray({ view, selected, onSelect, onOpen, onActivity }: {
+  view?: TrayView
   selected?: number
   onSelect: (id?: number) => void
   onOpen: (href: string) => void
+  onActivity: (id: string, daily: boolean) => void
 }) {
   const [收起, set收起] = useState(false)
   const now = useClock()
-  const report = daily && <div className="daily-tray" role="status">
-    <div className="daily-row"><span className="daily-dot" />
-      <span>{daily.补写 ? '在补写昨天的日报' : '在写昨天的日报'}</span>
-      <span className="daily-time">{daily.名字} · {daily.时间} {daily.补写 ? '开机后' : '开始'}</span>
-    </div>
-  </div>
-  if (!tasks.length) return report ?? null
-  // 主进程已经按「等你回答、卡住、被打断、在做、等员工定、排着、做完」排好，界面不再另排一套
-  const sorted = tasks
+  // 主进程已排好台账顺序。正在整理和写日报的员工直接打开资料，不占用台账编号。
+  const sorted = view?.任务 ?? []
+  const activities = view?.记忆活动 ?? []
+  const total = sorted.length + activities.length
+  if (!total) return null
   const 数 = (s: TrayStatus) => sorted.filter((t) => !t.网络提示 && t.状态 === s && !(t.命令 && s === '被打断')).length
+  const working = 数('在做') + activities.length
   const 汇总 = [
     数('等你回答') ? <b key="ask" className="ask">{`等你回答 ${数('等你回答')}`}</b> : null,
     数('卡住') ? <b key="bad" className="bad">{`卡住 ${数('卡住')}`}</b> : null,
     数('没过') ? <b key="fail" className="bad">{`没过 ${数('没过')}`}</b> : null,
     数('没跑起来') ? <b key="error" className="bad">{`没跑起来 ${数('没跑起来')}`}</b> : null,
     数('被打断') ? <span key="cut" className="wait">{`重启打断 ${数('被打断')}`}</span> : null,
-    数('在做') ? <span key="run">{`在做 ${数('在做')}`}</span> : null,
+    working ? <span key="run">{`在做 ${working}`}</span> : null,
     数('在跑') ? <span key="command">{`在跑 ${数('在跑')}`}</span> : null,
     数('排着') ? <span key="wait">{`正在启动 ${数('排着')}`}</span> : null,
     数('等员工定') ? <span key="employee">{`等员工定 ${数('等员工定')}`}</span> : null
   ].filter(Boolean)
   return (
     <section className={`tray${收起 ? ' collapsed' : ''}`} aria-label="手上的活">
-      {report}
       <div className="tray-head">
         <div className="tray-head-left">
-          <span className="tray-title">{`手上的活（${sorted.length} 件）`}</span>
+          <span className="tray-title">{`手上的活（${total} 件）`}</span>
           {!!汇总.length && <span className="tray-stat">{汇总.map((bit, i) => <span key={i}>{i > 0 ? ' · ' : ''}{bit}</span>)}</span>}
         </div>
         <button type="button" className="tray-toggle" onClick={() => {
@@ -111,27 +132,22 @@ export function ProgressTray({ tasks, daily, selected, onSelect, onOpen }: {
       </div>
       {!收起 && (
         <div className="tray-body">
+          {activities.map(activity => {
+            const daily = activity.类型 === '日报'
+            return <div key={activity.类型 + activity.员工} className="t-row">
+              <TrayHead tone="run" label={daily ? (activity.补写 ? '在补写' : '在写') : '在整理'}
+                name={activity.名字 + (daily ? ' · 昨天的日报' : ' · 第一版长期页')}
+                time={took(activity.开始, undefined, now)} onClick={() => onActivity(activity.员工, daily)} />
+            </div>
+          })}
           {sorted.map((task) => {
             const look = LOOK[task.状态]
             const open = selected === task.编号
-            const title = task.命令 ? `${task.命令.种类} · ${task.标题}` : task.标题
             const label = task.网络提示 ?? (task.待验收 ? '待验收' : look.标签)
             return (
               <div key={task.编号} className={`t-row${look.类 === 'bad' ? ' is-bad' : task.状态 === '等你回答' ? ' is-ask' : ''}${open ? ' open' : ''}`}>
-                <button
-                  type="button"
-                  className={task.命令 ? 't-head command-row' : 't-head'}
-                  aria-expanded={open}
-                  aria-label={`${title}，${label}，${open ? '收起' : '展开'}进度记录`}
-                  onClick={() => onSelect(open ? undefined : task.编号)}
-                >
-                  <span className={`st-tag ${look.类}${task.待验收 ? ' pending' : ''}`}>{label}</span>
-                  <span className="t-name" title={title}>{task.命令 && <span className="t-kind">{task.命令.种类}</span>}{task.标题}</span>
-                  <span className="t-meta" title={task.命令?.原因}>
-                    {task.命令 ? <CommandMeta task={task} time={taskTime(task, now)} compact /> : <span>{taskTime(task, now)}</span>}
-                  </span>
-                  <span className="t-chev" aria-hidden="true">›</span>
-                </button>
+                <TrayHead label={label} tone={look.类} name={task.标题} time={taskTime(task, now)}
+                  task={task} open={open} onClick={() => onSelect(open ? undefined : task.编号)} />
                 {task.待验收 && task.验收页 && (
                   <button type="button" className="t-verify" title={task.验收页} onClick={() => onOpen(task.验收页!)}>
                     验收

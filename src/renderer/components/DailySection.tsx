@@ -3,7 +3,11 @@ import type { DailyProfile } from '../../shared/types'
 import { Markdown } from './Markdown'
 import '../styles/daily.css'
 
-export function DailySection({ owner, writing }: { owner: string; writing?: boolean }) {
+export function DailySection({ owner, writing, target }: { owner: string; writing?: boolean; target?: { page: string } }) {
+  const section = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (target) section.current?.scrollIntoView({ block: 'center' })
+  }, [target])
   const [view, setView] = useState<DailyProfile>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -46,7 +50,7 @@ export function DailySection({ owner, writing }: { owner: string; writing?: bool
   }
 
   const remaining = view ? view.总数 - view.日报.length : 0
-  return <section className="daily" aria-label="每日总结">
+  return <section ref={section} className="daily" aria-label="每日总结">
     <h4>每日总结</h4>
     <div className="box">
       {view && <div className="line">

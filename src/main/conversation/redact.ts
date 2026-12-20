@@ -149,3 +149,19 @@ export function redactOutput(out: string, keep = 40): string {
     .map((l) => (l.length > LINE_LIMIT ? `（这一行有 ${l.length} 个字，太长，没记下）` : l))
   return redact(lines.join('\n')).split('\n').slice(-keep).join('\n')
 }
+
+export function scrubText(t: string, secrets: Set<string>): string {
+  let out = t
+  for (const s of secrets) out = out.split(s).join('［已打码］')
+  return out
+}
+
+/** 把你答过的保密值从要记的内容里打掉（字、结构里的每一层）。 */
+const INTERNAL_KEYS = new Set(['卡', '步骤号', 'id'])
+
+export function scrub(v: unknown, secrets: Set<string>): unknown {
+  if (typeof v === 'string') return scrubText(v, secrets)
+  if (Array.isArray(v)) return v.map((x) => scrub(x, secrets))
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, INTERNAL_KEYS.has(k) ? x : scrub(x, secrets)])) // 卡编号、步骤号是内部的，不打
+  return v
+}

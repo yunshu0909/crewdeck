@@ -72,6 +72,22 @@ const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + '\n')
 const out = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n')
 log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.argv.slice(2), DSH_HOME: process.env.DSH_HOME })
 
+// FAKE_DSH_DELISTED_FILE：JSON {sessionId, provider, model}——这段会话记的模型已经下架。和真机一样：不带占位配置就拒绝接
+// （外面只有 Internal error，原话在 data.details）；某层 --patch 里登记了这个模型就能接，把模型改走后删掉这个文件（会话改好了）。
+// FAKE_DSH_REPAIR_FAIL=1：改模型这一步被拒。
+const DELISTED = process.env.FAKE_DSH_DELISTED_FILE
+const delistedFor = (sessionId) => {
+  const d = DELISTED && fs.existsSync(DELISTED) ? JSON.parse(fs.readFileSync(DELISTED, 'utf8')) : undefined
+  return d && d.sessionId === sessionId ? d : undefined
+}
+const placeholderLoaded = (d) => patchArgs.some((p) => {
+  try {
+    return fs.readFileSync(p, 'utf8').includes(JSON.stringify(d.model))
+  } catch {
+    return false
+  }
+})
+
 let reqId = 1000
 const waiting = new Map()
 let current = null // { id: 请求号, sessionId, timer }
@@ -505,6 +521,9 @@ rl.on('line', (line) => {
     case 'session/resume': {
       log({ 类: '接会话', 参数: m.params })
       if (m.params.sessionId === 'bad') return out({ id: m.id, error: { code: -32000, message: 'session not found' } })
+      const gone = delistedFor(m.params.sessionId)
+      if (gone && !placeholderLoaded(gone)) return out({ id: m.id, error: { code: -32603, message: 'Internal error', data: { details: `pi-ai provider "${gone.provider}" has no configured model "${gone.model}"` } } })
+      if (gone) stateOf(m.params.sessionId).model = route(gone.provider, gone.model)
       stateOf(m.params.sessionId)
       // 恢复会话的回执里没有目录（模拟旧会话接回来了、但没带配置）
       if (process.env.FAKE_DSH_RESUME_NO_CONFIG_FILE && fs.existsSync(process.env.FAKE_DSH_RESUME_NO_CONFIG_FILE)) return out({ id: m.id, result: {} })
@@ -513,6 +532,12 @@ rl.on('line', (line) => {
     case 'session/set_config_option': {
       log({ 类: '设选项', 参数: m.params })
       const st = stateOf(m.params.sessionId)
+      const gone = m.params.configId === 'model' ? delistedFor(m.params.sessionId) : undefined
+      if (gone && placeholderLoaded(gone)) {
+        if (process.env.FAKE_DSH_REPAIR_FAIL === '1') return out({ id: m.id, error: { code: -32602, message: 'fake: repair rejected' } })
+        fs.rmSync(DELISTED, { force: true })
+        log({ 类: '修会话', 会话: m.params.sessionId, 改成: m.params.value, 占位: patchArgs.map((p) => fs.readFileSync(p, 'utf8')).at(-1) })
+      }
       if (m.params.configId === 'model') {
         if (routeMatches(m.params.value, process.env.FAKE_DSH_EFFORT_ERROR)) return out({ id: m.id, error: { code: -32000, message: 'fake: probe failed' } })
         if (!choicesOf().some((entry) => entry.value === m.params.value)) return out({ id: m.id, error: { code: -32602, message: 'unknown model route' } })
@@ -556,6 +581,9 @@ rl.on('line', (line) => {
       }, promptDelay)
       return
     }
+    case 'session/close':
+      log({ 类: '关会话', 会话: m.params.sessionId })
+      return out({ id: m.id, result: {} })
     case 'session/cancel':
       log({ 类: '停下' })
       if (current?.cancelThen) {

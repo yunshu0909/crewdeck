@@ -2,13 +2,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Brain, BrainEvent } from '../../src/main/brains/types'
+import { setCurrentBrain } from '../../src/main/brains/current'
 import { writeBrainSetting } from '../../src/main/employees/brain-settings'
 import { listEmployees } from '../../src/main/employees/store'
-import { FirstPages } from '../../src/main/memory/first-page'
+import { draftLimit, officialDraft } from '../../src/main/handoff/official'
+import { fakeEnv } from './brain-helpers'
+import { firstPageLimit, FirstPages } from '../../src/main/memory/first-page'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { buildHandoff } from '../../src/main/handoff/build'
 import { readLog } from '../../src/main/conversation/log'
-import { addMemory } from '../../src/main/memory/store'
+import { addMemory, listMemory, memoryAfter } from '../../src/main/memory/store'
 import { Relay } from '../../src/main/relay'
 import * as service from '../../src/main/service'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
@@ -347,7 +350,7 @@ it.each([false, true])('测-07 第三方模型先核对程序版本，准备中�
     },
     async start() { throw new Error() },
     async send() { throw new Error() }
-  }), () => {}, () => {})
+  }), () => {}, { record() {}, forget() {} })
   pages.schedule(listEmployees(place)[0]!, dir)
   await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
   if (change) expect(draft).not.toHaveBeenCalled()
@@ -379,7 +382,7 @@ it.each(['dsh', 'agy'] as const)('测-07 %s 独立整理用自己的模型，下
       picks.push(id + '/' + pick.模型)
       if (kind === 'agy') event({ t: 'delisted', 模型: pick.模型 })
     }
-  }), () => {}, () => {})
+  }), () => {}, { record() {}, forget() {} })
   pages.schedule(listEmployees(place)[0]!, dir)
   await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
   expect(picks).toEqual([kind + '/chosen'])
@@ -387,7 +390,7 @@ it.each(['dsh', 'agy'] as const)('测-07 %s 独立整理用自己的模型，下
   expect(service.detail(place, '甲').长期页?.卡?.类型).toBe(kind === 'agy' ? undefined : '过目')
 })
 
-it.each(['旧档待过目', '不许记录', '普通轮'])('测-02/07 只回复「记住」不出保存回执，保留原话 · %s', async mode => {
+it.each(['旧档待过目', '不许记录', '普通轮'])('整-12 测-02/07 只回复「记住」不出保存回执，保留原话 · %s', async mode => {
   const old = mode === '旧档待过目'
   const s = setup(old ? undefined : before)
   if (old) addMemory(s.dir, '历史记录')
@@ -400,7 +403,7 @@ it.each(['旧档待过目', '不许记录', '普通轮'])('测-02/07 只回复�
   expect(entries.some(e => e.类 === '员工' && e.内容 === words)).toBe(true)
   if (old) {
     expect(fs.existsSync(s.file)).toBe(false)
-    expect(fs.readFileSync(path.join(s.dir, '记忆/MEMORY.md'), 'utf8')).not.toContain('先对账')
+    expect(fs.readFileSync(path.join(s.dir, '记忆/MEMORY.md'), 'utf8')).toContain('先对账')
   } else expect(s.read()).toBe(before)
   expect(entries.filter(e => e.类 === '记住')).toEqual([])
 })
@@ -702,4 +705,296 @@ it('测-03 核对记录损坏，重建过程中写失败仍有原件，下次打
   await s.turn(after)
   expect(s.read()).toBe(before)
   expect(s.card()?.类型).toBe('改动')
+})
+
+it('整-01/02/03/04/12 同次重试读入新增规矩，限用不留，重试互斥，采用后停止写旧档', async () => {
+  const s = setup()
+  addMemory(s.dir, '原文')
+  const view = () => service.detail(s.place, '甲').长期页!
+  const say = async (text: string, request = '好') => {
+    await relay.send('甲', request)
+    s.replies.get('甲')!('记住：' + text)
+    s.ends.get('甲')!()
+  }
+  let fail!: () => void
+  s.draft.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve(before.replace('### 东西在哪', '')) }))
+  await say('整理中的约定')
+  await vi.waitFor(() => expect(s.draft).toHaveBeenCalledOnce())
+  expect(s.starts[0]).toContain('记住：')
+  expect(s.draft.mock.calls[0]![1].firstPage?.timeout).toBe(1200000)
+  expect(view().整理?.状态).toBe('在整理')
+  fail()
+  await vi.waitFor(() => expect(view().整理?.原因).toContain('缺「东西在哪」'))
+  await say('失败后的约定')
+  await say('演练限用', '不要记住这件事')
+  expect(s.draft).toHaveBeenCalledOnce()
+  relay.retryPage('甲')
+  relay.retryPage('甲')
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  expect(s.draft).toHaveBeenCalledTimes(2)
+  const prompt = s.draft.mock.calls[1]![0]
+  expect(prompt).toContain('整理中的约定')
+  expect(prompt).toContain('失败后的约定')
+  expect(prompt).not.toContain('演练限用')
+  await say('待看时的约定')
+  s.decide(true)
+  await say('用上后不再保存')
+  const index = fs.readFileSync(path.join(s.dir, '记忆/MEMORY.md'), 'utf8')
+  expect(index).toContain('待看时的约定')
+  expect(index).not.toContain('用上后不再保存')
+})
+
+it('整-03/09/10 失败原因先打码再限长，下一次打开仍能重试', async () => {
+  const s = setup()
+  addMemory(s.dir, '原文')
+  s.draft.mockRejectedValueOnce(new Error('password=' + 'x'.repeat(110) + ' ' + '慢'.repeat(120)))
+  await s.turn()
+  const view = () => service.detail(s.place, '甲').长期页!
+  await vi.waitFor(() => expect(view().整理?.状态).toBe('没整理好'))
+  const reason = view().整理!.原因!
+  expect(reason).toContain('已打码')
+  expect(reason).not.toContain('xxx')
+  expect(Array.from(reason.split('「')[1]!.split('」')[0]!).length).toBeLessThanOrEqual(80)
+  await relay.shutdown()
+  s.open()
+  await relay.prepare('甲')
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  expect(view().整理).toBeUndefined()
+})
+
+it('整-01 交接和日报原限时，隔离测试可缩短第一版，打包后忽略', () => {
+  const req = { cwd: '.', setting: {} }
+  vi.stubEnv('CREWDECK_FIRST_PAGE_MS', '300')
+  try {
+    expect(firstPageLimit(true, true)).toBe(1200000)
+    expect(firstPageLimit(false, false)).toBe(1200000)
+    expect(firstPageLimit(false, true)).toBe(300)
+    expect(draftLimit(req)).toBe(85000)
+    expect(draftLimit({ ...req, daily: { record() {}, current: () => true } })).toBe(300000)
+    expect(draftLimit({ ...req, firstPage: { timeout: 1200000, record() {} } })).toBe(1200000)
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each(['claude', 'codex', 'dsh', 'agy'] as const)('整-01/03/08 %s 大脑超时后关闭，迟到结果不盖掉失败原因', async kind => {
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig({ 主脑: kind, 工作目录: '{根}/项目' }))
+  addMemory(dir, '旧条目')
+  const close = vi.fn()
+  let late!: () => void
+  let event!: (e: BrainEvent) => void
+  const pages = new FirstPages(place.state, (_, id) => ({
+    id, close, onEvent(cb) { event = cb }, answer() {}, async interrupt() {},
+    async open() { return { 脑: id, 程序: 'fake', 版本: 'test', 登录: '已登录', 计费: '不知道' } },
+    async start() { return { resumed: false } },
+    async send() {
+      late = () => {
+        event({ t: 'say', itemId: '1', text: before })
+        event({ t: 'turn-end', turnId: '1', 状态: '完成' })
+      }
+      return { turnId: '1' }
+    },
+    draftHandoff: kind === 'codex' || kind === 'claude'
+      ? () => new Promise(resolve => { late = () => resolve(before) }) : undefined
+  }), () => {}, { record() {}, forget() {} })
+  const states: boolean[] = []
+  pages.changed = id => states.push(!!pages.activity(id))
+  pages.timeout = 200
+  pages.schedule(listEmployees(place)[0]!, dir)
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 3000 })
+  late()
+  await pages.shutdown()
+  expect(states).toEqual([true, false])
+  const view = service.detail(place, '甲').长期页
+  expect(view?.整理?.原因).toContain('20 分钟没写完')
+  expect(view?.卡).toBeUndefined()
+})
+
+it('整-03 Claude 的错误结果只给整理显示，交接仍然静默退回', async () => {
+  const { state } = tempPlace()
+  const error = path.join(state, '模拟错误')
+  fs.writeFileSync(error, '使用上限，稍后再试。')
+  const { env } = fakeEnv({ FAKE_PROVIDER_DRAFT_ERROR_FILE: error })
+  const program = path.resolve(import.meta.dirname, '../fakes/fake-claude-provider.mjs')
+  const req = { cwd: state, setting: {} }
+  await expect(officialDraft('claude', program, env, '演练', req)).resolves.toBeUndefined()
+  await expect(officialDraft('claude', program, env, '演练', {
+    ...req, firstPage: { timeout: 1200000, record() {} }
+  })).rejects.toThrow('使用上限，稍后再试。')
+})
+
+it('整-03/04 整理结果与失败记录均写不进时可在同次打开重试', async () => {
+  const s = setup()
+  addMemory(s.dir, '原档')
+  let finish!: () => void
+  s.draft.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(before) }))
+  await s.turn()
+  await vi.waitFor(() => expect(s.draft).toHaveBeenCalledOnce())
+  const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(() => { throw new Error('模拟状态目录写失败') })
+  try {
+    finish()
+    await vi.waitFor(() => expect(service.detail(s.place, '甲').长期页?.整理?.原因).toContain('写不进去'))
+    expect(fs.existsSync(s.file)).toBe(false)
+  } finally { sync.mockRestore() }
+  relay.retryPage('甲')
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  expect(service.detail(s.place, '甲').长期页?.整理).toBeUndefined()
+})
+
+it.each([true, false])('整-12 RV-A 整理中和待看时新增原文，决定 %s 后持续带到归位，重启与分身共用', async use => {
+  const s = setup()
+  addMemory(s.dir, '快照里的老资料')
+  let release!: () => void
+  s.draft.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(before) }))
+  await s.turn()
+  await vi.waitFor(() => expect(s.draft).toHaveBeenCalledOnce())
+  await relay.send('甲', '补充')
+  s.replies.get('甲')!('记住：周报发给小王')
+  s.ends.get('甲')!()
+  release()
+  await vi.waitFor(() => expect(s.card()?.原条数).toBe(1))
+  await relay.send('甲', '再补充')
+  s.replies.get('甲')!('记住：' + '长'.repeat(220) + '周五下班前发')
+  s.ends.get('甲')!()
+  s.decide(use)
+  expect(s.read()).toBe(use ? before : blank)
+  await s.turn()
+  const heading = '整理之后又记下的 2 条，请归进长期页合适的节'
+  expect(s.sent.at(-1)).toContain(heading)
+  expect(s.sent.at(-1)).toContain('周报发给小王')
+  expect(s.sent.at(-1)).toContain('周五下班前发')
+  expect(s.sent.at(-1)).not.toContain('快照里的老资料')
+  await s.reopen()
+  const clone = relay.openClone('甲')
+  await s.turn(undefined, '你好', clone)
+  expect(s.starts.at(-1)).toContain(heading)
+  expect(s.sent.at(-1)).not.toContain(heading)
+  await s.turn(s.read() + '- **临时**：不留', '这事不许记录', clone)
+  await s.turn(s.read() + '- **周报**：每周五发给小王', '归位', clone)
+  expect(s.sent.at(-1)).toContain(heading)
+  await s.turn()
+  expect(s.sent.at(-1)).not.toContain('整理之后又记下的')
+  expect(s.starts.at(-1)).not.toContain(heading)
+})
+
+it.each([true, false])('整-12 RV-B 决定 %s 时仍在回复，收轮后记住不丢、打码、迟到的新条目不被并行归位清掉', async use => {
+  const s = setup()
+  addMemory(s.dir, '原有条目')
+  await s.turn()
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  const clone = relay.openClone('甲')
+  await relay.send('甲', '补充')
+  await relay.send(clone, '分身补充')
+  s.replies.get('甲')!('记住：周报发给小李')
+  s.decide(use)
+  s.ends.get('甲')!()
+  await relay.send('甲', '归位')
+  expect(s.sent.at(-1)).toContain('周报发给小李')
+  s.replies.get(clone)!('记住：项目演练 password=DemoOnly473')
+  s.ends.get(clone)!()
+  fs.writeFileSync(s.file, s.read() + '- **周报**：周报发给小李')
+  s.ends.get('甲')!()
+  expect(fs.readFileSync(s.review(), 'utf8')).not.toContain('DemoOnly473')
+  await s.turn()
+  expect(s.sent.at(-1)).toContain('整理之后又记下的 1 条')
+  expect(s.sent.at(-1)).toContain('项目演练 password=［已打码］')
+  expect(s.sent.at(-1)).not.toContain('周报发给小李')
+  fs.appendFileSync(s.file, '\n- **项目**：项目演练 password=［已打码］')
+  await s.turn()
+  expect(s.sent.at(-1)).not.toContain('整理之后又记下的')
+})
+
+it.each(['模型', '大脑', '设置损坏'])('整-03/08 RV-C 整理中变更%s，半秒内中止旧调用，收起托盘，允许重试', async mode => {
+  const s = setup()
+  addMemory(s.dir, '原有条目')
+  s.draft.mockImplementationOnce(() => new Promise(() => {}))
+  await s.turn()
+  await vi.waitFor(() => expect(s.draft).toHaveBeenCalledOnce())
+  const signal = s.draft.mock.calls[0]![1].signal!
+  expect(relay.firstPages.activity('甲')).toBeTruthy()
+  if (mode === '模型') writeBrainSetting(s.dir, 'codex', { 模型: 'second' })
+  else if (mode === '大脑') setCurrentBrain(s.place.state, s.dir, 'dsh')
+  else fs.writeFileSync(path.join(s.dir, '大脑设置.json'), '{')
+  await vi.waitFor(() => {
+    expect(signal.aborted).toBe(true)
+    expect(relay.firstPages.activity('甲')).toBeUndefined()
+  }, { timeout: 500, interval: 20 })
+  expect(service.detail(s.place, '甲').长期页?.整理?.原因).toBe(mode === '设置损坏' ? '大脑设置读不出来，请检查设置后重试。' : '大脑设置已更换，请重新整理。')
+  if (mode === '设置损坏') fs.unlinkSync(path.join(s.dir, '大脑设置.json'))
+  relay.retryPage('甲')
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+})
+
+it('整-03 RV-C 旧档正文读失败不冒充大脑报错，不带路径', async () => {
+  const s = setup()
+  const item = addMemory(s.dir, '演练条目')
+  const file = path.join(s.dir, '记忆', item.文件)
+  fs.unlinkSync(file)
+  fs.mkdirSync(file)
+  await s.turn()
+  await vi.waitFor(() => expect(service.detail(s.place, '甲').长期页?.整理?.状态).toBe('没整理好'))
+  expect(service.detail(s.place, '甲').长期页?.整理?.原因).toBe('旧记忆读不出来，请检查员工文件夹后重试。')
+  expect(s.draft).not.toHaveBeenCalled()
+})
+
+it('整-03 RV-C 本机起草程序无法启动，原因不冒充大脑发话也不带路径', async () => {
+  const s = setup()
+  addMemory(s.dir, '旧档')
+  s.draft.mockImplementationOnce((prompt, req) =>
+    officialDraft('codex', path.join(s.place.state, '没有这个程序'), {}, prompt, req))
+  await s.turn()
+  await vi.waitFor(() => expect(service.detail(s.place, '甲').长期页?.整理?.状态).toBe('没整理好'))
+  const reason = service.detail(s.place, '甲').长期页?.整理?.原因
+  expect(reason).toContain('没能启动')
+  expect(reason).not.toContain('说')
+  expect(reason).not.toContain(s.place.state)
+})
+
+it('整-12 RV-A 待看时补记，状态写失败不切页，恢复后取齐两次补记，拒绝改页不清空', async () => {
+  const s = setup()
+  addMemory(s.dir, '原文')
+  await s.turn()
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  addMemory(s.dir, '第一条新规矩')
+  const sync = vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw new Error('模拟存储故障') })
+  try { expect(() => s.decide(true)).toThrow('写不进去') } finally { sync.mockRestore() }
+  expect(fs.existsSync(s.file)).toBe(false)
+  expect(s.card()?.类型).toBe('过目')
+  addMemory(s.dir, '第二条新规矩')
+  s.decide(true)
+  await s.turn(after)
+  expect(s.card()?.类型).toBe('改动')
+  s.decide(false)
+  await s.turn()
+  expect(s.sent.at(-1)).toContain('整理之后又记下的 2 条')
+  expect(s.sent.at(-1)).toContain('第一条新规矩')
+  expect(s.sent.at(-1)).toContain('第二条新规矩')
+})
+
+it('整-03 RV-C 本地第三方设置核对失败，未调用程序也不显示为大脑原话', async () => {
+  const s = setup()
+  addMemory(s.dir, '旧档')
+  s.draft.mockImplementationOnce((prompt, req) =>
+    officialDraft('claude', 'fake', {}, prompt, { ...req, setting: { 模型: 'deepseek/deepseek-flash' } }))
+  await s.turn()
+  await vi.waitFor(() => expect(service.detail(s.place, '甲').长期页?.整理?.状态).toBe('没整理好'))
+  expect(service.detail(s.place, '甲').长期页?.整理?.原因).toBe('第三方大脑暂时无法使用，请检查接入设置后重试。')
+})
+
+it('整-12 RV-D 待看期间分身记入本人旧档，用新的后本人和分身下一句均收到待归位', async () => {
+  const s = setup()
+  addMemory(s.dir, '老资料')
+  await s.turn()
+  await vi.waitFor(() => expect(s.card()?.类型).toBe('过目'))
+  const clone = relay.openClone('甲')
+  await relay.send(clone, '再交代一件事')
+  s.replies.get(clone)!('记住：分身周报发给小林')
+  s.ends.get(clone)!()
+  expect(listMemory(s.dir).at(-1)?.一句话).toBe('分身周报发给小林')
+  expect(fs.readFileSync(path.join(s.dir, '记忆/MEMORY.md'), 'utf8')).toContain(' · ' + clone)
+  expect(memoryAfter(s.dir, 1)).toEqual(['分身周报发给小林'])
+  s.decide(true)
+  for (const who of ['甲', clone]) {
+    await s.turn(undefined, '继续', who)
+    expect(s.sent.at(-1)).toContain('整理之后又记下的 1 条，请归进长期页合适的节\n- 分身周报发给小林')
+  }
 })

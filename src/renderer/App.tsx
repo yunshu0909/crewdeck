@@ -8,7 +8,7 @@ import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
 import { CloneCloseSheet, Finder, HandoffSheet, Sheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
 import { Composer } from './components/Composer'
-import { dropPreview, toPending, type PendingFile } from './components/Attachments'
+import { readBase64, dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
 import { DraftCard, GuardCard, RawSteps } from './components/Cards'
 import { useShownPastCard } from './components/WhatsNew'
@@ -33,16 +33,6 @@ export class Boundary extends Component<{ children: ReactNode; label: string }, 
     if (this.state.err) return <div className="banner bad">{this.props.label}显示不出来：{this.state.err}</div>
     return this.props.children
   }
-}
-
-/** 粘贴来的截图没有原文件：读出内容（base64）交给主进程存。 */
-function readBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader()
-    r.onerror = () => reject(new Error(`读不了「${file.name}」`))
-    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''))
-    r.readAsDataURL(file)
-  })
 }
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -111,7 +101,7 @@ export function App() {
   }
   const [detail, setDetail] = useState<EmployeeDetail>()
   // 资料（右边第二张卡）、盖上来的东西：同一时间只开一样；Esc 先关盖上来的，再关资料
-  const [panel, setPanel] = useState(false)
+  const [panel, setPanel] = useState<boolean | { page: string; daily: boolean }>(false)
   // 文件卡（0.8.4）：和资料同一个位置，同一时间只开一样。who 是它属于哪段对话；stack 是在卡里换过的上几份（最多 10 层）
   const [fileCard, setFileCard] = useState<{ who: string; href: string; view: CardView; stack: string[]; fresh?: string; gone?: string }>()
   const [overlay, setOverlay] = useState<'brain' | 'finder' | 'peek' | 'delete' | 'close-clone' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
@@ -551,14 +541,14 @@ export function App() {
     }
   }
   // 资料、文件预览和进度共用右侧位置。
-  const togglePanel = () => {
-    if (!panel) {
+  const togglePanel = (page?: string, daily = false) => {
+    if (!panel || page) {
       setSelectedTask(undefined)
       cardSeq.current++
       opening.current = false
       setFileCard(undefined)
     }
-    setPanel(!panel)
+    setPanel(page ? { page, daily } : !panel)
   }
   // 读文件是异步的：每次打开、返回、关闭、切走都换一个号，晚到的旧回执不能再开出旧卡
   const cardSeq = useRef(0)
@@ -767,6 +757,7 @@ export function App() {
         closingClone={overlay === 'close-clone' && cloneClose?.anchor.classList.contains('clone-x') ? cloneClose.id : undefined}
         onAction={(id, action) => {
           goTo.current(id, action.seq)
+          if (action.longPage) togglePanel(id)
           if (action.page) void api.openLink(action.page, id).catch(e => setError(errText(e)))
         }}
         onSettings={() => void api.openSettings()}
@@ -778,7 +769,7 @@ export function App() {
       <div className="main">
         <div className="top">
           {summary && detail?.概要.id === summary.id && (
-            <button type="button" className="pill" onClick={togglePanel} aria-pressed={panel} title="看它的资料  ⌘I">
+            <button type="button" className="pill" onClick={() => togglePanel()} aria-pressed={!!panel} title="看它的资料  ⌘I">
               <Avatar e={summary} size="sm" />
               <span className="pill-name">{summary.名字}</span>
             </button>
@@ -943,7 +934,8 @@ export function App() {
                 )}
                 <ProgressTray
                   key={`tray-${summary.id}`}
-                  tasks={trays[summary.id]?.任务 ?? []} daily={trays[summary.id]?.日报}
+                  view={trays[summary.id]}
+                  onActivity={(id, daily) => { goTo.current(id); togglePanel(id, daily) }}
                   selected={activeTask?.编号}
                   onSelect={(id) => {
                     if (id === undefined) return setSelectedTask(undefined)
@@ -1110,7 +1102,8 @@ export function App() {
             key={summary.id}
             brain={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
             onAskChief={() => askChief(`给${emps.find(e => e.id === summary.分身?.本人)?.名字 ?? summary.名字}加减技能：`)}
-            detail={detail} face={summary} writingDaily={!!trays[summary.id]?.日报}
+            pageTarget={typeof panel === 'object' && panel.page === summary.id ? panel : undefined}
+            detail={detail} face={summary} writingDaily={trays[summary.id]?.记忆活动?.some(a => a.类型 === '日报' && a.员工 === (summary.分身?.本人 ?? summary.id))}
             clones={profileClones}
             openingClone={openingClone}
             onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}

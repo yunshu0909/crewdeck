@@ -36,6 +36,7 @@ const api: CrewdeckApi = {
   rename: (id, name) => ipcRenderer.invoke('crewdeck:rename', id, name),
   listDrafts: () => ipcRenderer.invoke('crewdeck:drafts'),
   hire: (id, 凭据) => ipcRenderer.invoke('crewdeck:hire', id, 凭据),
+  retryLongPage: id => ipcRenderer.invoke('crewdeck:retry-long-page', id),
   decideLongPage: (id, token, use) => ipcRenderer.invoke('crewdeck:decide-long-page', id, token, use),
   acceptGuard: (id, token) => ipcRenderer.invoke('crewdeck:accept-guard', id, token),
   openFolder: (id) => ipcRenderer.invoke('crewdeck:open-folder', id),

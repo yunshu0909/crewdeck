@@ -10,16 +10,23 @@ import { markProviderManaged, resolveProviderLaunch, settingsOverlay, thirdParty
 import type { ProviderStore } from '../provider/store'
 import type { BrainSetting } from '../employees/brain-settings'
 
+// 只放本机判断出的固定文案，不把系统错误、文件路径或程序输出当成可直接显示的理由。
+export class LocalDraftError extends Error {}
+
 export interface HandoffRequest {
   cwd: string
   session?: string
   setting: BrainSetting
   signal?: AbortSignal
   useNativeDefault?: boolean
+  firstPage?: { timeout: number; record: (pid: number) => void }
   daily?: { record: (pid: number) => void; current: () => boolean }
 }
 
 const TIME_LIMIT = 85000
+export function draftLimit(request: HandoffRequest) {
+  return request.firstPage?.timeout ?? (request.daily ? DAILY_TIMEOUT : TIME_LIMIT)
+}
 export const OUTPUT_LIMIT = 256000
 
 /** 独立的只读调用，不使用主对话接头的工具、回调或权限。 */
@@ -74,12 +81,20 @@ export async function officialDraft(
       safeEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
       safeEnv.CLAUDE_CODE_DISABLE_PROJECT_MEMORY = '1'
     }
+    let stderr = ''
+    let failed = false
+    let launchFailed = false
     const output = await new Promise<string | undefined>((resolve) => {
-      const child = spawn(program, args, { cwd: dir ?? request.cwd, env: safeEnv, detached: !!request.daily, stdio: ['pipe', 'pipe', 'ignore'] })
-      if (request.daily && child.pid) {
+      const group = request.daily ?? request.firstPage
+      const child = spawn(program, args, { cwd: dir ?? request.cwd, env: safeEnv, detached: !!group,
+        stdio: 'pipe' })
+      if (group && child.pid) {
         reapDraft(child, signal)
-        request.daily.record(child.pid)
+        group.record(child.pid)
       }
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+        if (request.firstPage && stderr.length < 16384) stderr += chunk
+      })
       let result = ''
       const cleanup = () => {
         clearTimeout(timer)
@@ -90,9 +105,10 @@ export async function officialDraft(
         child.kill('SIGKILL')
         child.stdin.destroy()
         child.stdout.destroy()
+        child.stderr.destroy()
         resolve(undefined)
       }
-      const timer = setTimeout(stop, request.daily ? DAILY_TIMEOUT : TIME_LIMIT)
+      const timer = setTimeout(stop, draftLimit(request))
       signal?.addEventListener('abort', stop, { once: true })
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk: string) => {
@@ -100,22 +116,36 @@ export async function officialDraft(
         if (result.length > OUTPUT_LIMIT) stop()
       })
       child.stdin.on('error', () => undefined)
-      child.on('error', stop)
+      child.on('error', () => { launchFailed = true; stop() })
       child.on('close', (code) => {
         cleanup()
-        resolve(code === 0 && result.length <= OUTPUT_LIMIT ? result : undefined)
+        failed = code !== 0
+        resolve((!failed || request.firstPage) && result.length <= OUTPUT_LIMIT ? result : undefined)
       })
       child.stdin.end(prompt, 'utf8')
     })
-    if (!output) return undefined
+    if (request.firstPage && launchFailed) throw new LocalDraftError('没能启动大脑程序，请检查安装后重试。')
+    if (!output) {
+      if (request.firstPage && stderr.trim()) throw new Error(stderr.trim())
+      return undefined
+    }
     if (kind === 'claude') {
       const result = JSON.parse(output) as { is_error?: boolean; result?: string }
+      if (request.firstPage && (failed || result.is_error)) throw new Error(result.result || stderr)
       return result.is_error ? undefined : result.result
     }
-    const events = output.trim().split('\n').map((line) => JSON.parse(line) as { type: string; item?: { type: string; text?: string } })
+    const events = output.trim().split('\n').map((line) => JSON.parse(line) as { type: string; message?: string; error?: { message?: string }; item?: { type: string; text?: string } })
+    if (request.firstPage && (failed || events.some(e => e.type === 'turn.failed') || !events.some(e => e.type === 'turn.completed'))) {
+      const failure = events.findLast(e => e.type === 'turn.failed' || e.type === 'error')
+      throw new Error(failure?.error?.message || failure?.message || stderr)
+    }
     if (!events.some((event) => event.type === 'turn.completed') || events.some((event) => event.type === 'turn.failed')) return undefined
     return events.filter((e) => e.type === 'item.completed' && e.item?.type === 'agent_message').map((e) => e.item?.text).join('\n\n')
-  } catch {
+  } catch (error) {
+    if (request.firstPage) {
+      if (error instanceof SyntaxError) throw new LocalDraftError('没有返回可读取的整理结果。')
+      throw error
+    }
     return undefined
   } finally {
     if (dir) fs.rmSync(dir, { recursive: true, force: true })

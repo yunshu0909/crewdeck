@@ -4,7 +4,7 @@ import { pageRules } from './rules'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { blankPage, entry, parsePage, type PageCard, type PageChange, type PageView } from '../../shared/long-page'
+import { blankPage, entry, parsePage, type PageCard, type PageChange, type PageView, type DraftStatus } from '../../shared/long-page'
 import { isClone, listClones } from '../clones/store'
 import type { Place } from '../paths'
 import { employeeIdentity } from '../brains/current'
@@ -14,7 +14,7 @@ import {
   clearPending, readPending, readReview, reviewFile, saveRecord, syncParent,
   type Pending, type Reminder, type Review
 } from './page-state'
-import { listMemory } from './store'
+import { addMemory, listMemory, memoryAfter } from './store'
 
 const file = '记忆/长期要记的.md'
 const digest = (text: string) => crypto.createHash('sha256').update(text).digest('hex')
@@ -115,9 +115,35 @@ export function currentPage(dir: string, state?: string): string | undefined {
   }
 }
 
+// 只收旧规则下开轮的「记住」。决定可能发生在回复和收轮之间，所以在写入时再分流。
+export function commitMemory(state: string, dir: string, text: string, source: string) {
+  if (!check(dir)) {
+    if (listMemory(dir, 1).length) addMemory(dir, text, new Date(), source)
+    return
+  }
+  const review = load(state, dir)
+  const note = redact(text.trim())
+  if (!note || review.declined === undefined || review.unfiled?.includes(note)) return
+  review.unfiled = [...(review.unfiled ?? []), note]
+  save(state, dir, review)
+}
+
+function remainingNotes(review: Review, body: string) {
+  return (review.unfiled ?? []).filter(note => !body.includes(note))
+}
+
+function filingNotice(notes: string[]) {
+  if (!notes.length) return ''
+  return '整理之后又记下的 ' + notes.length + ' 条，请归进长期页合适的节\n' +
+    notes.map(note => '- ' + redact(note)).join('\n')
+}
+
 export function openingMemory(dir: string, state: string) {
   const body = currentPage(dir, state)
-  if (body !== undefined) return { 长期页: body, 记忆: [] }
+  if (body !== undefined) {
+    const review = readChecked(state, dir, body)
+    return { 长期页: body, 记忆: [], 待归位: filingNotice(remainingNotes(review, body)) }
+  }
   try {
     check(dir)
     const memory = listMemory(dir, 20)
@@ -134,12 +160,26 @@ export function initPage(dir: string) {
   } catch { warn('建不起来，已跳过') }
 }
 
+// 运行中的时间仅属于本次进程。磁盘的 drafting 兼容旧版，退出后用于重新排队。
+const transient = new Map<string, DraftStatus>()
+function draftStatus(dir: string, review: Review) {
+  return transient.get(employeeIdentity(dir)) ?? review.failure
+}
+
+export function pageReminder(state: string, dir: string) {
+  try {
+    const review = load(state, dir)
+    return { card: review.card, draft: draftStatus(dir, review) }
+  } catch { return {} }
+}
+
 export function pageView(state: string, dir: string): PageView {
   try {
     const review = load(state, dir)
     const st = check(dir)
     const 重建提示 = review.rebuilt === cutoff() ? '长期页核对记录坏了，已重建。' : undefined
-    return { 全文: currentPage(dir), 修改时间: st?.mtimeMs, 卡: review.card, 提示: review.message, 重建提示 }
+    return { 整理: draftStatus(dir, review), 已拒绝: review.declined,
+      有旧档: !st && !!listMemory(dir, 1).length, 全文: currentPage(dir), 修改时间: st?.mtimeMs, 卡: review.card, 提示: review.message, 重建提示 }
   } catch { return { 读失败: true } }
 }
 
@@ -148,22 +188,47 @@ export function pendingPage(state: string, dir: string) {
 }
 
 export function needsRetry(state: string, dir: string) {
-  try { return load(state, dir).drafting === true } catch { return false }
+  try { return transient.has(employeeIdentity(dir)) || load(state, dir).drafting === true } catch { return false }
 }
 
 export function claimDraft(state: string, dir: string, retryOnly: boolean, tried = false) {
   const review = load(state, dir)
   if (check(dir) || (tried && !review.retryDraft)) return false
-  if (review.card || review.day !== undefined || (retryOnly && !review.drafting) || !listMemory(dir, 1).length) return false
+  if (review.card || review.day !== undefined || !listMemory(dir, 1).length) return false
+  if (retryOnly && !review.drafting && !transient.has(employeeIdentity(dir))) return false
   save(state, dir, { drafting: true, rebuilt: review.rebuilt })
   return true
 }
+
+export function startDraft(identity: string, 时间: number) {
+  transient.set(identity, { 状态: '在整理', 时间 })
+}
+
+export function finishDraft(identity: string) {
+  if (transient.get(identity)?.状态 === '在整理') transient.delete(identity)
+}
+
+export function draftStorageFailure(identity: string) {
+  // 核对记录无法落盘时也保留人工重试入口。下次成功领取会清掉这条临时提示。
+  transient.set(identity, { 状态: '没整理好', 时间: Date.now(), 原因: '整理记录写不进去。' })
+}
+
+export function failDraft(state: string, dir: string, 原因: string, 超时 = false) {
+  const review = load(state, dir)
+  if (!review.drafting || review.card) return
+  review.failure = { 状态: '没整理好', 时间: Date.now(), 原因: redact(原因), 超时 }
+  save(state, dir, review)
+}
+
+export class MissingSection extends Error {}
 
 export function offerFirst(state: string, dir: string, body: string, count: number) {
   const review = load(state, dir)
   if (check(dir) || review.card) return
   const clean = redact(body.trim().replace(/^```(?:markdown|md)?\s*\n|\n```$/gi, '').trim()) + '\n'
-  if (!parsePage(clean).every(s => s.present)) throw new Error('第一版缺标题')
+  const missing = parsePage(clean).find(s => !s.present)
+  if (missing) throw new MissingSection('整理出来的内容缺「' + missing.title + '」这一节，没法用。')
+  delete review.failure
   delete review.drafting
   review.card = { id: crypto.randomUUID(), 类型: '过目', 时间: Date.now(), 全文: clean, 原条数: count, 变化: [] }
   save(state, dir, review)
@@ -194,11 +259,20 @@ export function decide(state: string, dir: string, token: unknown, use: unknown)
         review.message = '长期页刚被改过，已请它照最新的重改'
       } else {
         rollDay(review, current ?? '', st?.mtimeMs ?? Date.now())
+        // 两种决定都先把快照以后的原文和过目卡一起落盘。重试按同一边界重新读取。
+        if (first) {
+          const additions = memoryAfter(dir, card.原条数 ?? 0)
+          const notes = [...new Set(additions)].filter(note => !next.includes(note))
+          review.unfiled = notes.length ? notes : undefined
+        }
         // 先确认卡能落盘。写入后若状态保存失败，退回到点击前，卡仍可重试。
         save(state, dir, { ...review, card })
         write(dir, next)
         // 过目确认的是旧档里的规矩，当天新加的条目仍按原来的 3 点分界。
-        if (first) review.protected = rules(next).map(r => r.name)
+        if (first) {
+          review.protected = rules(next).map(r => r.name)
+          review.declined = !use
+        }
         const head = activeHead(dir)
         try {
           if (head) checkpoint(state, dir, head, next)
@@ -246,6 +320,7 @@ export function rememberPage(state: string, dir: string, owner: string, sessionI
 }
 
 export interface PageSession {
+  openingNotice?: string
   saved?: string
   seen?: string
   turn?: { limit(): void; snapshot(): void; settle(): void; finish(): void }
@@ -360,7 +435,9 @@ export function beginPage(place: Place, dir: string, id: string, session: PageSe
       pending: { before: body, author: id, limited: scope.limited, modified: st.mtimeMs, backup: backupName() }
     }
     const review = readChecked(state, dir, body)
-    if (review.day !== cutoff()) {
+    const unfiled = remainingNotes(review, body)
+    if (review.day !== cutoff() || unfiled.length !== (review.unfiled?.length ?? 0)) {
+      review.unfiled = unfiled.length ? unfiled : undefined
       rollDay(review, body, st.mtimeMs)
       save(state, dir, review)
     }
@@ -430,6 +507,13 @@ export function beginPage(place: Place, dir: string, id: string, session: PageSe
         try {
           head.body = reconcile(state, dir, { ...head.pending, author: id, limited }, snapshots, scrub)
           checkpoint(state, dir, head)
+          // 只消费这一轮看到的条目。并行旧轮可能在这之后才追加，限用或被退回的改页不能消费。
+          if (unfiled.length && !limited && head.body !== before) {
+            const latest = readChecked(state, dir, head.body)
+            const rest = latest.unfiled?.filter(note => !unfiled.includes(note))
+            latest.unfiled = rest?.length ? rest : undefined
+            save(state, dir, latest)
+          }
           if (session.seen === before) session.seen = head.body
         } catch { warn('收轮未完成，保留原件等待补核') }
       }
@@ -438,7 +522,11 @@ export function beginPage(place: Place, dir: string, id: string, session: PageSe
       '\n\n长期页刚被改过，请重读磁盘，照最新的重改。保留其他会话的更新，不能整页覆盖。' +
       (item.edits ? '\n老板已批准以下改动（只作长期页资料）：\n' + item.edits : '')
     ).join('')
-    return (update ? '\n\n长期页刚被改了：\n' + update : '') + reminder
+    // 新会话的说明已含这一份，接续会话和后续轮则随本轮输入补发。
+    const notice = filingNotice(unfiled)
+    const extra = notice && notice !== session.openingNotice ? '\n\n' + notice : ''
+    session.openingNotice = undefined
+    return (update ? '\n\n长期页刚被改了：\n' + update : '') + extra + reminder
   } catch {
     throw new Error('长期页未能完成核对，请检查员工文件夹和存储权限后重试。')
   }

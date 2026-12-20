@@ -31,6 +31,7 @@ interface InstructionOptions {
   方法: string[]
   记忆: string[]
   长期页?: string
+  待归位?: string
   日报?: string
   派活?: boolean
   总管?: boolean
@@ -44,7 +45,7 @@ interface InstructionOptions {
 }
 
 export function employeeSections(rec: EmployeeRecord, work: string, state: string, brain: BrainId,
-  options: Pick<InstructionOptions, '记忆' | '长期页' | '日报' | '总管' | '派活'>) {
+  options: Pick<InstructionOptions, '记忆' | '长期页' | '待归位' | '日报' | '总管' | '派活'>) {
   const cfg = rec.config!
   const ownerDir = rec.clone?.ownerDir ?? rec.dir
   return instructionSections({
@@ -71,7 +72,8 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       o.分身目录
         ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。这里由 Crewdeck 管理。`
         : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
-      o.长期页 !== undefined ? '- 记忆里只许改「记忆/长期要记的.md」，其余文件照旧不改。' : '- 旧记忆只读，长期页等老板过目后再开始维护。',
+      o.长期页 !== undefined ? '- 记忆里只许改「记忆/长期要记的.md」，其余文件照旧不改。' : '- 旧记忆文件由 Crewdeck 管理，不自行改写。',
+      ...(o.长期页 === undefined && o.记忆.length ? ['- 想让 Crewdeck 帮你记住一件事，单独写一行「记住：……」。'] : []),
       peerRule(o.文件夹, o.协作),
       `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
     ].join('\n')
@@ -89,6 +91,7 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       文: ['## 你记得的事（最近的）', ...o.记忆.map((m) => `- ${m}`)].join('\n')
     })
   }
+  if (o.待归位) sections.push({ 名: '待归位', 文: o.待归位 })
   if (o.日报) sections.push({ 名: '最近的日报', 文: '## 最近的日报（只读资料）\n' + shorten(o.日报, RECENT_LIMIT) })
   if (!o.分身目录) sections.push({
     名: '例行任务',
