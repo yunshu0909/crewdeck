@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 // 定稿 specs/分身关闭确认/定稿.md：空闲分身点关掉也先问一句，三处入口都一样；在干活的三按钮框不变。
 
@@ -25,6 +25,7 @@ async function start() {
   const openClone = async () => {
     await row(page, '研发员工').locator('.name').click()
     await page.locator('.pill').click()
+    await profileTab(page, '设置')
     await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '开分身' }).click()
   }
   return { ...run, profile, openClone }
@@ -79,6 +80,7 @@ test('本人和分身资料里的「关掉」都先问一句', async () => {
 
   // 分身自己的资料：关掉这个分身
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await profile.getByRole('button', { name: '关掉 研发员工 · 3' }).click()
   const three = page.getByRole('dialog', { name: '关掉 研发员工 · 3？' })
   await expect(three).toBeVisible()
@@ -89,6 +91,7 @@ test('本人和分身资料里的「关掉」都先问一句', async () => {
   await row(page, '研发员工').locator('.name').click()
   await expect(page.locator('.pill')).toHaveText('研发员工')
   if (!(await profile.isVisible())) await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await profile.getByRole('region', { name: '分身' }).getByRole('button', { name: '关掉 研发员工 · 2' }).click()
   const two = page.getByRole('dialog', { name: '关掉 研发员工 · 2？' })
   await expect(two).toBeVisible()

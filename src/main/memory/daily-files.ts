@@ -82,6 +82,11 @@ export function recent(dir: string, days = reportDays(dir)) {
   return days.slice(0, 3).map(day => shorten(readReport(dir, day), perReport)).reverse().join('\n\n')
 }
 
+/** 资料面板只读：开了才带最近 3 份；读不出就抛给调用方显示读不到（不刷报错）。 */
+export function peekReports(place: Place, dir: string) {
+  return plans(place).get(path.basename(dir))?.identity === employeeIdentity(dir) ? recent(dir) : ''
+}
+
 export function openingReports(place: Place, dir: string) {
   try {
     if (plans(place).get(path.basename(dir))?.identity === employeeIdentity(dir)) return recent(dir)

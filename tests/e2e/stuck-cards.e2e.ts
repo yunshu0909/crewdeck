@@ -178,6 +178,10 @@ test('卡住行的时间随时钟走，做完行仍显示耗时', async () => {
   const show = (title: string) => tray.getByRole('button', { name: new RegExp(title) }).click()
   await show('检查报表导出')
   await expect(meta).toHaveText('Claude Code · Opus 5.5 · 思考 很高 · 卡了 5 分钟')
+  expect(await meta.evaluate(el => {
+    const box = el.getBoundingClientRect(), close = el.closest('.progress-panel')!.querySelector('.round')!.getBoundingClientRect()
+    return { 一行: box.height < 24, 压到关闭: box.right > close.left && box.top < close.bottom }
+  }), '#142 正常长度的模型名一行显示完，短标题下也不压到关闭按钮').toEqual({ 一行: true, 压到关闭: false })
   await page.clock.fastForward(2 * 24 * 60 * 60 * 1000)
   await expect(duration('检查报表导出')).toHaveText('卡了 2 天')
   await expect(duration('核对附件预览')).toHaveText('卡了 3 天')

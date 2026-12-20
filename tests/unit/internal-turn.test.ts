@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AskAnswer, Brain, BrainEvent, BrainInfo } from '../../src/main/brains/types'
 import type { BrainId } from '../../src/shared/types'
 import { appendEntry, readLog } from '../../src/main/conversation/log'
@@ -10,6 +10,7 @@ import { parsePick } from '../../src/main/provider/guard'
 import { acceptGuard } from '../../src/main/employees/guard'
 import * as taskCapability from '../../src/main/tasks/enabled'
 import { Relay, type LiveEvent } from '../../src/main/relay'
+import { InternalWork } from '../../src/main/internal-work'
 import { findClone } from '../../src/main/clones/store'
 import { TaskScheduler } from '../../src/main/tasks/scheduler'
 import { BrainPids } from '../../src/main/brains/pids'
@@ -751,4 +752,77 @@ it.each([false, true])('汇报仍未补记，下一轮静默不能销账或放�
   expect(readBook(dir).活[0]?.未交代).toBeUndefined()
   expect(readBook(dir).活[0]?.交代于).toBeTruthy()
   await tasks.stopTaking()
+})
+
+describe('#139 后台活交回后员工自己那一轮：底部那句和托盘员工自己一行的数据', () => {
+  it('S1/S2/R2：不满门槛只写核对；满了带正在跑的那步、进度句；打码；记录开头是核对那句', () => {
+    let now = 1_000_000
+    const work = new InternalWork(() => now, () => 20_000)
+    const changed = vi.fn()
+    work.changed = changed
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    work.start('甲')
+    work.count('甲', { tasks: [{}, {}], commands: [] })
+    expect(work.view('甲', '研发员工', 'Claude')).toMatchObject({ 名字: '研发员工', 大脑: 'Claude', 件数: 2, 显示: false, 步数: 0, 记录: [{ 一句: '在核对交回的 2 件' }] })
+    const scrub = (t: string) => t.replaceAll('机密值', '••••')
+    work.see('甲', { t: 'step-start', itemId: 's1', 种类: '命令', 标题: 'npm run test:e2e 机密值' }, scrub)
+    work.see('甲', { t: 'step-output', itemId: 's1', text: '第一行\n跑到第 3 个 机密值' }, scrub)
+    now += 20_000
+    vi.advanceTimersByTime(20_000)
+    expect(changed).toHaveBeenCalledWith('甲')
+    expect(work.view('甲', '研发员工', 'Claude')).toMatchObject({ 显示: true, 步数: 1, 在跑: { 种类: '命令', 标题: 'npm run test:e2e ••••', 第: 1, 最后一行: '跑到第 3 个 ••••' } })
+    work.see('甲', { t: 'say', itemId: 'w', text: '我先看看。\n进度：在跑窗口测试 机密值' }, scrub)
+    const seen = work.view('甲', '研发员工', 'Claude')!
+    expect(seen).toMatchObject({ 进度: '在跑窗口测试 ••••', 进度在第: 1 })
+    expect(seen.记录.map(r => r.一句)).toEqual(['在核对交回的 2 件', '在跑窗口测试 ••••'])
+    work.see('甲', { t: 'step-end', itemId: 's1', 种类: '命令', 标题: 'npm run test:e2e', 结果: '做完了' }, scrub)
+    expect(work.view('甲', '研发员工', 'Claude')).toMatchObject({ 刚做完: { 种类: '命令', 第: 1, 结果: '做完了' } })
+    expect(work.view('甲', '研发员工', 'Claude')?.在跑).toBeUndefined()
+    // 没交回的件（只是卡住提醒）写「在看后台的活」
+    work.start('乙')
+    expect(work.view('乙', '乙', 'Claude')?.记录[0]?.一句).toBe('在看后台的活')
+    work.end('甲')
+    expect(work.view('甲', '研发员工', 'Claude')).toBeUndefined()
+    changed.mockClear()
+    work.end('甲')
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('R1/S4/9：内部轮里跑步骤就记下；开口出选择题、正常收尾、中途退出都当场去掉那一行', async () => {
+    const { r, brain, notify, tick } = setup()
+    const changed = vi.fn()
+    r.selfWork.changed = changed
+    notify('后台核对完毕')
+    await tick(3000)
+    expect(r.status('甲')).toBe('在看后台的活')
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toMatchObject({ 步数: 0 })
+    brain.event({ t: 'step-start', itemId: 'x', 种类: '命令', 标题: 'npm test sk-ant-abcdefghijklmnop' })
+    brain.say('进度：在跑单测')
+    const view = r.selfWork.view('甲', '甲', 'Claude')!
+    expect(view).toMatchObject({ 步数: 1, 进度: '在跑单测' })
+    expect(JSON.stringify(view)).not.toContain('sk-ant-abcdefghijklmnop')
+    brain.finish()
+    await tick()
+    expect(r.status('甲')).toBe('空闲')
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toBeUndefined()
+    expect(changed).toHaveBeenCalledWith('甲')
+
+    // 员工开口（出选择题）：这一轮转成公开，员工自己那一行马上去掉
+    notify('第二份也好了')
+    await tick(3000)
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toBeDefined()
+    brain.say('留甲还是乙？', true)
+    expect(r.status('甲')).not.toBe('在看后台的活')
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toBeUndefined()
+    brain.finish()
+    await tick()
+
+    // 中途大脑退出
+    notify('第三份也好了')
+    await tick(3000)
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toBeDefined()
+    brain.event({ t: 'exit', code: 1 } as BrainEvent)
+    await tick()
+    expect(r.selfWork.view('甲', '甲', 'Claude')).toBeUndefined()
+  })
 })

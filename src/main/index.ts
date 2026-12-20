@@ -72,7 +72,7 @@ import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
 import { version as sourceVersion } from '../../package.json'
-import { profileHelpers } from './helpers/profile'
+import { profileContext, profileHelpers } from './helpers/profile'
 import { setupReleaseUpdate } from './release-setup'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
@@ -568,7 +568,7 @@ function start(keys: ApiKeys): void {
     const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
     const tray = tasksEnabled(brain) ? readTray(rec.dir, brain, work, liveTrayProgress(rec)) : { 任务: [] }
     // 台账跟着当前对话走。整理和日报按本人各列一行，可直接定位到对应员工。
-    return { ...tray, 记忆活动: [...relay.firstPages.activities(), ...relay.daily.activities()] }
+    return { ...tray, 记忆活动: [...relay.firstPages.activities(), ...relay.daily.activities()], 自己: relay.selfWork.view(employee, rec.config?.名字 ?? employee, BRAIN_NAMES[brain]) }
   }
   const sendTrayNow = (employee: string): void => {
     try { send({ 员工: employee, t: 'tray', 托盘: trayFor(employee) }) } catch { /* 员工可能正在删除 */ }
@@ -587,7 +587,7 @@ function start(keys: ApiKeys): void {
     timer.unref()
     trayTimers.set(employee, timer)
   }
-  trayHooks.activity = sendTraySoon
+  trayHooks.activity = relay.selfWork.changed = sendTraySoon
 
   // 例行任务：主进程自己看时间（关窗口照跑）。测试模式可以拨时钟、手动看一遍（__crewdeckTickRoutines）
   const routines = new Routines({
@@ -816,7 +816,7 @@ function start(keys: ApiKeys): void {
     syncChief(list)
     return list
   })
-  handle('crewdeck:profile-helpers', id => profileHelpers(place, String(id), clock(), modelCatalog, relay.scrubFor.bind(relay)))
+  handle('crewdeck:profile-helpers', id => profileHelpers(place, String(id), clock(), modelCatalog, relay.scrubFor.bind(relay))); handle('crewdeck:profile-context', id => profileContext(place, relay, String(id)))
   handle('crewdeck:detail', (id, seq) => service.detail(place, String(id), typeof seq === 'number' && Number.isSafeInteger(seq) ? seq : undefined))
   handle('crewdeck:open-clone', (owner) => {
     const id = relay.openClone(String(owner))

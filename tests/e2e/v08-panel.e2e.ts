@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 // 0.8 第 2 件：输入框里调大脑、资料、设置、找员工（计划 v08-panel 的 P1～P6）
 
@@ -68,6 +68,7 @@ test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在�
   await expect(panel).toContainText('甲员工')
   await expect(panel).toContainText('试做一件小事')
   await expect(panel).toContainText('往外发东西先问老板')
+  await profileTab(page, '设置')
   await expect(panel.getByRole('button', { name: '在访达里打开它的文件夹' })).toBeVisible()
   await expect(panel).not.toContainText('全局共用')
   await expect(panel).toContainText('例行任务') // 0.8.2 起资料里有「例行任务」一块
@@ -75,6 +76,7 @@ test('P3 资料：点胶囊从右边出来；名字、头衔、它是谁、在�
   await panel.getByLabel('新名字').fill('小甲')
   await panel.getByRole('button', { name: '保存名字' }).click()
   await expect(page.locator('.row[data-emp="甲"] .name')).toHaveText('小甲')
+  await profileTab(page, '上下文')
   await panel.getByRole('button', { name: '想改设定？跟它说' }).click()
   await expect(page.getByLabel('输入框')).toHaveValue('我想改一下你的设定：')
   await page.keyboard.press('Escape')
@@ -200,6 +202,7 @@ test('H6 H7 H8 名单只读、热更新、最新改动半小时、分身共用�
     clock.__crewdeckSetNow(iso)
   }, new Date(fs.statSync(file).mtimeMs + 1800001).toISOString())
   await expect(section).not.toContainText('刚改')
+  await profileTab(page, '设置')
   await page.getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('甲员工 · 2')
   await page.locator('.pill').click()
@@ -216,6 +219,7 @@ test('H8 从分身请求修改帮手名单，切回本人预填，两边的草�
   const ask = page.getByRole('region', { name: '帮手', exact: true }).getByRole('button', { name: '想改？跟它说 ›' })
   await page.locator('.row[data-emp="甲"] .name').click()
   await pill.click()
+  await profileTab(page, '设置')
   await page.getByRole('button', { name: '开分身' }).click()
   await expect(pill).toContainText('甲员工 · 2')
   await pill.click()

@@ -1,13 +1,17 @@
 import { DailySection } from './DailySection'
 import { PageSection } from './LongPage'
-import { useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredSheet } from './Overlays'
 import { ProfileHelpers } from './ProfileHelpers'
 import { ProfileTools } from './ProfileTools'
-import { DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
+import { BRAIN_NAMES, DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { rowStatus } from './sidebarModel'
+import { ContextSummary, FixedRules, MethodsSection, fmt, groupSizes, useProfileContext } from './ProfileContext'
+
+const TABS = [['context', '上下文'], ['library', '资料库'], ['settings', '设置']] as const
+type Tab = typeof TABS[number][0]
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
@@ -41,12 +45,21 @@ export function Profile(props: {
   onDelete?: () => void
   /** 它在干活或在等你确认：删除按钮灰着。 */
   busy?: boolean
+  /** 当前这段对话托盘里的活有几件（资料库只说范围，不推算累计）。 */
+  taskCount?: number
 }) {
   const { detail } = props
   const [removing, setRemoving] = useState<{ index: number; item: RoutineItem; anchor: HTMLButtonElement }>()
   const [expanded, setExpanded] = useState(false)
   const [naming, setNaming] = useState<string>()
   const [nameErr, setNameErr] = useState<string>()
+  const [tab, setTab] = useState<Tab>('context')
+  const [refresh, setRefresh] = useState(0)
+  const owner = props.face.分身?.本人 ?? props.face.id
+  const ctx = useProfileContext(props.face.id, refresh + JSON.stringify(detail.配置?.协作 ?? null))
+  // 侧栏、托盘点进来（长期页、日报）：切到上下文再由各块自己滚过去
+  useEffect(() => { if (props.pageTarget) setTab('context') }, [props.pageTarget])
+  const sizes = groupSizes(ctx)
   const save = () => {
     if (naming === undefined || !props.onRename) return
     props.onRename(naming).then(
@@ -104,29 +117,41 @@ export function Profile(props: {
           </div>
         </section>
       )}
-      {!props.face.总管 && (
-        <section aria-label="分身">
-          <h4>分身
-            {props.onOpenClone && <button disabled={props.openingClone} onClick={props.onOpenClone}>＋ 开分身</button>}
-          </h4>
-          <div className="box">
-            {props.clones.map((clone) => {
-              const state = rowStatus(clone)
-              return (
-                <div className="line profile-clone" key={clone.id}>
-                  <span className="grow">
-                    {clone.名字} <span className="muted">· {clone.id === props.face.id ? '当前' : clone.分身?.做完就关 ? '做完就关' : state.st ?? '空着'}</span>
-                  </span>
-                  <button type="button" className="btn clone-profile-close"
-                    aria-label={`关掉 ${clone.名字}`} onClick={(ev) => props.onCloseClone(clone.id, ev.currentTarget)}>关掉</button>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-      <ProfileTools owner={props.face.分身?.本人 ?? props.face.id} brain={props.brain} onAsk={props.onAskChief} />
-      <ProfileHelpers employee={props.face.id} onAsk={() => props.onAskChange('帮手名单：', props.face.分身?.本人)} />
+      <div className="ptabs" role="tablist" aria-label="资料分页" onKeyDown={e => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+        const i = TABS.findIndex(([k]) => k === tab), next = TABS[(i + (e.key === 'ArrowRight' ? 1 : 2)) % 3]![0]
+        setTab(next)
+        e.currentTarget.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus()
+      }}>
+        {TABS.map(([k, label]) => <button key={k} type="button" role="tab" data-tab={k} aria-selected={tab === k}
+          tabIndex={tab === k ? 0 : -1} aria-controls={'pane-' + k} onClick={() => setTab(k)}>{label}</button>)}
+      </div>
+      <div className="ppane" id="pane-context" role="tabpanel" aria-label="上下文" hidden={tab !== 'context'}>
+        <ContextSummary ctx={ctx} />
+      <ProfileHelpers employee={props.face.id} counts={ctx?.开场 ? '规则 ' + fmt(sizes.helpers ?? 0) + ' · 另附 ' + fmt(ctx.另附) : undefined} onAsk={() => props.onAskChange('帮手名单：', props.face.分身?.本人)} />
+      <PageSection visible={tab === 'context'} counts={ctx?.开场 ? fmt((sizes.page || sizes.old) ?? 0) + ' 字' : ctx ? '读不到' : undefined} legacy={!!sizes.old} id={props.face.分身?.本人 ?? props.face.id} target={props.pageTarget?.daily ? undefined : props.pageTarget} view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
+      <section aria-label="它是谁">
+        <h4><span>它是谁 <span className="cnt">{sizes.who ? fmt(sizes.who) + ' 字' : ''}</span></span>
+          <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起 ▴' : '展开全文 ▾'}</button>
+        </h4>
+        <div className="box">
+          <div className={expanded ? 'whoami' : 'whoami clamp'}>{detail.我是谁 || '（没有我是谁.md）'}</div>
+          <button type="button" className="line change-who" onClick={() => props.onAskChange('我想改一下你的设定：')}>
+            <span className="grow">想改设定？跟它说</span>
+            <Chev />
+          </button>
+        </div>
+      </section>
+      <MethodsSection ctx={ctx} />
+      <DailySection mode="recent" visible={tab === 'context'} refresh={refresh} target={props.pageTarget?.daily ? props.pageTarget : undefined} owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
+      <FixedRules ctx={ctx} />
+      </div>
+      <div className="ppane" id="pane-library" role="tabpanel" aria-label="资料库" hidden={tab !== 'library'}>
+      <div className="lead">平时不带进开场说明，员工需要时自己去翻</div>
+      <section aria-label="手上的活">
+        <h4>手上的活</h4>
+        <div className="box"><div className="line"><span className="grow">{props.taskCount ? `当前员工这段对话的托盘有 ${props.taskCount} 件活` : '当前员工这段对话的托盘里没有活'}<small>别的员工的整理、日报活动也只在对话下方托盘里显示</small></span></div></div>
+      </section>
       {!props.face.分身 && (
         <section className="rt-section" aria-label="例行任务">
           <h4>例行任务
@@ -164,22 +189,51 @@ export function Profile(props: {
           </div>
         </section>
       )}
+      <section aria-label="旧记忆">
+        <h4>旧记忆</h4>
+        <div className="box"><div className="line"><span className="grow muted">{ctx?.开场 ? (sizes.old ? `还没用上长期页：开场带最近 ${ctx.旧记忆条数 ?? 0} 条（最多 20 条）` : '不再开场带入') : ctx ? '读不到' : ''}</span></div></div>
+      </section>
+      <DailySection mode="older" refresh={refresh} owner={owner} writing={props.writingDaily} />
+      <section aria-label="对话记录">
+        <h4>对话记录</h4>
+        <div className="box"><div className="line"><span className="grow muted">保存在员工文件夹 / 对话/ 下，员工需要更早细节时会自己去读</span></div></div>
+      </section>
+      </div>
+      <div className="ppane" id="pane-settings" role="tabpanel" aria-label="设置" hidden={tab !== 'settings'}>
+      <div className="lead">协作权限会写入开场说明；其余不给模型看，决定它用什么、能做什么</div>
+      {props.brain && <section aria-label="大脑">
+        <h4>大脑</h4>
+        <div className="box"><div className="line"><span className="grow">{BRAIN_NAMES[props.brain]}</span><span className="muted">在输入框左下切换</span></div></div>
+      </section>}
+      {!props.face.总管 && (
+        <section aria-label="分身">
+          <h4>分身
+            {props.onOpenClone && <button disabled={props.openingClone} onClick={props.onOpenClone}>＋ 开分身</button>}
+          </h4>
+          <div className="box">
+            {props.clones.map((clone) => {
+              const state = rowStatus(clone)
+              return (
+                <div className="line profile-clone" key={clone.id}>
+                  <span className="grow">
+                    {clone.名字} <span className="muted">· {clone.id === props.face.id ? '当前' : clone.分身?.做完就关 ? '做完就关' : state.st ?? '空着'}</span>
+                  </span>
+                  <button type="button" className="btn clone-profile-close"
+                    aria-label={`关掉 ${clone.名字}`} onClick={(ev) => props.onCloseClone(clone.id, ev.currentTarget)}>关掉</button>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+      <DailySection mode="switch" refresh={refresh} onToggled={() => setRefresh(v => v + 1)} owner={owner} writing={props.writingDaily} />
       {!props.face.分身 && <Collaboration employee={props.face.id} name={detail.概要.名字}
         access={detail.配置?.协作 ?? DEFAULT_PEER_ACCESS} onChange={props.onPeerAccess} />}
-      <section aria-label="它是谁">
-        <h4>它是谁
-          <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起 ▴' : '展开全文 ▾'}</button>
-        </h4>
-        <div className="box">
-          <div className={expanded ? 'whoami' : 'whoami clamp'}>{detail.我是谁 || '（没有我是谁.md）'}</div>
-          <button type="button" className="line change-who" onClick={() => props.onAskChange('我想改一下你的设定：')}>
-            <span className="grow">想改设定？跟它说</span>
-            <Chev />
-          </button>
-        </div>
+      <ProfileTools owner={props.face.分身?.本人 ?? props.face.id} brain={props.brain} onAsk={props.onAskChief} />
+      <section aria-label="能用的密钥">
+        <h4>能用的密钥</h4>
+        <div className="box"><div className="line"><span className="grow muted">所有员工共用，去设置里的 API 密钥管理</span></div></div>
       </section>
-      <PageSection id={props.face.分身?.本人 ?? props.face.id} target={props.pageTarget?.daily ? undefined : props.pageTarget} view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
-      <DailySection target={props.pageTarget?.daily ? props.pageTarget : undefined} owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
       <section>
         <div className="box">
           <button type="button" className="line" onClick={props.onOpenFolder}>
@@ -194,6 +248,7 @@ export function Profile(props: {
         </div>
         {props.onDelete && props.busy && <div className="note">它在干活，先让它停下</div>}
       </section>
+      </div>
       {removing && <RoutineDeleteSheet {...removing} employee={props.face.id}
         onRoutines={props.onRoutines} onClose={() => setRemoving(undefined)} />}
     </aside>

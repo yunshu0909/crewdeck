@@ -45,7 +45,7 @@ export function useSidebarInfo(emps: EmployeeSummary[]) {
 export function rowStatus(e: EmployeeSummary): { av: AvState; st?: string } {
   if (e.问题.length) return { av: 'error', st: '设置有问题' }
   if (e.核对.状态 !== '一致') return { av: 'asking', st: e.核对.状态 === '新来的' ? '等你看一眼' : '设定被改了' }
-  if (working(e)) return { av: 'working', st: e.状态 === '在干活' ? '正在干活' : e.状态 }
+  if (working(e)) return { av: 'working', st: '正在干活' } // #139：后台活交回后那一轮也写「正在干活」，和对话里一致
   if (e.状态 === '等你确认' || (e.等你回答 ?? e.结果?.结果 === '问了你')) return { av: 'asking', st: '等你回答' }
   if (e.结果?.结果 === '出错停住') return { av: 'error', st: '出错了' }
   if (e.后台活) return e.后台在做?.length ? { av: 'working', st: '在做' } : { av: 'idle', st: '收到，正在启动' }

@@ -5,7 +5,7 @@ import { acceptGuard } from '../../src/main/employees/guard'
 import { openClone } from '../../src/main/service'
 import { readBook } from '../../src/main/tasks/ledger'
 import { POSTS } from '../../src/main/tasks/protocol'
-import { config, launch, seedEmployee, tmp } from './helpers'
+import { config, launch, seedEmployee, tmp, profileTab } from './helpers'
 
 test('收轮时设定被外面改过，派出和接着说仍能开工，过目后才按新设置', async () => {
   const place = { root: tmp('peer'), state: tmp('state') }
@@ -91,6 +91,7 @@ async function setup() {
     await row.locator('.name').click()
     await expect(row).toHaveClass(/\bsel\b/)
     await page.locator('.pill').click()
+    await profileTab(page, '设置')
     await expect(panel).toBeVisible()
   }
   return { ...app, file: path.join(dir, '员工.json'), clone, show, panel, block, view, edit }
@@ -144,6 +145,7 @@ test('协作 P1～P5 确认、取消、联动、写失败重试和重开', async
     await expect(edit).toBeChecked()
     await page.keyboard.press('Escape')
     await page.locator('.pill').click()
+    await profileTab(page, '设置')
     await expect(edit).toBeChecked()
     await view.click()
     await expect(edit).toBeDisabled()

@@ -23,7 +23,7 @@ function Helper({ row }: { row: HelperRow }) {
   </div>
 }
 
-export function ProfileHelpers({ employee, onAsk }: { employee: string; onAsk: () => void }) {
+export function ProfileHelpers({ employee, onAsk, counts }: { employee: string; onAsk: () => void; counts?: string }) {
   const [profile, setProfile] = useState<HelperProfile>()
   useEffect(() => {
     let closed = false
@@ -43,7 +43,7 @@ export function ProfileHelpers({ employee, onAsk }: { employee: string; onAsk: (
     return () => { closed = true; clearTimeout(timer) }
   }, [employee])
   return <section className="helpers" aria-label="帮手">
-    <h4>帮手<button type="button" title="在输入框里填好半句，你接着说" onClick={onAsk}>想改？跟它说 ›</button></h4>
+    <h4><span>帮手{counts && <span className="cnt">{counts}</span>}</span><button type="button" title="在输入框里填好半句，你接着说" onClick={onAsk}>想改？跟它说 ›</button></h4>
     <div className="box">
       {profile?.问题 ? <div className="line bad-text">读不懂：{profile.问题}</div>
         : profile?.名单.length ? profile.名单.map((row, i) => <Helper key={i} row={row} />)

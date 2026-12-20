@@ -11,7 +11,7 @@ import { employeeIdentity } from '../brains/current'
 import { redact } from '../conversation/redact'
 import { createInside, readInside, safePath } from '../employees/writer'
 import {
-  clearPending, readPending, readReview, reviewFile, saveRecord, syncParent,
+  clearPending, peekReview, readPending, readReview, reviewFile, saveRecord, syncParent,
   type Pending, type Reminder, type Review
 } from './page-state'
 import { addMemory, listMemory, memoryAfter } from './store'
@@ -151,6 +151,23 @@ export function openingMemory(dir: string, state: string) {
     return { 记忆: memory.map(m => m.一句话) }
   } catch {
     return { 记忆: [] }
+  }
+}
+
+/** 资料面板「上下文」只读：和 openingMemory 同样的取舍，但不做崩溃恢复、不重建核对记录、不刷报错；读不出就说读不到。 */
+export function peekOpeningMemory(dir: string, state: string): ReturnType<typeof openingMemory> | { 读不到: string } {
+  try {
+    const exists = check(dir)
+    const head = activeHead(dir)
+    const raw = head ? head.body : exists ? readInside(dir, file) : undefined
+    if (raw !== undefined) {
+      const body = head ? raw : redact(raw)
+      return { 长期页: body, 记忆: [], 待归位: filingNotice(remainingNotes(peekReview(reviewFile(state, dir)), body)) }
+    }
+    const memory = listMemory(dir, 20)
+    return memory.length ? { 记忆: memory.map(m => m.一句话) } : { 长期页: blankPage, 记忆: [] }
+  } catch {
+    return { 读不到: '长期页读不出来，请检查员工文件夹。' }
   }
 }
 

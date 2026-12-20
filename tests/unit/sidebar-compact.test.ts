@@ -3,7 +3,7 @@ import path from 'node:path'
 import { expect, it } from 'vitest'
 import { Notifier } from '../../src/main/notify'
 import { SidebarState } from '../../src/main/sidebar'
-import { doingLine, shortDuration } from '../../src/renderer/components/sidebarModel'
+import { doingLine, rowStatus, shortDuration } from '../../src/renderer/components/sidebarModel'
 import type { EmployeeSummary } from '../../src/shared/types'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
@@ -31,6 +31,11 @@ it('在做哪件事：有后台活写第一件，多件带件数；只在主对�
   expect(doingLine({ ...person, 后台活: 2, 后台在做: ['修侧栏', '写测试'] })).toEqual({ what: '修侧栏', count: 2 })
   expect(doingLine({ ...person, 状态: '在干活', 后台活: 1, 后台在做: ['修侧栏'] })).toEqual({ what: '修侧栏', count: 2 })
   expect(doingLine(person)).toBeUndefined()
+})
+
+it('#139 R6：后台活交回后那一轮侧栏也写「正在干活」，和普通一轮一样', () => {
+  expect(rowStatus({ ...person, 状态: '在看后台的活' })).toEqual({ av: 'working', st: '正在干活' })
+  expect(rowStatus({ ...person, 状态: '在干活' })).toEqual({ av: 'working', st: '正在干活' })
 })
 
 function notifier(place = tempPlace()) {

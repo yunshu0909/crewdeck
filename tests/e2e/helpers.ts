@@ -133,3 +133,8 @@ export async function confirmBrainSwitch(page: Page, model = '$default'): Promis
 export async function demoBadge(page: Page) {
   return page.evaluate(async () => (await window.crewdeck.runtime('演练员工')).大脑)
 }
+
+/** 员工资料面板三页分流（#138）：切到某一页再找里面的块。 */
+export async function profileTab(page: Page, name: '上下文' | '资料库' | '设置') {
+  await page.getByRole('complementary', { name: '员工资料' }).getByRole('tab', { name, exact: true }).click()
+}

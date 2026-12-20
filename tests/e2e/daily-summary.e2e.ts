@@ -3,7 +3,7 @@ import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { appendEntry, readLog } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp } from './helpers'
+import { config, launch, seedEmployee, tmp, profileTab } from './helpers'
 
 test('测-09/11 开关重开还在，后台写完托盘消失，资料里只读，关了保留原件', async () => {
   const root = tmp('root'), state = tmp('state')
@@ -20,14 +20,18 @@ test('测-09/11 开关重开还在，后台写完托盘消失，资料里只读�
     try {
       await page.locator('.row[data-emp="甲"]').click()
       await page.locator('.pill').click()
-      const panel = page.getByRole('region', { name: '每日总结' })
-      const sw = panel.getByRole('switch')
+      // 三页分流（#138）：开关在「设置」，最近的日报在「上下文」
+      await profileTab(page, '设置')
+      const setting = page.getByRole('region', { name: '每日总结', exact: true })
+      const panel = page.getByRole('region', { name: '每日总结 · 最近 3 份' })
+      const sw = setting.getByRole('switch')
       if (first) {
         await expect(sw).toHaveAttribute('aria-checked', 'false', { timeout: 2500 })
-        await expect(panel).toContainText('关着。打开后每天凌晨 3 点写前一天的日报')
+        await expect(setting).toContainText('关着。打开后每天凌晨 3 点写前一天的日报')
         await sw.click()
       }
       await expect(sw).toHaveAttribute('aria-checked', 'true')
+      await profileTab(page, '上下文')
       await expect(panel).toContainText('还没有日报，明天凌晨 3 点写第一份')
       if (first) continue
       const before = readLog(dir).entries
@@ -50,8 +54,10 @@ test('测-09/11 开关重开还在，后台写完托盘消失，资料里只读�
       await panel.getByText('完成验收', { exact: true }).click()
       await expect(page.getByRole('dialog')).toContainText('一份交付')
       await page.keyboard.press('Escape')
+      await profileTab(page, '设置')
       await sw.click()
       await expect(sw).toHaveAttribute('aria-checked', 'false')
+      await profileTab(page, '上下文')
       await expect(panel).not.toContainText('完成验收')
       expect(fs.readFileSync(file, 'utf8').trim()).toBe(env.FAKE_HANDOFF_BODY)
       expect(readLog(dir).entries).toEqual(before)
@@ -73,6 +79,7 @@ test('测-10 睡醒后网络稳定就补写，关闭开关收掉独立会话和�
   try {
     await page.locator('.row[data-emp="甲"]').click()
     await page.locator('.pill').click()
+    await profileTab(page, '设置')
     const sw = page.getByRole('switch', { name: '每日总结' })
     await sw.click()
     await expect(sw).toHaveAttribute('aria-checked', 'true')

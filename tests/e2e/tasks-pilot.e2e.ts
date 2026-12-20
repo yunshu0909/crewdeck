@@ -27,13 +27,13 @@ function fixture(brain = 'claude') {
   return { root, state, a: path.join(root, '员工', '甲'), b: path.join(root, '员工', '乙') }
 }
 
-async function start(f = fixture(), enabled = true, holdQuit = false) {
+async function start(f = fixture(), enabled = true, holdQuit = false, extra: Record<string, string> = {}) {
   const notices = path.join(f.state, '通知.jsonl')
   opened = await launch({
     root: f.root, state: f.state, fakeDir: path.join(f.state, '假CLI'), env: {
       CREWDECK_TASKS: enabled ? '1' : '0',
       CREWDECK_NOTIFY_LOG: notices, FAKE_TASK_PILOT: '1',
-      CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', CREWDECK_TRASH_DIR: path.join(f.state, '废纸篓')
+      CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', CREWDECK_TRASH_DIR: path.join(f.state, '废纸篓'), ...extra
     }
   })
   await opened.page.locator('.row[data-emp="甲"]').click()
@@ -57,13 +57,13 @@ const readNotices = (file: string) => fs.existsSync(file) ? fs.readFileSync(file
 // 一串进程，电脑忙时默认 5 秒不够；只给这几处加长，断言不变。
 const BACKGROUND_DONE = { timeout: 30_000 }
 
-/** 记下侧栏某位员工那一行出现过的每一句。「在看后台的活」只亮几百毫秒，隔一秒看一眼会漏掉，所以盯着页面变化记。 */
+/** 记下侧栏某位员工那一行和对话底部「正在干」那句出现过的每一句。后台活交回后那一轮只亮几百毫秒，隔一秒看一眼会漏掉，所以盯着页面变化记。 */
 async function watchRow(page: Page, employee: string): Promise<() => Promise<string>> {
   await page.evaluate((employee) => {
     const seen: string[] = []
     ;(window as unknown as { __rowSeen: string[] }).__rowSeen = seen
     const look = () => {
-      const text = document.querySelector(`.row[data-emp="${employee}"]`)?.getAttribute('title') ?? ''
+      const text = (document.querySelector(`.row[data-emp="${employee}"]`)?.getAttribute('title') ?? '') + ' | ' + (document.querySelector('.typing .what')?.textContent ?? '')
       if (seen.at(-1) !== text) seen.push(text)
     }
     look()
@@ -111,7 +111,9 @@ test('员工自行接题和静默，换大脑时后台照做，拦删除和退�
   const { page, a } = live
   const rowSeen = await watchRow(page, '甲')
   await say(page, '试派 核对题面')
-  await expect.poll(rowSeen, BACKGROUND_DONE).toContain('在看后台的活')
+  // #139：后台活交回后那一轮，对话底部写「在核对交回的 N 件」，侧栏和普通一轮一样写「正在干活」
+  await expect.poll(rowSeen, BACKGROUND_DONE).toMatch(/\| (在看后台的活|在核对交回的 1 件)/)
+  expect((await rowSeen()).split('\n').filter(line => line.split(' | ')[0]!.includes('在看后台的活'))).toEqual([])
   await expect.poll(() => states(a), BACKGROUND_DONE).toEqual(['做完'])
   await expect(page.getByText(/员工汇报：.*结果-题面续答/).first()).toBeVisible(BACKGROUND_DONE)
   expect(JSON.stringify(logLines(a))).not.toMatch(/这个题面只给员工|无需打扰/)
@@ -289,4 +291,42 @@ test('断网派活和发话先排队，半途掉线只接原会话，同一件�
   await expect.poll(() => turns().filter(t => String(t.内容).startsWith(resume)).map(t => t.会话), BACKGROUND_DONE)
     .toEqual([session, turns()[0]!.会话])
   await snap('05-对话接续')
+})
+
+test('#139 后台活交回后员工接着干：不满门槛写核对，满了托盘最上面出员工自己一行、底部写在干什么，点开看进度，汇报后消失', async () => {
+  const f = fixture()
+  fs.mkdirSync(path.join(f.state, '假CLI', '标记'), { recursive: true })
+  const { page, fake, a } = await start(f, true, false, { CREWDECK_SELF_WORK_MS: '4000' })
+  await say(page, '试派 甲读')
+  await expect.poll(() => states(a)).toEqual(['在做'])
+  fs.writeFileSync(path.join(fake.mark, '接着干'), '')
+  fs.writeFileSync(path.join(fake.mark, '放行-甲读'), '')
+  const typing = page.locator('.typing .what')
+  const tray = page.getByLabel('手上的活')
+  const self = tray.locator('.t-row.self-row')
+  // S1：开始不满门槛，底部写核对那句，托盘不加行
+  await expect(typing).toHaveText('在核对交回的 1 件', BACKGROUND_DONE)
+  await expect(self).toHaveCount(0)
+  // S2：满了，托盘最上面出员工自己一行，底部照普通一轮写法写在干什么
+  await expect(self).toBeVisible({ timeout: 15_000 })
+  await expect(tray.locator('.t-row').first()).toHaveClass(/self-row/)
+  await expect(self.locator('.st-tag')).toHaveText('在做')
+  await expect(self.locator('.t-name')).toHaveText('临时甲 · 在跑窗口测试')
+  await expect(tray.locator('.tray-stat')).toContainText('在做 1')
+  await expect(typing).toHaveText(/^在跑窗口测试 · 第 1 步/)
+  await expect(page.locator('.row[data-emp="甲"]')).toHaveAttribute('title', /正在干活/)
+  // 对话里不多出员工这一轮的话
+  await expect(page.locator('.log')).not.toContainText('两件都核过了')
+  // R4：点开看这一轮的进度
+  await self.locator('.t-head').click()
+  const panel = page.getByLabel('进度记录', { exact: true })
+  await expect(panel.locator('h2')).toHaveText('临时甲 · 帮手交回后接着干的活')
+  await expect(panel.locator('.tl-item')).toHaveText([/在跑窗口测试/, /在核对交回的 1 件/])
+  await page.screenshot({ path: path.join(f.state, '139-托盘员工自己.png') })
+  // S4：汇报后那一行和面板都去掉
+  fs.writeFileSync(path.join(fake.mark, '接着干-放行'), '')
+  await expect(page.getByText('员工汇报：面板写完了').first()).toBeVisible(BACKGROUND_DONE)
+  await expect(self).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
+  await expect(typing).toHaveCount(0)
 })

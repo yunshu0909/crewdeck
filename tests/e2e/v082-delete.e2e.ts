@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 // 0.8.2 第 2 件：删除员工。只在临时目录里删；「废纸篓」是 CREWDECK_TRASH_DIR 指的临时文件夹。
 
@@ -29,6 +29,7 @@ test('E1 资料最下面红字删除：确认框写清；算了不动；确认�
   const { page } = L
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   const panel = page.getByRole('complementary', { name: '员工资料' })
   const del = panel.getByRole('button', { name: '删除这个员工' })
   await expect(del).toBeEnabled()
@@ -57,6 +58,7 @@ test('E2 总管资料里没有删除这一行', async () => {
   const { page } = L
   await page.locator('.chief').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await expect(page.getByRole('complementary', { name: '员工资料' })).toBeVisible()
   await expect(page.getByRole('button', { name: '删除这个员工' })).toHaveCount(0)
 })
@@ -70,6 +72,7 @@ test('E3 它在干活：按钮灰着、旁边写「它在干活，先让它停�
   await page.getByLabel('输入框').press('Enter')
   await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   const panel = page.getByRole('complementary', { name: '员工资料' })
   await expect(panel.getByRole('button', { name: '删除这个员工' })).toBeDisabled()
   await expect(panel).toContainText('它在干活，先让它停下')
@@ -83,6 +86,7 @@ test('E4 挪不进废纸篓：确认框里红字写原因，框不关，员工�
   const { page } = L
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await page.getByRole('button', { name: '删除这个员工' }).click()
   const dlg = page.getByRole('dialog', { name: '删除员工' })
   await dlg.getByRole('button', { name: '删除', exact: true }).click()

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, profileTab, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.2 第 3 件：例行任务。时钟用 CREWDECK_NOW / __crewdeckSetNow 拨，不真等；员工目录、状态目录、大脑都是临时的假的。
 
@@ -51,6 +51,7 @@ test('T1 资料里「例行任务」一块：每条什么时候、干什么、�
   const { page } = l
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '资料库')
   const panel = page.getByRole('complementary', { name: '员工资料' })
   const block = panel.getByRole('region', { name: '例行任务' })
   await expect(block).toContainText('每天 11:05')
@@ -69,6 +70,7 @@ test('T1 资料里「例行任务」一块：每条什么时候、干什么、�
   await expect(page.getByLabel('输入框')).toHaveValue('我想要一个例行任务：每天 ')
   // 乙没有例行任务
   await page.locator('.row[data-emp="乙"]').click()
+  await profileTab(page, '资料库')
   await expect(panel.getByRole('region', { name: '例行任务' })).toContainText('还没有')
 })
 
@@ -118,6 +120,7 @@ test('T4 停用了的不跑；它在干活时到点：排队，停下后才发',
   const { page } = l
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '资料库')
   const block = page.getByRole('complementary', { name: '员工资料' }).getByRole('region', { name: '例行任务' })
   await setNowAndTick(l, '2026-11-29T11:04:30')
   await block.getByRole('switch', { name: '停用例行任务：把日报发给我' }).click()
@@ -141,6 +144,7 @@ test('T4 停用了的不跑；它在干活时到点：排队，停下后才发',
 async function profile(page: Page) {
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '资料库')
   return page.getByRole('region', { name: '例行任务' })
 }
 
@@ -230,6 +234,7 @@ test('D4 总管也能删，等待写盘时不能重复确认、Esc 或点外面�
   const file = path.join(s.root, '员工', '总管', '例行任务.md')
   fs.writeFileSync(file, '- 每天 9:00 总管日报')
   await page.locator('.pill').click()
+  await profileTab(page, '资料库')
   await page.getByRole('button', { name: '删除例行任务：总管日报' }).click()
   // 只推迟本窗口的调用，放行后仍走真正的主进程处理器。
   await app.evaluate(({ ipcMain }) => {
@@ -256,9 +261,11 @@ test('D4 总管也能删，等待写盘时不能重复确认、Esc 或点外面�
   await expect(block).toContainText('还没有')
   expect(fs.readFileSync(file, 'utf8')).toBe('')
   await page.locator('.row[data-emp="甲"]').click()
+  await profileTab(page, '设置')
   await page.getByRole('region', { name: '分身' }).getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('甲员工 · 2')
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await expect(page.getByRole('region', { name: '分身' })).toContainText('当前')
   await expect(block).toHaveCount(0)
 })

@@ -339,10 +339,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .progress-head .round { flex: none; position: sticky; top: 0; width: 25px; height: 25px; background: var(--bubble); }
 .progress-head .round:hover { background: var(--hover); }
 .progress-head > div { min-width: 0; flex: 1; }
-/* 标题下方可以用到关闭按钮下的 25px 和间距 10px。优先缩模型，极窄时仍保留两端。 */
-.progress-meta { display: flex; white-space: pre; margin-top: 5px; margin-right: -35px; color: var(--text3); font-size: 12px; }
-.progress-model, .progress-effort { overflow: hidden; text-overflow: ellipsis; }
-.progress-model { min-width: 1em; flex-shrink: 1000; white-space: nowrap; }
+/* 大脑 · 模型 · 思考 · 用时一个字不省（#142）：放不下就折行，超长模型名也能断开。标题下方可以用到关闭按钮下的 25px 和间距 10px */
+.progress-meta { margin-top: 5px; margin-right: -35px; color: var(--text3); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 @media (max-width: 930px) {
   .progress-meta { font-size: 11px; word-spacing: -1px; }
 }

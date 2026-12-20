@@ -3,6 +3,8 @@ import { useEffect, useState, type RefObject } from 'react'
 import { CommandMeta, CommandPanel } from './CommandPanel'
 import type { CommandAction, CrewdeckApi, TrayStatus, TrayTask, TrayView } from '../../shared/types'
 import { effortName, shortName } from './brainChoice'
+import { doingParts } from './Timeline'
+import { SELF_ROW, selfChecking, selfLive, selfTask } from './selfWork'
 
 const LOOK: Record<TrayStatus, { 标签: string; 类: string }> = {
   在跑: { 标签: '在跑', 类: 'run' },
@@ -47,8 +49,9 @@ export function useTaskTray(api: CrewdeckApi, sel: string | undefined, selNow: R
   const [trays, setTrays] = useState<Record<string, TrayView>>({})
   // 面板只记哪段对话的哪件活，标题和进度始终取这一刻的托盘。
   const [selectedTask, setSelectedTask] = useState<{ who: string; id: number }>()
+  const self = sel && trays[sel]?.自己
   const activeTask = sel && selectedTask?.who === sel
-    ? trays[sel]?.任务.find(t => t.编号 === selectedTask.id)
+    ? selectedTask.id === SELF_ROW ? (self && self.显示 ? selfTask(self, selfWhat(self, Date.now()), true) : undefined) : trays[sel]?.任务.find(t => t.编号 === selectedTask.id)
     : undefined
   useEffect(() => {
     if (selectedTask && !activeTask) setSelectedTask(undefined)
@@ -62,6 +65,12 @@ export function useTaskTray(api: CrewdeckApi, sel: string | undefined, selNow: R
     setSelectedTask({ who: sel, id })
   }
   return { trays, setTrays, activeTask, setSelectedTask, onCommand }
+}
+
+/** #139 员工自己那一行写在干什么：和普通一轮底部那句同一套写法，没开始做事写核对那句。 */
+function selfWhat(w: NonNullable<TrayView['自己']>, now: number): string {
+  const live = selfLive(w)
+  return (live && doingParts(live, now).what) || selfChecking(w)
 }
 
 function TrayHead({ label, tone, name, time, task, open, onClick }: {
@@ -101,10 +110,11 @@ export function ProgressTray({ view, selected, onSelect, onOpen, onActivity }: {
   // 主进程已排好台账顺序。正在整理和写日报的员工直接打开资料，不占用台账编号。
   const sorted = view?.任务 ?? []
   const activities = view?.记忆活动 ?? []
-  const total = sorted.length + activities.length
+  const self = view?.自己?.显示 ? view.自己 : undefined
+  const total = sorted.length + activities.length + (self ? 1 : 0)
   if (!total) return null
   const 数 = (s: TrayStatus) => sorted.filter((t) => !t.网络提示 && t.状态 === s && !(t.命令 && s === '被打断')).length
-  const working = 数('在做') + activities.length
+  const working = 数('在做') + activities.length + (self ? 1 : 0)
   const 汇总 = [
     数('等你回答') ? <b key="ask" className="ask">{`等你回答 ${数('等你回答')}`}</b> : null,
     数('卡住') ? <b key="bad" className="bad">{`卡住 ${数('卡住')}`}</b> : null,
@@ -132,6 +142,10 @@ export function ProgressTray({ view, selected, onSelect, onOpen, onActivity }: {
       </div>
       {!收起 && (
         <div className="tray-body">
+          {self && <div className={`t-row self-row${selected === SELF_ROW ? ' open' : ''}`}>
+            <TrayHead tone="run" label="在做" name={selfTask(self, selfWhat(self, now)).标题} time={took(self.开始, undefined, Math.max(now, Date.now()))}
+              task={selfTask(self, selfWhat(self, now))} open={selected === SELF_ROW} onClick={() => onSelect(selected === SELF_ROW ? undefined : SELF_ROW)} />
+          </div>}
           {activities.map(activity => {
             const daily = activity.类型 === '日报'
             return <div key={activity.类型 + activity.员工} className="t-row">

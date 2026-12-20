@@ -3,7 +3,7 @@ import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { addMemory } from '../../src/main/memory/store'
-import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, openSettings, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched
 test.afterEach(async () => { await run?.app.close() })
@@ -52,6 +52,8 @@ async function start(theme: 'light' | 'dark', missing = false) {
   await page.locator('.pill').click()
   const panel = page.getByLabel('员工资料', { exact: true })
   await expect(panel.locator('.whoami')).toBeVisible()
+  // 三页分流（#138）：技能与插件在「设置」页
+  await profileTab(page, '设置')
   return { page, panel, home }
 }
 
@@ -66,23 +68,28 @@ test('资料只列点名的技能插件，展开记忆和说明，预填给总�
   // 老板 2026-12-17（#122）：加了「协作」以后小窗口里资料可以往下滚，「后续员工页面还会大改」，不再要求一屏看全
   await shot(page, '资料')
   await expect(tags).not.toContainText('zoom-')
+  await profileTab(page, '上下文')
   await expect(panel.locator('.whoami')).toHaveCSS('-webkit-line-clamp', '3')
   await panel.getByText('展开全文', { exact: false }).click()
   await expect(panel.locator('.whoami')).toHaveCSS('-webkit-line-clamp', 'none')
   await expect(panel).toContainText('长期要记的')
   await expect(panel).not.toContainText('条约定，交付前先检查。')
+  await profileTab(page, '设置')
   await tags.getByText(/想加减/).click()
   await expect(page.getByLabel('输入框')).toHaveValue('给研发员工加减技能：')
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await expect(tags.getByText('插件', { exact: true })).toBeVisible()
   await expect(tags).not.toContainText('正在查')
   await shot(page, '总管')
   await panel.getByLabel('关上资料').click()
   await page.locator('.row[data-emp="研发"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await panel.getByText('＋ 开分身').click()
   await expect(page.locator('.pill')).toContainText('研发员工 · 2')
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await expect(tags).toContainText('Playwright')
   await expect(panel.getByRole('button', { name: /关掉/ })).toHaveCount(1)
   await shot(page, '分身')
@@ -170,6 +177,7 @@ test('整包和单模块在设置和资料都只有一行，补齐只列真正�
   fs.writeFileSync(path.join(run.root, '员工/研发/方法/写稿.md'), '技能：github-steward。插件：没有。技能：先读说明再动手。')
   await panel.getByLabel('关上资料').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   const tags = panel.getByRole('region', { name: '技能与插件' })
   await expect(tags).toContainText('github-steward')
   await shot(page, '单模块资料')

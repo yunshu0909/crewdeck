@@ -103,19 +103,23 @@ function DraftLine({ id, draft }: { id: string; draft: DraftStatus }) {
   </div>
 }
 
-export function PageSection({ id, target, view, ask }: {
+export function PageSection({ id, target, view, ask, counts, legacy, visible = true }: {
   id: string; target?: { page: string }; view?: PageView; ask: () => void
+  /** 三页分流：标题后的字数（开场里这一块实际带了多少）；还没用上长期页时标题换成「旧记忆（过渡）」。 */
+  counts?: string; legacy?: boolean
+  /** 所在页签看得见了才滚过去（从别的页签跳过来时先切页再滚）。 */
+  visible?: boolean
 }) {
   const section = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
-    if (target) section.current?.scrollIntoView({ block: 'center' })
-  }, [target])
+    if (target && visible) section.current?.scrollIntoView({ block: 'center' })
+  }, [target, visible])
   const dialog = useRef<HTMLDialogElement>(null)
   const body = view?.全文 ?? ''
   const total = count(body)
   const empty = !total && !body.replace(/^### .*$/gm, '').trim()
   return <section ref={section} className="long-page" aria-label="长期要记的">
-    <h4>长期要记的<button onClick={ask} title="在输入框里填好半句，你接着说">想改？跟它说 ›</button></h4>
+    <h4><span>{legacy ? '旧记忆（过渡）' : '长期要记的'}{counts && <span className="cnt">{counts}</span>}</span><button onClick={ask} title="在输入框里填好半句，你接着说">想改？跟它说 ›</button></h4>
     <div className="box">
       {view?.重建提示 && <div className="line" role="status">{view.重建提示}</div>}
       {view?.读失败 ? <div className="line bad-text">长期页读不出来，请检查员工文件夹。</div>

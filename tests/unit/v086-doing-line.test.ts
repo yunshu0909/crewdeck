@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { bareCommand, doingLine, doingParts, type LiveView } from '../../src/renderer/components/Timeline'
+import { selfChecking, selfLive, selfTask } from '../../src/renderer/components/selfWork'
+import type { SelfWork } from '../../src/shared/types'
 
 // 0.8.6：干活那一行说清在干什么（两步之间显示刚做完的一步，长命令只露一行摘要）
 
@@ -119,5 +121,33 @@ describe('干活那一行', () => {
     expect(m).not.toBeNull()
     expect(m![1]!.length).toBeLessThanOrEqual(60)
     expect(line).not.toContain('import collections')
+  })
+})
+describe('#139 后台活交回后员工自己那一轮（定稿 S1/S2/R2/R3/R4）', () => {
+  const work = (over: Partial<SelfWork> = {}): SelfWork => ({
+    名字: '研发员工', 大脑: 'Claude', 开始: new Date(T - 18 * 60_000).toISOString(), 件数: 2, 显示: true, 步数: 0,
+    记录: [{ 时间: new Date(T - 18 * 60_000).toISOString(), 一句: '在核对交回的 2 件' }], ...over
+  })
+
+  it('S1：不满 20 秒，或一步都没开始，写核对那句；没交回的件写在看后台的活', () => {
+    expect(selfLive(work({ 显示: false, 在跑: { 种类: '命令', 标题: 'ls', 开始: T, 第: 1 } }))).toBeUndefined()
+    expect(selfLive(work())).toBeUndefined()
+    expect(selfChecking(work())).toBe('在核对交回的 2 件')
+    expect(selfChecking(work({ 件数: 0 }))).toBe('在看后台的活')
+  })
+
+  it('S2/R2：满 20 秒照普通一轮写法：进度句优先，之后又开始新一步就写那一步，带第几步', () => {
+    const running = { 种类: '命令', 标题: '/bin/zsh -lc "npm run test:e2e"', 开始: T - 3 * 60_000, 第: 46 }
+    expect(doingLine(selfLive(work({ 步数: 46, 进度: '在跑窗口测试', 进度在第: 46, 在跑: running }))!, T)).toBe('在跑窗口测试 · 第 46 步')
+    expect(doingLine(selfLive(work({ 步数: 47, 进度: '在跑窗口测试', 进度在第: 46, 在跑: { ...running, 第: 47 } }))!, T)).toBe('跑命令 npm run test:e2e · 第 47 步')
+    expect(doingLine(selfLive(work({ 步数: 3, 刚做完: { 种类: '改文件', 标题: 'Profile.tsx', 结束: T - 5000, 第: 3 } }))!, T)).toBe('刚改完文件 Profile.tsx · 第 3 步（已经 5 秒）')
+    expect(doingParts(selfLive(work({ 步数: 46, 进度: '在跑窗口测试', 进度在第: 46 }))!, T).what).toBe('在跑窗口测试')
+  })
+
+  it('R3/R4：托盘行名字「员工名 · 在干什么」，面板标题「员工名 · 帮手交回后接着干的活」，编号 0、在做、带记录', () => {
+    const row = selfTask(work(), '在跑窗口测试')
+    expect(row).toMatchObject({ 编号: 0, 标题: '研发员工 · 在跑窗口测试', 状态: '在做', 进度: '在跑窗口测试', 大脑: 'Claude' })
+    expect(row.记录).toHaveLength(1)
+    expect(selfTask(work(), '在跑窗口测试', true).标题).toBe('研发员工 · 帮手交回后接着干的活')
   })
 })

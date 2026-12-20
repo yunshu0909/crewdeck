@@ -4,7 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched
 test.afterEach(async () => { await run?.app.close().catch(() => undefined) })
@@ -201,6 +201,7 @@ test('R3 R13 S9 S10 四位数、窄窗和帮手同盘', async () => {
 test('R11 分身单独记账，确认现在关连命令一起停', async () => {
   const { page, root } = await start()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await button('＋ 开分身').click()
   await expect(page.locator('.pill')).toContainText('研发员工 · 2')
   await post(cmd('echo $$ >pid; sleep 90'))

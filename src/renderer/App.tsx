@@ -757,7 +757,7 @@ export function App() {
         closingClone={overlay === 'close-clone' && cloneClose?.anchor.classList.contains('clone-x') ? cloneClose.id : undefined}
         onAction={(id, action) => {
           goTo.current(id, action.seq)
-          if (action.longPage) togglePanel(id)
+          if (action.longPage) togglePanel(id); else if (window.innerWidth <= 1000) setPanel(false) // 窄窗：对话里的卡别被资料盖住
           if (action.page) void api.openLink(action.page, id).catch(e => setError(errText(e)))
         }}
         onSettings={() => void api.openSettings()}
@@ -826,7 +826,7 @@ export function App() {
                       onSent(id, await api.pickChoice(id, 序号, answers))
                     }}
                     working={work === '在干活' || work === '在看后台的活'}
-                    {...(work === '在看后台的活' ? { busyText: work } : {})}
+                    {...(work === '在看后台的活' ? { busyText: trays[summary.id]?.自己 ?? work } : {})}
                     onOpen={(href) => void openLinkOrCard(href, summary.id)}
                     onRaw={(steps) => setOverlay({ 原始: steps })}
                     onResume={async () => {
@@ -1103,7 +1103,7 @@ export function App() {
             brain={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
             onAskChief={() => askChief(`给${emps.find(e => e.id === summary.分身?.本人)?.名字 ?? summary.名字}加减技能：`)}
             pageTarget={typeof panel === 'object' && panel.page === summary.id ? panel : undefined}
-            detail={detail} face={summary} writingDaily={trays[summary.id]?.记忆活动?.some(a => a.类型 === '日报' && a.员工 === (summary.分身?.本人 ?? summary.id))}
+            detail={detail} face={summary} writingDaily={trays[summary.id]?.记忆活动?.some(a => a.类型 === '日报' && a.员工 === (summary.分身?.本人 ?? summary.id))} taskCount={trays[summary.id]?.任务.length ?? 0}
             clones={profileClones}
             openingClone={openingClone}
             onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}

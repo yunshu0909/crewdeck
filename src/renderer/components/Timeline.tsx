@@ -2,7 +2,8 @@ import { PageReview } from './LongPage'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { BRAIN_NAMES } from '../../shared/types'
 import { resetSuffix } from '../../shared/chatQuota'
-import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice, WaitView } from '../../shared/types'
+import type { CardAnswer, EmployeeDetail, EmployeeSummary, LogEntry, MessageChoice, SelfWork, WaitView } from '../../shared/types'
+import { selfChecking, selfLive } from './selfWork'
 import { providerTag } from './BrainBadge'
 import { Avatar } from './Avatar'
 import { ApprovalCard, type CardContent } from './ApprovalCard'
@@ -494,7 +495,8 @@ export function Timeline(props: {
   live?: LiveView
   /** 这会儿在干活（这一轮的过程先不收成一行，最下面出「正在干」的小块）。 */
   working?: boolean
-  busyText?: string
+  /** 写死的一句（「在看后台的活」），或后台活交回后员工自己那一轮在干什么（#139）。 */
+  busyText?: string | SelfWork
   onAnswer: (card: string, a: CardAnswer) => Promise<void>
   /** 点回话里的选择题：序号是那条回话，answers 是每题选的选项。 */
   onPick?: (序号: number, answers: string[]) => Promise<void>
@@ -522,8 +524,12 @@ export function Timeline(props: {
   // （送审这类一跑十几分钟的，看得到它还在跑；两步之间也看得到离上一步过了多久）
   const [now, setNow] = useState(Date.now())
   const [pickErrors, setPickErrors] = useState<Record<number, string>>({})
-  const running = props.live?.steps.length ?? 0
-  const ticking = running > 0 || (!!props.working && (!!props.live?.last || !!props.live?.等待))
+  // #139 后台活交回后那一轮：满 20 秒、开始做事了，就拿员工这一轮的步骤当「正在干」那行，写法和普通一轮一样
+  const busy = props.busyText
+  const selfLiveView = typeof busy === 'object' ? selfLive(busy) : undefined
+  const shown = typeof busy === 'object' ? selfLiveView : props.live
+  const running = shown?.steps.length ?? 0
+  const ticking = running > 0 || (!!props.working && (!!shown?.last || !!props.live?.等待))
   // 正在跑时 5 秒够用；两步之间只有刚做完的一步时每秒看一下，短空档也说得出「已经 N 秒」
   const period = running > 0 ? 5000 : 1000
   useEffect(() => {
@@ -531,7 +537,7 @@ export function Timeline(props: {
     setNow(Date.now())
     const t = setInterval(() => setNow(Date.now()), period)
     return () => clearInterval(t)
-  }, [ticking, period, props.live?.last?.结束])
+  }, [ticking, period, shown?.last?.结束])
   const { detail } = props
   const box = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
@@ -893,7 +899,7 @@ export function Timeline(props: {
   // 等你确认时灰色那行收起了、过程清单要等这一轮结束才出：最新进度在这儿留一处
   if (!props.working && pending.size > 0 && props.live?.进度) put('side', 'progress-now', <div className="marker progress-now">进度：{props.live.进度}</div>)
   for (const x of extras) put('side', x.key, <div key={x.key} className="extra">{x.node}</div>)
-  const step = props.live?.steps.at(-1)
+  const step = shown?.steps.at(-1)
   const preview = props.live?.发送预览
   return (
     <LinkOwner.Provider value={detail.概要.id}>
@@ -921,7 +927,7 @@ export function Timeline(props: {
                 </div>
               )}
               <Typing wait={props.busyText === undefined && !liveText && !props.live?.连接供应商 && props.live?.等待?.步骤.length ? props.live.等待 : undefined} now={now}
-                text={props.busyText ?? `${doingLine(props.live, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
+                text={typeof busy === 'string' ? busy : busy && !selfLiveView ? selfChecking(busy) : `${doingLine(shown, now)}${step?.开始 !== undefined && now - step.开始 >= 10000 ? `（已经 ${since(now - step.开始)}）` : ''}${step?.最后一行 ? `　${step.最后一行.slice(0, 60)}` : ''}`}
               />
             </>
           )}

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 // #81：卡住的旧任务不再挡住关闭分身；关的时候提醒一句有几件卡住的。对照：还等老板决定的任务仍拦住。
 
@@ -46,6 +46,7 @@ async function start() {
   const { page } = run
   await row(page, '研发员工').locator('.name').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await page.getByRole('complementary', { name: '员工资料' }).getByRole('region', { name: '分身' })
     .getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('研发员工 · 2')

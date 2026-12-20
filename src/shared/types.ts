@@ -183,6 +183,19 @@ export interface HelperRow {
   没登录?: boolean
 }
 
+/** 资料面板「上下文」：按当前设置新开对话会带入的开场说明，和发话时拼的同一份。 */
+export interface ProfileContext {
+  /** 各节（名字照 instructionSections）和字数；换行是节与节之间的空行。读不出时只给「读不到」。 */
+  开场?: { 总: number; 块: Array<{ 名: string; 字: number }>; 换行: number }
+  读不到?: string
+  /** 每轮另附在你这句话后面的帮手名单（0 = 不附）。 */
+  另附: number
+  /** 做事方法：只带位置，这里给全文字数供参考（读不出或太大时没有字数）。 */
+  方法: Array<{ 文件: string; 字?: number }>
+  /** 还没用上长期页时，开场实际带的旧记忆条数（最多 20）。 */
+  旧记忆条数?: number
+}
+
 export interface HelperProfile {
   名单: HelperRow[]
   改过?: string
@@ -273,8 +286,29 @@ export type FirstPageActivity = Activity & { 类型: '整理' }
 export type MemoryActivity = FirstPageActivity | DailyActivity
 export type DailyProfile = { 开着: boolean; 日报: { 日期: string; 标题: string }[]; 总数: number; 读失败?: boolean }
 
+/**
+ * #139 后台活交回后员工自己那一轮（内部轮）还没对老板开口时，他在干什么。
+ * 显示：开始满 20 秒（测试可调），托盘才出这一行、底部那句才换成具体步骤；件数是这一轮交给员工的后台活和命令结果。
+ */
+export interface SelfWork {
+  名字: string
+  大脑: string
+  /** ISO 时间。 */
+  开始: string
+  件数: number
+  显示: boolean
+  步数: number
+  在跑?: { 种类: string; 标题: string; 开始: number; 第: number; 最后一行?: string }
+  刚做完?: { 种类: string; 标题: string; 结束: number; 结果?: string; 第?: number }
+  进度?: string
+  进度在第?: number
+  /** 这一轮写过的「进度：」，按时间先后；开头一条是开始核对。 */
+  记录: TrayRecord[]
+}
+
 export interface TrayView {
   记忆活动?: MemoryActivity[]
+  自己?: SelfWork
   任务: TrayTask[]
 }
 
@@ -504,6 +538,7 @@ export interface CrewdeckApi {
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
   setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
   profileHelpers(id: string): Promise<HelperProfile>
+  profileContext(id: string): Promise<ProfileContext>
   detail(id: string, seq?: number): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
   submit(id: string, text: string, files?: SendFile[]): Promise<SubmitResult>

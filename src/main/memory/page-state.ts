@@ -99,6 +99,16 @@ function valid(review: Review) {
   return review.message === undefined || typeof review.message === 'string'
 }
 
+/** 只读：资料面板看一眼用，坏了就当没有，不留底、不重建。 */
+export function peekReview(file: string): Review {
+  try {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!st?.isFile()) return {}
+    const review: Review = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return valid(review) ? review : {}
+  } catch { return {} }
+}
+
 export function readReview(file: string, rebuild: () => Review): Review {
   const st = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!st) return {}

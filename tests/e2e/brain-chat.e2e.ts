@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, tmp, type Launched } from './helpers'
+import { confirmBrainSwitch, launch, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched
 test.afterEach(async () => { await run?.app.close().catch(() => undefined) })
@@ -149,6 +149,7 @@ test('总管和分身共用同样的大脑入口和面板', async () => {
   await check('总管')
   await page.locator('.row[data-emp="演练员工"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await page.getByRole('button', { name: '＋ 开分身', exact: true }).click()
   await expect(page.locator('.pill')).toContainText('· 2')
   await check('分身')

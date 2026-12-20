@@ -11,6 +11,7 @@ const api: CrewdeckApi = {
   daily: (id, enabled, all) => ipcRenderer.invoke('crewdeck:daily', id, enabled, all),
   dailyReport: (id, day) => ipcRenderer.invoke('crewdeck:daily-report', id, day),
   profileHelpers: id => ipcRenderer.invoke('crewdeck:profile-helpers', id),
+  profileContext: id => ipcRenderer.invoke('crewdeck:profile-context', id),
   detail: (id, seq) => ipcRenderer.invoke('crewdeck:detail', id, seq),
   send: (id, text, files) => ipcRenderer.invoke('crewdeck:send', id, text, files),
   submit: (id, text, files) => ipcRenderer.invoke('crewdeck:submit', id, text, files),

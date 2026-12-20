@@ -219,6 +219,22 @@ function pilot(text) {
     return true
   }
   if (posts && user.startsWith('【Crewdeck 内部轮】')) {
+    // #139：标了「接着干」的，核对完接着自己跑一步、写一句进度，等「接着干-放行」才汇报
+    const keepOn = path.join(process.env.FAKE_MARK_DIR, '接着干')
+    if (fs.existsSync(keepOn)) {
+      fs.rmSync(keepOn)
+      const tid = `toolu_${crypto.randomUUID().slice(0, 8)}`
+      out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'Bash', input: { command: 'npm run test:e2e', description: '跑窗口测试' } }] } })
+      speak('两件都核过了，接着写代码。\n进度：' + (process.env.FAKE_KEEP_ON_PROGRESS || '在跑窗口测试'), () => {
+        current.timer = setInterval(() => {
+          if (!fs.existsSync(path.join(process.env.FAKE_MARK_DIR, '接着干-放行'))) return
+          clearInterval(current.timer)
+          toolResult(tid, '18 passed')
+          speak('员工汇报：面板写完了，窗口测试都过了', () => finish())
+        }, 50)
+      })
+      return true
+    }
     const follow = path.join(process.env.FAKE_MARK_DIR, '接力.json')
     if (fs.existsSync(follow)) {
       fs.renameSync(follow, path.join(posts, '接力.json'))

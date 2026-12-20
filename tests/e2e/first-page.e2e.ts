@@ -5,7 +5,7 @@ import { appendEntry } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { addMemory, listMemory } from '../../src/main/memory/store'
 import { blankPage, titles } from '../../src/shared/long-page'
-import { config, launch, seedEmployee, tmp } from './helpers'
+import { config, launch, seedEmployee, tmp, profileTab } from './helpers'
 
 const body = titles.map((title, i) => '### ' + title + '\n' +
   Array.from({ length: [8, 10, 1, 11][i]! }, (_, j) => '- **演练' + i + '-' + j + '**：每次发布前确认').join('\n')).join('\n\n') + '\n'
@@ -202,6 +202,7 @@ for (const same of [false, true]) test(`整-08/09 ${same ? '本人含普通活' 
       }] }))
     } else await page.locator('.row[data-emp="研究"]').click()
     await page.locator('.pill').click()
+    await profileTab(page, '设置')
     const sw = page.getByRole('switch', { name: '每日总结' })
     await sw.click()
     await expect(sw).toHaveAttribute('aria-checked', 'true')
@@ -225,7 +226,8 @@ for (const same of [false, true]) test(`整-08/09 ${same ? '本人含普通活' 
     await expect(page.getByRole('region', { name: '长期要记的' })).toBeInViewport()
     await daily.locator('.t-chev').click()
     await expect(page.locator('.panel .head')).toContainText(name)
-    await expect(page.getByRole('region', { name: '每日总结' })).toBeInViewport()
+    await expect(page.getByRole('region', { name: '每日总结 · 最近 3 份' })).toBeInViewport()
+    await profileTab(page, '设置')
     await sw.click()
     await expect(daily).toHaveCount(0)
     await expect(tray).toBeVisible()

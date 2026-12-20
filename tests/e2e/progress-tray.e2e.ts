@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched | undefined
 test.afterEach(async () => {
@@ -99,11 +99,21 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   await expect(panel).toContainText('Claude Code')
   const meta = panel.locator('.progress-meta')
   await expect(meta).toHaveText(`Claude Code · ${longModel} · 思考 plus · 9 分钟`)
+  // #142 大脑 · 模型 · 思考 · 用时一个字不省：放不下折行，不出省略号、不横向溢出、不压到关闭按钮
   const checkFit = async () => {
-    const model = meta.getByText(longModel, { exact: true })
-    expect(await model.evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth &&
-      getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true)
-    expect(await meta.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight < 24)).toBe(true)
+    const fit = await meta.evaluate(el => {
+      const box = el.getBoundingClientRect(), close = el.closest('.progress-panel')!.querySelector('.round')!.getBoundingClientRect()
+      const parts = [el, ...el.querySelectorAll('span')] as HTMLElement[]
+      const clipped = parts.filter(p => p.scrollWidth > p.clientWidth + 1 || getComputedStyle(p).textOverflow === 'ellipsis').length
+      const range = document.createRange(); range.selectNodeContents(el)
+      const lines = [...range.getClientRects()]
+      const panel = el.closest('.progress-panel')!.getBoundingClientRect()
+      return {
+        clipped, wraps: box.height > 24, inside: lines.every(r => r.left >= panel.left && r.right <= panel.right + 0.5),
+        underClose: lines.some(r => r.right > close.left && r.left < close.right && r.bottom > close.top && r.top < close.bottom)
+      }
+    })
+    expect(fit).toEqual({ clipped: 0, wraps: true, inside: true, underClose: false })
   }
   await checkFit()
   await expect(panel).toContainText('结果一句话')
@@ -164,6 +174,7 @@ test('从真实分身对话派活：活和台账落在分身的文件夹，本�
   run = { app, page, ...place } as Launched
   await page.locator('.row[data-emp="甲"]').click()
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   const profile = page.getByRole('complementary', { name: '员工资料' })
   await profile.getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('临时甲 · 2')
@@ -284,6 +295,7 @@ test('做完后在分身发话，本人托盘里未汇报的那件变成普通�
   await page.locator('.row[data-emp="甲"]').click()
   await expect(page.locator('.st-tag')).toHaveText('待验收')
   await page.locator('.pill').click()
+  await profileTab(page, '设置')
   await page.getByRole('complementary', { name: '员工资料' }).getByRole('button', { name: '开分身' }).click()
   await expect(page.locator('.pill')).toContainText('甲员工 · 2')
   await page.getByLabel('输入框').fill('收到')

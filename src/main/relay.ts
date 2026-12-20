@@ -61,6 +61,7 @@ import { messageText, SendQueue, type QueueItem } from './send-queue'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { hasPublic, isSilence, publicText, saidSilence } from './tasks/silence'
 import { settleTaskInput, taskInput, type TaskNotices } from './tasks/notices'
+import { InternalWork } from './internal-work'
 import type { StuckReminder, TaskReport, TaskScheduler, TaskTurn } from './tasks/scheduler'
 import { forgetLogin, setReady, WAIT_FILE, WaitHub, WaitStats } from './brains/wait'
 import { BrainPids } from './brains/pids'
@@ -216,6 +217,7 @@ export class Relay {
   private pids: BrainPids
   readonly daily: DailySummaries
   readonly firstPages: FirstPages
+  readonly selfWork = new InternalWork() // #139 后台活交回后员工自己那一轮在干什么（托盘一行、对话底部那句）
 
   constructor(
     private place: Place,
@@ -480,6 +482,7 @@ export class Relay {
 
   private pushStatus(id: string, 发送预览?: string, 连接供应商?: string, retry = false): void {
     const current = this.rt.get(id)
+    if (!current?.internal || current.internal.public) this.selfWork.end(id) // #139 这一轮结束或员工开口：员工自己那一行去掉
     if (current && this.keys?.revision) this.refreshKeys(id, current)
     // Claude 默认模型只写入消息就返回，等它自己报出模型才算醒了。
     const waiting = current?.turnOpen && current.brain?.id === 'claude' && !current.turnProvider && !current.info?.模型
@@ -763,7 +766,7 @@ export class Relay {
   }
 
   private async sendInternal(id: string, r: Runtime, stuckReminder?: StuckReminder): Promise<void> {
-    r.internal = { words: [], public: false, stuckReminder }
+    r.internal = { words: [], public: false, stuckReminder }; this.selfWork.start(id)
     r.sending = true
     try {
       const rec = assertUsable(this.place, id)
@@ -1390,7 +1393,7 @@ export class Relay {
         if (reminder && !reminderText) return undefined
         const material = tasksEnabled(kind) && (internal || (!meta && !mark && clean.trim()))
           ? taskInput(this.tasks, r, !!internal, reminderText) : ''
-        if (internal) this.archiveInternal(r, '输入', material)
+        if (internal) { this.archiveInternal(r, '输入', material); this.selfWork.count(id, r.taskTurn?.delivered) }
         // 普通追问也可能先收到限用结果，后台原交代不一定出现在通知文字里。
         if (r.taskTurn?.restricted && r.sharing) r.sharing.scope.limited = true
         if (material) this.observeSharing(r, material, false)
@@ -1565,19 +1568,19 @@ export class Relay {
     return this.send(id, last.内容, files, last.例行任务, mark, last)
   }
 
+  /** 新开对话会带入的开场说明（各节）。发话和资料面板「上下文」共用同一份。 */
+  opening(id: string, rec = assertUsable(this.place, id), work = this.workDir(rec), brain = this.effective(rec).脑, peek?: { memory: ReturnType<typeof openingMemory>; 日报: string }) {
+    const ownerDir = rec.clone?.ownerDir ?? rec.dir, memory = peek?.memory ?? openingMemory(ownerDir, this.place.state) // 面板只读传 peek：不恢复、不建目录
+    return { memory, sections: employeeSections(rec, work, this.place.state, brain, { ...memory, 日报: peek ? peek.日报 : this.daily.opening(ownerDir), 总管: chiefOf(this.place) === id, 派活: !!this.tasks && tasksEnabled(brain) }) }
+  }
+
   /** 开会话前要算的：说明、接不接旧会话、带哪份交接。发话和 #118 预热共用，预热的进程只有这些对得上才直接用。 */
   private planSession(id: string, r: Runtime, rec: EmployeeRecord, work: string, pick: BrainSetting, cutoff: number | undefined, requireSession?: string, fresh = false, cleanSession = false) {
     const cfg = rec.config!
     const eff = this.effective(rec)
     const external = externalModel(eff.脑, pick, r.info)
-    const ownerDir = rec.clone?.ownerDir ?? rec.dir
-    const memory = openingMemory(ownerDir, this.place.state)
-    const sections = employeeSections(rec, work, this.place.state, eff.脑, {
-      ...memory, 日报: this.daily.opening(ownerDir),
-      总管: chiefOf(this.place) === id, 派活: !!this.tasks && tasksEnabled(eff.脑)
-    })
-    const instructions = renderInstructions(sections)
-    const 指纹 = fingerprintsOfSections(sections)
+    const ownerDir = rec.clone?.ownerDir ?? rec.dir, { memory, sections } = this.opening(id, rec, work, eff.脑)
+    const instructions = renderInstructions(sections), 指纹 = fingerprintsOfSections(sections)
     const last = loadSession(this.place.state, rec.dir)
     // 旧会话是已经下线的 ZCode：loadSession 会过滤成空，这里直接读旧文件认出来，交接要点写「从 ZCode 来」。
     const zcodeBefore = sessionWasZCode(this.place.state, rec.dir)
@@ -2133,6 +2136,7 @@ export class Relay {
   private captureInternal(id: string, r: Runtime, e: BrainEvent): boolean {
     const internal = r.internal!
     if (internal.public) return false
+    this.selfWork.see(id, e, text => redact(this.scrubFor(id, text)))
     switch (e.t) {
       case 'delta':
         r.partial.set(e.itemId, e.replace ? e.text : (r.partial.get(e.itemId) ?? '') + e.text)
@@ -2167,11 +2171,7 @@ export class Relay {
 
   private partialFile(dir: string): string {
     let real = dir
-    try {
-      real = fs.realpathSync(dir)
-    } catch {
-      // 用原路径
-    }
+    try { real = fs.realpathSync(dir) } catch { /* 用原路径 */ }
     return path.join(this.place.state, '半截', `${crypto.createHash('sha256').update(real).digest('hex').slice(0, 32)}.json`)
   }
 

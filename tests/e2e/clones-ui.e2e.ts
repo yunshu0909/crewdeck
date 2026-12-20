@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched | undefined
 test.afterEach(async () => {
@@ -30,11 +30,13 @@ for (const theme of ['light', 'dark'] as const) {
     const profile = page.getByRole('complementary', { name: '员工资料' })
     const row = (who: string) => page.getByRole('navigation', { name: '员工' }).locator('.row').filter({ has: page.locator('.name', { hasText: new RegExp('^' + who + '$') }) })
     await profileButton.click()
+    await profileTab(page, '设置')
     await expect(profile.getByRole('heading', { name: '分身' })).toHaveCount(0)
     await profile.getByRole('button', { name: '关上资料' }).click()
     const owner = row('研发员工')
     await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
+    await profileTab(page, '设置')
     const section = profile.getByRole('region', { name: '分身' })
     const open = section.getByRole('button', { name: '开分身' })
     await expect(section.getByText('分身和它共用记忆和做事方法，忙完关掉就行。')).toHaveCount(0)
@@ -43,6 +45,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.getByLabel('输入框')).toBeFocused()
     await expect(page.locator('.log .marker').first()).toHaveText(/从「研发员工」开出来的分身 · 记忆、做事方法和本人是同一份 · 今天 \d/)
     await profileButton.click()
+    await profileTab(page, '设置')
     await expect(section.getByText(/当前/)).toBeVisible()
     await expect(section.getByRole('button', { name: '开分身' })).toHaveCount(0)
     await expect(profile.getByRole('button', { name: '关掉这个分身' })).toHaveCount(0)
@@ -51,6 +54,7 @@ for (const theme of ['light', 'dark'] as const) {
 
     await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
+    await profileTab(page, '设置')
     await open.click()
     await expect(page.locator('.pill')).toContainText('研发员工 · 3')
     const a = row('研发员工 · 2')
@@ -74,6 +78,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(a).toContainText(/刚开始|\d+ 分/) // 时长只到分钟（#104）
     await owner.locator('.name').click() // 折叠钮跟在名字后面，点名字选人（#104）
     await profileButton.click()
+    await profileTab(page, '设置')
     await expect(section.locator('.profile-clone')).toHaveCount(2)
     await expect(section.locator('.profile-clone').first()).toContainText('正在干活')
     await screenshot('01-资料里开分身')
@@ -100,6 +105,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(b).toBeVisible()
 
     await profileButton.click()
+    await profileTab(page, '设置')
     await profile.getByRole('button', { name: '删除这个员工' }).click()
     await expect(page.getByRole('dialog', { name: '删除员工' })).toContainText('还有 1 个分身，会一起关掉。')
     await page.keyboard.press('Escape')

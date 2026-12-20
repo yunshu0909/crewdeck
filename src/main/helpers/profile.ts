@@ -8,6 +8,8 @@ import type { ModelCatalog } from '../tasks/models'
 import { observeRoster } from './history'
 import { readRoster } from './roster'
 
+export { profileContext } from '../profile-context'
+
 function when(time: Date, now: Date) {
   const pad = (value: number) => String(value).padStart(2, '0')
   if (time.toDateString() !== now.toDateString()) return pad(time.getMonth() + 1) + '-' + pad(time.getDate())

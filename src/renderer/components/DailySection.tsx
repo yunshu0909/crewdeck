@@ -3,11 +3,14 @@ import type { DailyProfile } from '../../shared/types'
 import { Markdown } from './Markdown'
 import '../styles/daily.css'
 
-export function DailySection({ owner, writing, target }: { owner: string; writing?: boolean; target?: { page: string } }) {
+/** 三页分流：上下文页列最近 3 份（recent），资料库页列更早的（older），设置页只放开关（switch）。三处共用 refresh，开关一动另两处重读。 */
+export function DailySection({ owner, writing, target, mode = 'recent', refresh, onToggled, visible = true }: {
+  owner: string; writing?: boolean; target?: { page: string }; mode?: 'recent' | 'older' | 'switch'; refresh?: number; onToggled?: () => void; visible?: boolean
+}) {
   const section = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
-    if (target) section.current?.scrollIntoView({ block: 'center' })
-  }, [target])
+    if (target && visible) section.current?.scrollIntoView({ block: 'center' })
+  }, [target, visible])
   const [view, setView] = useState<DailyProfile>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -25,6 +28,7 @@ export function DailySection({ owner, writing, target }: { owner: string; writin
       if (seq.current === request) {
         if (!result.开着) all.current = false
         setView(result)
+        if (enabled !== undefined) onToggled?.()
       }
     } catch {
       if (seq.current === request) setError(enabled === undefined ? '每日总结读不出来。' : '开关没存上，请重试。')
@@ -36,7 +40,7 @@ export function DailySection({ owner, writing, target }: { owner: string; writin
   useEffect(() => {
     void load()
     return () => { seq.current++ }
-  }, [owner, writing])
+  }, [owner, writing, mode === 'switch' ? 0 : refresh])
 
   useLayoutEffect(() => {
     if (full !== undefined) dialog.current?.showModal()
@@ -50,10 +54,13 @@ export function DailySection({ owner, writing, target }: { owner: string; writin
   }
 
   const remaining = view ? view.总数 - view.日报.length : 0
-  return <section ref={section} className="daily" aria-label="每日总结">
-    <h4>每日总结</h4>
+  const off = view && !view.开着
+  const list = mode === 'recent' ? view?.日报.slice(0, 3) : view?.日报.slice(3)
+  const title = mode === 'switch' ? '每日总结' : mode === 'recent' ? '每日总结 · 最近 3 份' : '更早的日报'
+  return <section ref={section} className="daily" aria-label={title}>
+    <h4>{title}</h4>
     <div className="box">
-      {view && <div className="line">
+      {mode === 'switch' && view && <div className="line">
         <span className="grow">每日总结<small>{view.开着
           ? '每天凌晨 3 点写前一天的日报；那天没干活不写'
           : '关着。打开后每天凌晨 3 点写前一天的日报'}</small></span>
@@ -64,14 +71,20 @@ export function DailySection({ owner, writing, target }: { owner: string; writin
         <span className="grow bad-text">{error || '日报读不出来，请检查员工文件夹。'}</span>
         <button disabled={busy} onClick={() => void load()}>刷新</button>
       </div>}
-      {view?.开着 && !view.读失败 && !view.总数 && <div className="line">
+      {mode !== 'switch' && off && <div className="line">
+        <span className="grow muted">{mode === 'recent' ? '没开 · 在「设置」里打开' : '每日总结已关闭，打开后可查看'}</span>
+      </div>}
+      {mode === 'recent' && view?.开着 && !view.读失败 && !view.总数 && <div className="line">
         <span className="grow muted">还没有日报，明天凌晨 3 点写第一份</span>
       </div>}
-      {view?.日报.map(({ 日期, 标题 }) => <button className="line day" key={日期}
+      {mode === 'older' && view?.开着 && !view.读失败 && view.总数 <= 3 && <div className="line">
+        <span className="grow muted">还没有</span>
+      </div>}
+      {mode !== 'switch' && view?.开着 && list?.map(({ 日期, 标题 }) => <button className="line day" key={日期}
         title={日期 + ' ' + 标题} onClick={() => void show(日期)}>
         <time dateTime={日期}>{日期.slice(5)}</time><span>{标题}</span>
       </button>)}
-      {remaining > 0 && <button className="line more" disabled={busy}
+      {mode === 'older' && view?.开着 && remaining > 0 && <button className="line more" disabled={busy}
         onClick={() => { all.current = true; void load() }}>更早的 {remaining} 份 ▾</button>}
     </div>
     {full !== undefined && <dialog className="page-doc" ref={dialog} onClose={() => setFull(undefined)} aria-label="日报全文" onKeyDown={e => e.stopPropagation()}
