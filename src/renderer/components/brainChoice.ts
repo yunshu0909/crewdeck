@@ -4,7 +4,7 @@ export type Model = SwitchOptions['models'][number]
 export type Setting = SwitchOptions['setting']
 export const own = '$default'
 const names: Record<string, string> = { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' }
-export const effortName = (x: string) => names[x] ?? x
+export const effortName = (x: string) => Object.hasOwn(names, x) ? names[x]! : x
 
 /** 版本按字符串处理，保留 1.0、5.10 这样的精度。 */
 export function shortName(m: Pick<Model, 'id' | '名字'>, versions?: Record<string, string>): string {

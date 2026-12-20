@@ -167,6 +167,25 @@ export interface BrainBadge {
   可选模型?: Array<{ id: string; 名字: string; 组?: string; 组id?: string; 思考: string[]; 档位?: '有' | '无' | '没问到'; 确认?: boolean; 默认?: boolean }>
 }
 
+export interface HelperRow {
+  名字: string
+  负责: string
+  大脑?: BrainId
+  模型?: string
+  模型名?: string
+  思考?: string
+  默认?: boolean
+  问题?: string
+  刚改?: boolean
+  没登录?: boolean
+}
+
+export interface HelperProfile {
+  名单: HelperRow[]
+  改过?: string
+  问题?: string
+}
+
 export interface SwitchOptions {
   models: NonNullable<BrainBadge['可选模型']>
   setting: { 模型?: string; 思考?: string }
@@ -474,6 +493,7 @@ export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
   setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
+  profileHelpers(id: string): Promise<HelperProfile>
   detail(id: string, seq?: number): Promise<EmployeeDetail>
   send(id: string, text: string, files?: SendFile[]): Promise<LogEntry>
   submit(id: string, text: string, files?: SendFile[]): Promise<SubmitResult>

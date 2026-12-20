@@ -71,10 +71,10 @@ import { quotaOf, quotaPreview, setQuotaInvalidNotifier } from './quota'
 import { stopQuotaChildren } from './quota/children'
 import { setQuotaDir } from './quota/store'
 import { version as sourceVersion } from '../../package.json'
+import { profileHelpers } from './helpers/profile'
 import { setupReleaseUpdate } from './release-setup'
 
 // Crewdeck 主进程：开窗口、管通道。不开任何网络端口，页面只认自己的。
-
 const TEST = process.env.CREWDECK_TEST === '1'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const RENDERER_DIR = path.join(here, '..', 'renderer')
@@ -811,12 +811,12 @@ function start(keys: ApiKeys): void {
       const { 件数, 在做 } = tasks.summary(s.id)
       return { ...base, 后台活: 件数, 后台在做: 在做 }
     })
-
   handle('crewdeck:list', () => {
     const list = withTaskCounts(service.list(place))
     syncChief(list)
     return list
   })
+  handle('crewdeck:profile-helpers', id => profileHelpers(place, String(id), clock(), modelCatalog, relay.scrubFor.bind(relay)))
   handle('crewdeck:detail', (id, seq) => service.detail(place, String(id), typeof seq === 'number' && Number.isSafeInteger(seq) ? seq : undefined))
   handle('crewdeck:open-clone', (owner) => {
     const id = relay.openClone(String(owner))

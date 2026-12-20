@@ -3,6 +3,7 @@ import type { BrainSetting } from '../employees/brain-settings'
 import { parsePick } from '../provider/guard'
 import { waitConnection, withTimeout } from '../brains/lifecycle'
 import type { Brain, BrainInfo } from '../brains/types'
+import { noteLoginStatus } from '../brains/login-status'
 import { setReady } from '../brains/wait'
 
 // #118 R8：换大脑走哪条路。和 relay.composeHandoff 用同一套「谁能写交接」的判断，界面上的字和实际谁在写对得上。
@@ -62,6 +63,7 @@ export function previewExternal(employee: string, target: BrainId, pick: BrainSe
 export async function openSwitchCandidate(candidate: Brain, cwd: string, signal?: AbortSignal): Promise<BrainInfo> {
   const target = candidate.id
   let info = await withTimeout(waitConnection(candidate.open(), signal), 30000, `${BRAIN_NAMES[target]} 30 秒没响应`)
+  if (!info.供应商) noteLoginStatus(target, info.登录)
   if (info.登录 === '没登录' && target !== 'claude') throw new Error(`${BRAIN_NAMES[target]} 没登录：先在它那边登录好再换`)
   let probeError: string | undefined
   if (candidate.probe) {
@@ -74,6 +76,7 @@ export async function openSwitchCandidate(candidate: Brain, cwd: string, signal?
       probeError = (err as Error).message
     }
   }
+  if (candidate.probe && !info.供应商) noteLoginStatus(target, info.登录)
   if (target === 'agy' && info.登录 === '没登录') throw new Error('Antigravity 没登录：在终端里运行一次 agy，用 Google 账号登录，好了再换')
   if (target === 'agy' && !info.目录已加载) throw new Error(`Antigravity 开会话没成，没换：${probeError ?? '它没回话'}，请稍后再试`)
   return info

@@ -19,6 +19,7 @@ import { parsePick, ProviderSwitch } from './provider/guard'
 import { ProviderVerificationError } from './provider/verify'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type CloneCloseResult, type Live, type LogEntry, type QueuedMessage, type SubmitResult, type SwitchRoute, type WorkStatus } from '../shared/types'
 import { Broker, type Card } from './approvals/broker'
+import { rosterForTurn } from './helpers/history'
 import { changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from './brains/instructions'
 import { clearSession, loadSession, saveSession, sessionOlderThanFolder, sessionWasZCode } from './brains/sessions'
 import { MissingResume, SendRejected, type AskAnswer, type Brain, type BrainEvent, type BrainInfo } from './brains/types'
@@ -1381,8 +1382,9 @@ export class Relay {
         }
         attempted = true
         r.turnSentAt = Date.now()
+        const helpers = rosterForTurn(this.place.state, rec.clone?.ownerDir ?? rec.dir, text => this.scrubFor(rec.clone?.ownerId ?? id, this.scrubFor(id, text)))
         const supplement = r.workTurn?.input.slice(input.length) ?? ''
-        return brain.send(input + scrubText(supplement, r.secrets), stored.给.length ? stored.给 : undefined)
+        return brain.send(input + scrubText(supplement, r.secrets) + helpers, stored.给.length ? stored.给 : undefined)
       }
       let sent: Awaited<ReturnType<typeof dispatch>> = undefined
       try {
@@ -1536,15 +1538,13 @@ export class Relay {
       名字: rec.clone ? `${cfg.名字} · ${rec.clone.number}` : cfg.名字,
       头衔: cfg.头衔, 协作: cfg.协作,
       我是谁: rec.whoami,
-      文件夹: ownerDir,
-      分身目录: rec.clone?.dir,
+      文件夹: ownerDir, 分身目录: rec.clone?.dir,
       工作目录: work,
       方法: userOnlyFiles(ownerDir).filter((f) => f.startsWith('方法/')),
       记忆: memory.map((m) => m.一句话),
       总管: chiefOf(this.place) === id,
       派活: !!this.tasks && tasksEnabled(eff.脑),
-      台账目录: rec.dir,
-      模型表: path.join(this.place.state, MODELS_FILE),
+      台账目录: rec.dir, 模型表: path.join(this.place.state, MODELS_FILE),
       大脑: eff.脑
     })
     const instructions = renderInstructions(sections)

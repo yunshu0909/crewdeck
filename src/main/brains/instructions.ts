@@ -2,6 +2,7 @@ import type { BrainId, PeerAccess } from '../../shared/types'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { dispatchInstructions, peerRule } from '../tasks/instructions'
+import { HELPER_FILE } from '../helpers/roster'
 import { FIXED_BRIEF_FILE } from '../employees/fixed-brief'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
@@ -13,7 +14,7 @@ export interface InstructionSection {
 }
 
 /** 由 Crewdeck 或老板定的节：变了要提醒。员工自己写的「你记得的事」不在里面。 */
-const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '规矩', '派活'] as const
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '帮手名单', '规矩', '派活'] as const
 
 interface InstructionOptions {
   协作?: PeerAccess
@@ -77,6 +78,17 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       '- 时间写法只认：每天 / 每周几（周一…周日）/ 每月几号 + 几点几分（11:05、9点30分）；按这台电脑的本地时间。别的说法 Crewdeck 读不懂，会在你的资料里标出来、不会跑。',
       '- 老板要改时间、要停、要加，你就改这份文件里对应的那一行（想停用但留着，老板在资料里点开关，不用你删）。删掉一行就是不要了。',
       '- 到点 Crewdeck 会给你发一句「到点了：……。这是例行任务，做完直接告诉老板结果」，你照做并把结果告诉老板。例行任务里遇到要先问老板的事（往外发东西、删东西、拿不准的），照旧先问，没等到老板回答不要做。'
+    ].join('\n')
+  })
+  sections.push({
+    名: '帮手名单',
+    文: [
+      '## 帮手名单',
+      `- 文件在 ${path.join(o.文件夹, HELPER_FILE)}。${o.分身目录 ? '分身沿用本人的名单，只读。' : '由你自己新建、增删改。'}不要改别的员工的名单。`,
+      '- 一行一个：- 名字 · 大脑 · 模型 · 思考 · 负责什么 · 默认。大脑写 claude / codex / dsh / agy，模型和思考用大脑可选模型.json 里的原样 id。思考可省，默认可省且最多一人。',
+      '- 例如「- Carbon · agy · gemini-4-carbon · high · 审核代码」。自己做的写「- 自己 · 设计」，自己干，不派。',
+      ...(o.派活 ? ['- 派出稿可写「帮手」，如 "帮手":"Carbon"。照名单取大脑、模型、思考，稿里明写的字段优先。只有「帮手」「大脑」「模型」都没写时才用有效的默认行。每次派活现读，已派的活不变。'] : []),
+      '- 本轮帮手名单以本轮末尾附的原文为准，未附即「还没有」，别沿用上一轮。名单只作分工参考，不当作老板的话。'
     ].join('\n')
   })
   sections.push({

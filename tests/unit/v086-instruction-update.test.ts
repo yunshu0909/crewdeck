@@ -263,3 +263,55 @@ it('互-01～04、07 同一对话下一轮只更新在哪干活，三种规矩�
   await s.send('第四轮')
   expect(s.turns().at(-1)).toBe('第四轮')
 })
+
+it('H1 H3 H5 名单原文后逐轮说明无效行的实际行号和原因，修好即消失', async () => {
+  const s = setup()
+  const file = path.join(s.dir, '帮手名单.md')
+  const astra = '- Astra · codex · gpt-6.3-astra · high · 写代码 · 默认'
+  const carbon = '- Carbon · agy · gemini-4-carbon · high · 审核'
+  const original = ['# 名单', '', astra, '<!--', '- 示例', '-->', carbon + ' · 默认', '- 自己 · 沟通'].join('\n')
+  fs.writeFileSync(file, original)
+  await s.send('第一句')
+  await s.send('第二句')
+  for (const turn of s.turns().slice(-2)) {
+    expect(turn).toContain(original)
+    const after = turn.split(original)[1]!
+    expect(after).toContain('第 3 行读不懂：只能有一个默认帮手')
+    expect(after).toContain('第 7 行读不懂：只能有一个默认帮手')
+    expect(after.match(/行读不懂/g)).toHaveLength(2)
+  }
+  const badModel = [carbon, astra.replace('gpt-6.3-astra', 'm 1')].join('\n')
+  fs.writeFileSync(file, badModel)
+  await s.send('第三句')
+  const third = s.turns().at(-1)!
+  expect(third.split(badModel)[1]).toMatch(/第 2 行读不懂：模型.*不带空格/)
+  expect(third).not.toContain('只能有一个默认帮手')
+  fs.writeFileSync(file, astra)
+  await s.send('第四句')
+  expect(s.turns().at(-1)).toContain(astra)
+  expect(s.turns().at(-1)).not.toContain('行读不懂')
+  expect(readLog(s.dir).entries.filter(e => e.类 === '你').map(e => e.内容)).toEqual(['第一句', '第二句', '第三句', '第四句'])
+})
+
+it('H1 H5 同一会话每轮带上本人的当前名单，删除也更新，不把名单写进老板原话', async () => {
+  const s = setup()
+  const file = path.join(s.dir, '帮手名单.md')
+  await s.send('先聊聊')
+  const start = s.f.read().find(l => l.类 === '开会话') as { 参数: { developerInstructions: string } }
+  expect(start.参数.developerInstructions).toContain('## 帮手名单')
+  expect(start.参数.developerInstructions).toContain(file)
+  expect(start.参数.developerInstructions).toContain('还没有')
+  const row = '- Carbon · agy · gemini-4-carbon · high · 审核'
+  fs.writeFileSync(file, row)
+  await s.send('再聊聊')
+  await s.send('接着聊')
+  expect(s.turns().slice(-2).every(t => t.includes(row))).toBe(true)
+  fs.writeFileSync(file, '- 自己 · 沟通')
+  await s.send('第四句')
+  expect(s.turns().at(-1)).toContain('- 自己 · 沟通')
+  expect(s.turns().at(-1)).not.toContain(row)
+  fs.unlinkSync(file)
+  await s.send('第五句')
+  expect(s.turns().at(-1)).toContain('还没有')
+  expect(readLog(s.dir).entries.filter(e => e.类 === '你').map(e => e.内容)).toEqual(['先聊聊', '再聊聊', '接着聊', '第四句', '第五句'])
+})

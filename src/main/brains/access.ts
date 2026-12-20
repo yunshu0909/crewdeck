@@ -8,6 +8,7 @@ import { queryAgy } from '../quota/agy'
 import { agyEnv } from './agy'
 import { brainEnv, locateProgram } from './locate'
 import { BrainRefresh, versionOf } from './refresh'
+import { noteLoginStatus } from './login-status'
 import { forgetLogin } from './wait'
 
 const packages = {
@@ -160,9 +161,11 @@ export class BrainAccess {
     const { id } = row
     const program = programFor(id)
     if (!program) {
+      noteLoginStatus(id, '未安装')
       this.rows[this.rows.indexOf(row)] = { id, connection: '未安装' }
       return
     }
+    const started = Date.now()
     row.checking = true
     const status = connection(id, program).catch(() => '无法连接' as const)
     try {
@@ -185,6 +188,7 @@ export class BrainAccess {
       row.connection = '无法连接'
       row.latest = undefined
     } finally {
+      noteLoginStatus(id, row.connection, started)
       row.checking = false
     }
   }

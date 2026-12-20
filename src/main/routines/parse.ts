@@ -31,7 +31,7 @@ function bullet(line: string): string | undefined {
   return m ? m[1]!.trim() : undefined
 }
 
-function* routineLines(lines: string[]) {
+export function* markdownListLines(lines: string[]) {
   let fence: { ch: string; len: number } | undefined
   let comment = false
   for (const [index, raw] of lines.entries()) {
@@ -62,7 +62,7 @@ function* routineLines(lines: string[]) {
 /** 连同行尾只去掉首个匹配行，其余行的换行符和尾空白原样留着。 */
 export function withoutRoutine(text: string, id: string): string | undefined {
   const lines = text.split(/(?<=\n)/)
-  for (const { body, index } of routineLines(lines)) {
+  for (const { body, index } of markdownListLines(lines)) {
     if (idOf(body) !== id) continue
     lines.splice(index, 1)
     return lines.join('')
@@ -71,7 +71,7 @@ export function withoutRoutine(text: string, id: string): string | undefined {
 
 export function parseRoutines(text: string): Routine[] {
   const out: Routine[] = []
-  for (const { body } of routineLines(text.split(/\r?\n/))) {
+  for (const { body } of markdownListLines(text.split(/\r?\n/))) {
     const orig = body
     const id = idOf(orig)
     const bad = (问题: string): Routine => ({ id, 原文: orig, 时间: '', 事: orig, 问题 })

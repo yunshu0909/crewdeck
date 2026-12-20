@@ -1,0 +1,15 @@
+.panel .helpers { font: 14px -apple-system, "PingFang SC", sans-serif; overflow-wrap: anywhere; }
+.helpers .helper-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; }
+.helpers .brain-icon { margin-top: 2px; width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 .75px #1a223321; }
+.helpers .brain-icon.claude { box-shadow: none; }
+.helpers .brain-icon.self { background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; box-shadow: none; }
+.helpers .brain-icon img, .helpers .brain-icon.dsh img { width: 11px; height: 11px; }
+.helper-body { min-width: 0; flex: 1; }
+.helper-name { font-size: 12.5px; font-weight: 550; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.helper-effort { font-weight: 400; color: var(--text2); }
+.helper-duty { font-size: 12px; color: var(--text2); line-height: 1.45; margin-top: 1px; }
+.helper-default { font-size: 10.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 0 5px; line-height: 16px; }
+.helper-recent { font-size: 10.5px; color: var(--accent); margin-left: auto; white-space: nowrap; }
+.helper-offline { font-size: 11px; color: #b45309; }
+.helper-meta { font-size: 11.5px; color: var(--text3); margin: 4px 3px 0; }
+.helpers .helper-row.recent { background: var(--accent-soft); }

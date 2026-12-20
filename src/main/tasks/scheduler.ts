@@ -369,7 +369,11 @@ export class TaskScheduler {
     const reportedBefore = new Map(ref.book.活.map((task) => [task.UUID, task.交代于]))
     try {
       // 投稿在兜底汇报之前读：这轮有同件的「做完」稿时，好知道哪些已交代要跟着它一起判
-      const posts = outcome.normal && turn.writable ? readPosts(ref.target.dir) : []
+      const { dir, methodDir, ownerId, employee } = ref.target
+      const posts = outcome.normal && turn.writable ? readPosts(dir, methodDir, text => {
+        const safe = this.hooks.scrub?.(employee, text) ?? text
+        return ownerId ? this.hooks.scrub?.(ownerId, safe) ?? safe : safe
+      }) : []
       const pendingBefore = new Set(ref.book.活.filter((task) => task.未交代).map((task) => task.编号))
       const deliveredNow = this.deliver(turn, outcome)
       followUp = deliveredNow.followUp

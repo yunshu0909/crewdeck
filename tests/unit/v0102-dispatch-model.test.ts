@@ -15,7 +15,8 @@ import type { TaskTarget } from '../../src/main/tasks/scheduler'
 import type { BrainId } from '../../src/shared/types'
 import { ClaudeBrain } from '../../src/main/brains/claude'
 import { ProviderStore } from '../../src/main/provider/store'
-import { until } from './brain-helpers'
+import { AgyBrain } from '../../src/main/brains/agy'
+import { fakeEnv, until } from './brain-helpers'
 import { goodConfig, tempPlace, tempRoot, writeEmployee, REPO } from './helpers'
 
 // #65（并入 #58）：派活稿能点名用哪个模型（可带思考等级）。不写照旧跟面板；点名的那家没有就不开工、照实说；
@@ -480,5 +481,113 @@ describe('派活说明', () => {
     expect(text).toContain('/tmp/状态/大脑可选模型.json')
     expect(text).toMatch(/写了「模型」.*claude、codex、dsh、agy/)
     expect(text).not.toContain('派了会被退回')
+  })
+})
+
+describe('帮手名单', () => {
+  const carbon = '- Carbon · agy · gemini-4-carbon · high · 审核'
+  const astra = '- Astra · codex · gpt-6.3-astra · 写代码 · 默认'
+  const write = (dir: string, ...lines: string[]) => fs.writeFileSync(path.join(dir, '帮手名单.md'), lines.join('\n'))
+
+  it('H3 只写模型仍派给自己的大脑，不继承默认帮手的大脑和思考', async () => {
+    const s = await schedulerSetup()
+    write(s.target.dir, '- Astra · codex · gpt-6.3-astra · high · 写代码 · 默认', carbon, '- 自己 · 沟通')
+    const book = submit(s, [post({ 模型: 'fable' })])
+    expect(book[0]).toMatchObject({ 大脑: 'claude', 模型: 'fable' })
+    expect(book[0].思考).toBeUndefined()
+    await until(() => s.runs.length === 1)
+    expect(s.runs[0]!.request).toMatchObject({ brain: 'claude', 模型: 'fable' })
+    expect(s.runs[0]!.request.思考).toBeUndefined()
+  })
+
+  it.each([
+    ['两个默认', astra, carbon + ' · 默认'],
+    ['默认模型带空格', astra.replace('gpt-6.3-astra', 'm 1'), carbon]
+  ])('H3 %s，三项都没写时仍用自己的大脑', async (_, ...lines) => {
+    const s = await schedulerSetup()
+    write(s.target.dir, ...lines)
+    const book = submit(s, [post({})])
+    expect(book[0].大脑).toBeUndefined()
+    expect(book[0].模型).toBeUndefined()
+    expect(book[0].思考).toBeUndefined()
+    await until(() => s.runs.length === 1)
+    expect(readBook(s.target.dir).活[0]!.实际大脑).toBe('claude')
+  })
+
+  it('H2 H3 H5 点名、逐字段覆盖、默认和明确大脑，改文件只影响下一件', async () => {
+    const s = await schedulerSetup()
+    write(s.target.dir, carbon, astra)
+    const first = { 大脑: 'agy', 模型: 'gemini-4-carbon', 思考: 'high' }
+    expect(submit(s, [post({ 帮手: 'Carbon' })])[0]).toMatchObject(first)
+    await until(() => s.runs.length === 1)
+    expect(s.runs[0]!.request).toMatchObject({ brain: 'agy', 模型: first.模型, 思考: 'high' })
+    write(s.target.dir, carbon.replace('high', 'medium'), astra)
+    const book = submit(s, [
+      post({ 标题: '复核', 帮手: 'Carbon' }),
+      post({ 标题: '覆盖', 帮手: 'Carbon', 大脑: 'claude', 模型: 'opus', 思考: 'low' }),
+      post({ 标题: '只盖模型', 帮手: 'Carbon', 模型: 'other' }),
+      post({ 标题: '默认' }), post({ 标题: '指定', 大脑: 'claude' })
+    ])
+    expect(book[0]).toMatchObject(first)
+    expect(book[1]).toMatchObject({ ...first, 思考: 'medium' })
+    expect(book[2]).toMatchObject({ 大脑: 'claude', 模型: 'opus', 思考: 'low' })
+    expect(book[3]).toMatchObject({ 大脑: 'agy', 模型: 'other', 思考: 'medium' })
+    expect(book[4]).toMatchObject({ 大脑: 'codex', 模型: 'gpt-6.3-astra' })
+    expect(book[4].思考).toBeUndefined()
+    expect(book[5].模型).toBeUndefined()
+    expect(s.runs[0]!.request).toMatchObject({ brain: 'agy', 模型: first.模型, 思考: 'high' })
+  })
+
+  it('H2 帮手点名穿过调度和实际接头，假 agy 收到指定模型与思考', async () => {
+    const { place, dir } = runnerSetup()
+    write(dir, carbon)
+    const f = fakeEnv({ FAKE_AGY_MODELS: 'gemini-4-hydrogen:Gemini 4 Hydrogen,gemini-4-carbon:Gemini 4 Carbon' })
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const { TaskScheduler } = await import('../../src/main/tasks/scheduler')
+    const lane = new TaskRunner(place, (_, kind, watch) => {
+      expect(kind).toBe('agy')
+      return new AgyBrain(path.join(REPO, 'tests/fakes/fake-agy.mjs'), f.env, { usage: path.join(place.state, '用量') }, watch)
+    })
+    lanes.push(lane)
+    const scheduler = new TaskScheduler(lane, { wake: vi.fn(), mark: vi.fn() })
+    submit({ scheduler, target: { employee: '甲', dir, brain: 'claude' } }, [post({ 帮手: 'Carbon' })])
+    await until(() => f.read().some(r => r.类 === '一轮'))
+    expect(f.read().find(r => r.类 === '一轮')).toMatchObject({ 脑: 'agy', 模型: 'gemini-4-carbon', 思考: 'high' })
+    await until(() => readBook(dir).活[0]?.状态 !== '在做')
+  })
+
+  it('H4 坏行、名字冲突、两个默认、自己和未知名字都不派，只列能用的名字', async () => {
+    const s = await schedulerSetup()
+    write(s.target.dir, carbon, '- 自己 · 沟通', '- 错 · other · a · 工作', '- 少 · codex',
+      astra, astra.replace('Astra', '另一个'), '- 重 · agy · a · 工作', '- 重 · agy · b · 工作',
+      '- 坏 · codex · -bad · 工作', '- 档 · agy · a · a b · 工作', '<!--', '- 隐藏 · agy · ok · 工作', '-->')
+    const names = ['未知', '自己', '错', '少', '重', 'Astra', '另一个', '坏', '档', '隐藏']
+    expect(submit(s, names.map(帮手 => post({ 标题: 帮手, 帮手 })))).toEqual([])
+    const note = s.scheduler.context(s.scheduler.begin(s.target, 'internal')!)
+    expect(note).toContain('自己干')
+    expect(note).toContain('名字重复')
+    expect(note).toContain('默认')
+    expect(note.match(/能用的帮手：Carbon/g)).toHaveLength(names.length)
+    expect(note).not.toContain('Carbon、')
+    expect(s.runs).toHaveLength(0)
+  })
+
+  it('H3 H4 H8 分身按本人名单取值，名单删除后恢复原选择，不跟随链接', async () => {
+    const s = await schedulerSetup()
+    const owner = tempRoot()
+    s.target.methodDir = owner
+    write(owner, carbon)
+    write(s.target.dir, astra)
+    const book = submit(s, [post({ 帮手: 'Carbon' }), post({ 标题: '无默认' })])
+    expect(book[0]).toMatchObject({ 大脑: 'agy', 模型: 'gemini-4-carbon' })
+    expect(book[1].模型).toBeUndefined()
+    const file = path.join(owner, '帮手名单.md')
+    fs.unlinkSync(file)
+    const afterDelete = submit(s, [post({ 标题: '删除', 帮手: 'Carbon' }), post({ 标题: '恢复' })])
+    expect(afterDelete).toHaveLength(3)
+    expect(afterDelete[2].标题).toBe('恢复')
+    expect(afterDelete[2].大脑).toBeUndefined()
+    fs.symlinkSync(path.join(s.target.dir, '帮手名单.md'), file)
+    expect(submit(s, [post({ 标题: '链接', 帮手: 'Astra' })])).toHaveLength(3)
   })
 })

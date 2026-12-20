@@ -1110,16 +1110,16 @@ export function App() {
             key={summary.id}
             brain={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
             onAskChief={() => askChief(`给${emps.find(e => e.id === summary.分身?.本人)?.名字 ?? summary.名字}加减技能：`)}
-            detail={detail}
-            face={summary}
+            detail={detail} face={summary}
             clones={profileClones}
             openingClone={openingClone}
             onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}
             {...(!summary.总管 && !summary.分身 ? { onOpenClone: () => void openClone(summary.id) } : {})}
             onClose={() => setPanel(false)}
             onOpenFolder={() => void api.openFolder(summary.id)}
-            onAskChange={() => {
-              prefill(summary.id, '我想改一下你的设定：')
+            onAskChange={(text, id = summary.id) => {
+              if (id !== summary.id) selectEmp(id)
+              prefill(id, text)
               if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
             }}
             onRoutines={list => setDetail(d => d?.概要.id === summary.id ? { ...d, 例行任务: list } : d)}

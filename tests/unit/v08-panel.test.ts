@@ -45,3 +45,58 @@ describe('0.8 设置和停下', () => {
     await until(() => relay!.status('甲') === '空闲')
   })
 })
+
+it('H7 已有名单、重读、最近一次变化、登录恢复和到期，坏文件不替换上次快照', async () => {
+  const { profileHelpers } = await import('../../src/main/helpers/profile')
+  const { ModelCatalog } = await import('../../src/main/tasks/models')
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig())
+  const file = path.join(dir, '帮手名单.md')
+  const catalog = new ModelCatalog(place.state)
+  const view = (offset = 0) => profileHelpers(place, '甲', new Date(fs.statSync(file).mtimeMs + offset), catalog, (_, s) => s)
+  const changed = (offset = 0) => view(offset).名单.filter(r => r.刚改).map(r => r.名字)
+  const row = '- Carbon · agy · gemini-4-carbon · high · 审核'
+  fs.writeFileSync(file, row)
+  expect(changed()).toEqual([])
+  fs.writeFileSync(file, row + '\n- 自己 · 沟通')
+  fs.utimesSync(file, 1700000000.1239, 1700000000.1239)
+  expect(changed()).toEqual(['自己'])
+  const note = (登录: string) => catalog.noteInfo({ 脑: 'agy', 版本: '假版本', 程序: '假程序', 计费: '账号额度', 登录, 目录已加载: false })
+  note('没登录')
+  expect(view().名单.map(r => !!r.没登录)).toEqual([true, false])
+  note('Google 账号')
+  expect(view().名单[0]?.没登录).toBeFalsy()
+  fs.writeFileSync(file, Buffer.from([0xff]))
+  expect(view().问题).toContain('读不出')
+  fs.writeFileSync(file, row.replace('审核', '改稿') + '\n- 自己 · 沟通')
+  fs.utimesSync(file, 1700000100.1239, 1700000100.1239)
+  expect(changed()).toEqual(['Carbon'])
+  expect(changed(1799999)).toEqual(['Carbon'])
+  expect(changed(1800000)).toEqual([])
+  const later = new Date(fs.statSync(file).mtimeMs + 1801000)
+  fs.utimesSync(file, later, later)
+  expect(changed()).toEqual([]) // 只动文件时间，不让旧标记复活
+  fs.writeFileSync(file, row)
+  expect(changed()).toEqual(['Carbon'])
+  expect(fs.readFileSync(file, 'utf8')).toBe(row)
+})
+
+it('H7 Claude 官方没登录时，只对官方模型标记，第三方模型不受影响', async () => {
+  const { profileHelpers } = await import('../../src/main/helpers/profile')
+  const { ModelCatalog } = await import('../../src/main/tasks/models')
+  const place = tempPlace()
+  const dir = writeEmployee(place.root, '甲', goodConfig())
+  fs.writeFileSync(path.join(dir, '帮手名单.md'), [
+    '- 官方 · claude · opus · 审核',
+    '- 第三方 · claude · deepseek/deepseek-flash · 写稿'
+  ].join('\n'))
+  const catalog = new ModelCatalog(place.state)
+  const note = (登录: string) => catalog.noteInfo({ 脑: 'claude', 版本: '测试', 程序: '假程序', 计费: '订阅', 登录 })
+  note('没登录')
+  try {
+    const { 名单 } = profileHelpers(place, '甲', new Date(), catalog, (_, text) => text)
+    expect(名单.map(row => [row.模型, !!row.没登录])).toEqual([['opus', true], ['deepseek/deepseek-flash', false]])
+  } finally {
+    note('已登录')
+  }
+})

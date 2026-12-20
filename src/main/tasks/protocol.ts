@@ -3,6 +3,8 @@ import path from 'node:path'
 import { redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { BrainId } from '../../shared/types'
+import { pickName } from './pick-name'
+import { resolveHelper } from '../helpers/roster'
 import { viewablePage } from './pages'
 
 const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh', 'agy']
@@ -72,16 +74,7 @@ function text(x: unknown, name: string, max = 4000, unicode = false): string {
   return x.trim()
 }
 
-/** 模型、思考等级的名字：不带空白和控制字符、不以 - 开头；像钥匙的整稿退回，不把原值写进台账和退回话。 */
-function pickName(x: unknown, name: '模型' | '思考'): string {
-  if (typeof x !== 'string' || !x || x.length > 200 || /[\s\p{Cc}]/u.test(x) || x.startsWith('-')) {
-    throw new Error(`${name}须为那家大脑可选模型表里的 id 原样（不带空格）`)
-  }
-  if (redact(x) !== x) throw new Error(`${name}一栏像是钥匙或密码，没收`)
-  return x
-}
-
-function draftOf(x: Record<string, unknown>): Draft {
+function draftOf(x: Record<string, unknown>, ownerDir: string, scrub?: (s: string) => string): Draft {
   if (x.操作 === '跑命令') {
     const 种类 = text(x.种类, '种类', 8, true)
     const 标题 = text(x.标题, '标题', 60, true)
@@ -103,6 +96,8 @@ function draftOf(x: Record<string, unknown>): Draft {
       if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('接替编号须为正整数')
       draft.接替编号 = n
     }
+    // 在原有字段校验前展开，台账和续做只认这次收稿确定的值。
+    x = resolveHelper(ownerDir, x, scrub)
     if (x.大脑 !== undefined) {
       if (typeof x.大脑 !== 'string' || !BRAINS.includes(x.大脑 as BrainId)) throw new Error('大脑只认 claude、codex、dsh、agy')
       draft.大脑 = x.大脑 as BrainId
@@ -150,7 +145,7 @@ export function clearPosts(dir: string): void {
 }
 
 /** 一轮的稿件不设份数上限（老板 2026-12-07 定）：每份都限 32 KiB、单份校验、同轮重复只收一份，下轮清掉；老板不在时自己派几次由台账那道管。 */
-export function readPosts(dir: string): Submission[] {
+export function readPosts(dir: string, ownerDir = dir, scrub?: (s: string) => string): Submission[] {
   const files = postNames(dir)
   const out: Submission[] = []
   const seen = new Set<string>()
@@ -165,7 +160,7 @@ export function readPosts(dir: string): Submission[] {
         intent = { 操作: '做完', 编号: value.编号 as number }
       }
       if (value.版本 !== 1) throw new Error('稿件版本须为 1')
-      const draft = draftOf(value)
+      const draft = draftOf(value, ownerDir, scrub)
       const fingerprint = JSON.stringify(draft)
       if (seen.has(fingerprint)) continue
       seen.add(fingerprint)

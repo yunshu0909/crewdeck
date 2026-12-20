@@ -1,3 +1,4 @@
+import { noteLoginStatus } from '../brains/login-status'
 import { 数都还新, type 额度卡, type 额度脑 } from '../../shared/quota'
 import type { ProviderId } from '../provider/presets'
 import { readQuotaFile, writeQuotaFile } from './store'
@@ -18,6 +19,7 @@ export function noteAvailable(source: Source, at: number): void {
 }
 
 export function noteAvailableCard(brain: 额度脑, card: 额度卡, started: number): void {
+  if (card.状态 === '没登录' || card.状态 === '有数') noteLoginStatus(brain, card.状态, started)
   // 只认新取到的数。用起查时间比较，免得报错前发出的查询迟到，反把这次报错清掉。
   if (card.状态 === '有数' && 数都还新(card, card.时刻) && card.窗口.length &&
       card.窗口.every(w => Number.isFinite(w.剩) && w.剩 > 0)) {

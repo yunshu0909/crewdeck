@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredSheet } from './Overlays'
+import { ProfileHelpers } from './ProfileHelpers'
 import { ProfileTools } from './ProfileTools'
 import { DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
 import { Avatar } from './Avatar'
@@ -23,8 +24,8 @@ export function Profile(props: {
   onCloseClone: (id: string, anchor: HTMLButtonElement) => void
   openingClone: boolean
   onOpenFolder: () => void
-  /** 「想改设定？跟它说」：往输入框里预填半句。 */
-  onAskChange: () => void
+  /** 默认在当前会话预填，修改共享名单时交给本人。 */
+  onAskChange: (text: string, employee?: string) => void
   onRename?: (name: string) => Promise<void>
   brain?: BrainId
   onAskChief: () => void
@@ -123,6 +124,7 @@ export function Profile(props: {
         </section>
       )}
       <ProfileTools owner={props.face.分身?.本人 ?? props.face.id} brain={props.brain} onAsk={props.onAskChief} />
+      <ProfileHelpers employee={props.face.id} onAsk={() => props.onAskChange('帮手名单：', props.face.分身?.本人)} />
       {!props.face.分身 && (
         <section className="rt-section" aria-label="例行任务">
           <h4>例行任务
@@ -168,7 +170,7 @@ export function Profile(props: {
         </h4>
         <div className="box">
           <div className={expanded ? 'whoami' : 'whoami clamp'}>{detail.我是谁 || '（没有我是谁.md）'}</div>
-          <button type="button" className="line change-who" onClick={props.onAskChange}>
+          <button type="button" className="line change-who" onClick={() => props.onAskChange('我想改一下你的设定：')}>
             <span className="grow">想改设定？跟它说</span>
             <Chev />
           </button>

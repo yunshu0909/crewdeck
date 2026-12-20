@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { noteLoginStatus } from '../brains/login-status'
 import type { BrainInfo } from '../brains/types'
 import type { BrainId } from '../../shared/types'
 
@@ -73,6 +74,7 @@ export class ModelCatalog {
 
   /** 大脑报的信息：DeepSeek 目录还没加载完的不算。 */
   noteInfo(info: BrainInfo): void {
+    if (!info.供应商) noteLoginStatus(info.脑, info.登录)
     if (info.目录已加载 === false) return
     this.note(info.脑, info.可选模型)
   }

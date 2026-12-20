@@ -8,6 +8,7 @@ const api: CrewdeckApi = {
   boot: () => ipcRenderer.invoke('crewdeck:boot'),
   list: () => ipcRenderer.invoke('crewdeck:list'),
   setEmployeeOrder: (ids) => ipcRenderer.invoke('crewdeck:reorder', ids),
+  profileHelpers: id => ipcRenderer.invoke('crewdeck:profile-helpers', id),
   detail: (id, seq) => ipcRenderer.invoke('crewdeck:detail', id, seq),
   send: (id, text, files) => ipcRenderer.invoke('crewdeck:send', id, text, files),
   submit: (id, text, files) => ipcRenderer.invoke('crewdeck:submit', id, text, files),

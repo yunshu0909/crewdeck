@@ -21,7 +21,7 @@ export function providerTag(name: string) {
   return name.replace(/ (API|Coding Plan|Token Plan)$/i, '')
 }
 
-function displayName(m: Model, versions?: Record<string, string>) {
+export function displayName(m: Pick<Model, 'id' | '名字'>, versions?: Record<string, string>) {
   const label = shortName(m, versions)
   const name = m.id.includes('/') ? label.replace(/^.*? · /, '').replace(/^[^/]+\//, '') : label
   const gpt = /^gpt-([\d.]+)-(astra|sol)$/i.exec(m.id)

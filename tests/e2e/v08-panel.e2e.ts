@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
@@ -169,4 +171,69 @@ test('P7 首审后补的：设置窗口开着时主窗口草稿还在、没发�
   fs.writeFileSync(path.join(s.root, '员工', '乙', '我是谁.md'), '在外面改过')
   await page.keyboard.press('Meta+3')
   await expect(page.getByLabel('输入框')).toBeDisabled()
+})
+
+test('H6 H7 H8 名单只读、热更新、最新改动半小时、分身共用与预填', async () => {
+  const { page, app, root } = await setup()
+  await page.locator('.row[data-emp="甲"] .name').click()
+  await page.locator('.pill').click()
+  const section = page.getByRole('region', { name: '帮手', exact: true })
+  await expect(section).toContainText('还没有帮手，派活都用自己的大脑')
+  const file = path.join(root, '员工', '甲', '帮手名单.md')
+  const row = '- Astra · codex · gpt-6.3-astra · high · 写代码 · 默认'
+  fs.writeFileSync(file, row)
+  await expect(section).toContainText('Astra 6.3')
+  await expect(section).toContainText('· 高')
+  await expect(section).toContainText('默认')
+  await expect(section).toContainText('刚改')
+  fs.writeFileSync(file, row + '\n- 自己 · 设计\n- 错 · 未知 · a · 试试')
+  await expect(section).toContainText('读不懂')
+  await expect(section.getByText('刚改', { exact: true })).toHaveCount(2)
+  await expect(section.getByRole('button')).toHaveCount(1)
+  await section.getByRole('button', { name: '想改？跟它说 ›' }).click()
+  await expect(page.getByLabel('输入框')).toHaveValue('帮手名单：')
+  await page.getByLabel('输入框').fill('草稿')
+  await section.getByRole('button').click()
+  await expect(page.getByLabel('输入框')).toHaveValue('草稿')
+  await app.evaluate((_, iso) => {
+    const clock = globalThis as unknown as { __crewdeckSetNow(iso: string): void }
+    clock.__crewdeckSetNow(iso)
+  }, new Date(fs.statSync(file).mtimeMs + 1800001).toISOString())
+  await expect(section).not.toContainText('刚改')
+  await page.getByRole('button', { name: '开分身' }).click()
+  await expect(page.locator('.pill')).toContainText('甲员工 · 2')
+  await page.locator('.pill').click()
+  await expect(section).toContainText('设计')
+  await expect(section).toContainText('甲员工 ')
+  fs.unlinkSync(file)
+  await expect(section).toContainText('还没有帮手')
+})
+
+test('H8 从分身请求修改帮手名单，切回本人预填，两边的草稿互不影响', async () => {
+  const { page } = await setup()
+  const input = page.getByLabel('输入框')
+  const pill = page.locator('.pill')
+  const ask = page.getByRole('region', { name: '帮手', exact: true }).getByRole('button', { name: '想改？跟它说 ›' })
+  await page.locator('.row[data-emp="甲"] .name').click()
+  await pill.click()
+  await page.getByRole('button', { name: '开分身' }).click()
+  await expect(pill).toContainText('甲员工 · 2')
+  await pill.click()
+  await ask.click()
+  await expect(page.locator('.pill-name')).toHaveText('甲员工')
+  await expect(input).toHaveValue('帮手名单：')
+  await expect(input).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await input.fill('本人的草稿')
+  await page.locator('.clone-row').filter({ hasText: '甲员工 · 2' }).click()
+  await expect(pill).toContainText('甲员工 · 2')
+  await expect(input).toHaveValue('')
+  await input.fill('分身的草稿')
+  await pill.click()
+  await ask.click()
+  await expect(page.locator('.pill-name')).toHaveText('甲员工')
+  await expect(input).toHaveValue('本人的草稿')
+  await page.locator('.clone-row').filter({ hasText: '甲员工 · 2' }).click()
+  await expect(input).toHaveValue('分身的草稿')
 })
