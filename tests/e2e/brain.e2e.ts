@@ -332,12 +332,14 @@ test('V6h 原来的会话接不上：点选项不发到新会话，题还在', a
   expect(L.fake.read().filter((x) => x.类 === '开会话')).toHaveLength(0)
 })
 
-test('C2 记住、进度：对话里有「记住了」，档案里多一条记忆；C5 停下', async () => {
-  L = await launch()
+test('C2 写长期页、进度：资料可见，对话无额外回执；C5 停下', async () => {
+  const folder = tmp('memory')
+  L = await launch({ root: folder, env: { FAKE_LONG_PAGE: path.join(folder, '员工/演练员工/记忆/长期要记的.md') } })
   const { page, root } = L
   await demo(page)
-  await say(page, '记住一下')
-  await expect(page.locator('.mem').last()).toHaveText('记住了：老板喜欢短句')
+  await say(page, '演练写偏好')
+  await expect(page.locator('.say').last()).toHaveText('好的。')
+  await expect(page.locator('.mem')).toHaveCount(0)
   await page.locator('.pill').click()
   await expect(page.getByRole('complementary', { name: '员工资料' })).toContainText('老板喜欢短句')
   await page.locator('.pill').click()

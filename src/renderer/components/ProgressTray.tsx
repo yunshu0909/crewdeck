@@ -64,15 +64,22 @@ export function useTaskTray(api: CrewdeckApi, sel: string | undefined, selNow: R
   return { trays, setTrays, activeTask, setSelectedTask, onCommand }
 }
 
-export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
+export function ProgressTray({ tasks, daily, selected, onSelect, onOpen }: {
   tasks: TrayTask[]
+  daily?: TrayView['日报']
   selected?: number
   onSelect: (id?: number) => void
   onOpen: (href: string) => void
 }) {
   const [收起, set收起] = useState(false)
   const now = useClock()
-  if (!tasks.length) return null
+  const report = daily && <div className="daily-tray" role="status">
+    <div className="daily-row"><span className="daily-dot" />
+      <span>{daily.补写 ? '在补写昨天的日报' : '在写昨天的日报'}</span>
+      <span className="daily-time">{daily.名字} · {daily.时间} {daily.补写 ? '开机后' : '开始'}</span>
+    </div>
+  </div>
+  if (!tasks.length) return report ?? null
   // 主进程已经按「等你回答、卡住、被打断、在做、等员工定、排着、做完」排好，界面不再另排一套
   const sorted = tasks
   const 数 = (s: TrayStatus) => sorted.filter((t) => !t.网络提示 && t.状态 === s && !(t.命令 && s === '被打断')).length
@@ -89,6 +96,7 @@ export function ProgressTray({ tasks, selected, onSelect, onOpen }: {
   ].filter(Boolean)
   return (
     <section className={`tray${收起 ? ' collapsed' : ''}`} aria-label="手上的活">
+      {report}
       <div className="tray-head">
         <div className="tray-head-left">
           <span className="tray-title">{`手上的活（${sorted.length} 件）`}</span>

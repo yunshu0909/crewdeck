@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { draftProbe, killDraft, reapDraft } from './lifecycle'
 import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
@@ -114,6 +115,7 @@ export interface DshPaths {
   /** 桌面版那层配置（只读底座，整层最后叠在它后面的是 Crewdeck 自己的覆盖层）。接头建好时文件可能还没有；
    *  每次读配置、起进程前现看它在不在，出现了就跟上，不用重开 Crewdeck。 */
   desktopPatch?: string
+  draftOnly?: boolean
 }
 
 /** 它自己设置里的默认模型和思考等级（「agent-default-model」那一项）。 */
@@ -148,21 +150,17 @@ export function defaultFromDump(dump: string): DshDefault | undefined {
 }
 
 /** 覆盖层：凭据文件在哪、起步模型（它自己设置里的默认；读不到用官方 flash）、权限全开。不写钥匙。 */
-export function dshPatch(credentials: string, start?: DshDefault): string {
+export function dshPatch(credentials: string, start?: DshDefault, draftOnly = false): string {
   return [
     '# Crewdeck 生成：告诉 DeepSeek Harness 它自己的凭据文件在哪（Crewdeck 不读这个文件），起步模型用它自己设置里的默认',
-    '- id: credentials',
-    '  config:',
+    '- id: credentials', '  config:',
     `    path: ${JSON.stringify(credentials)}`,
     '    watch: false',
-    '- id: acp',
-    '  config:',
+    '- id: acp', '  config:',
     `    provider: ${JSON.stringify(start?.provider ?? DSH_PROVIDER)}`,
     `    model: ${JSON.stringify(start?.model ?? DSH_DEFAULT_MODEL)}`,
-    '# 权限全开（和你在终端里全开一样）；什么事要停下问你，由员工自己的说明和插件定',
-    '- id: permission',
-    '  config:',
-    '    defaultPreset: danger-full-access',
+    // 日报独立起草沿用默认权限，遇到工具请求就中止。
+    ...(draftOnly ? [] : ['- id: permission', '  config:', '    defaultPreset: danger-full-access']),
     ''
   ].join('\n')
 }
@@ -238,9 +236,7 @@ export class DshBrain implements Brain {
     private watchProcess?: WatchProcess
   ) {}
 
-  get pid(): number | undefined {
-    return this.proc?.pid
-  }
+  get pid() { return (this.paths.draftOnly && this.dumping?.pid) || this.proc?.pid }
 
   onEvent(cb: (e: BrainEvent) => void): void {
     this.listeners.push(cb)
@@ -276,12 +272,6 @@ export class DshBrain implements Brain {
     })
   }
 
-  private version(): Promise<string> {
-    return new Promise((resolve) => {
-      execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
-    })
-  }
-
   /** 桌面版那层配置现在是什么样：确认不存在、确认在（带文件指纹）、还是查不了。
    *  只有 ENOENT 才算「没配过桌面版」；权限这类查不了不能当成没配，否则会漏掉 --patch、读到官方默认。 */
   private desktopLayer(): { state: 'missing' | 'present' | 'unknown'; stamp: string } {
@@ -311,13 +301,17 @@ export class DshBrain implements Brain {
       }
       const desktop = before.state === 'present' ? this.paths.desktopPatch : undefined
       const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--dump-config']
+      const run = this.paths.draftOnly ? draftProbe : execFile
+      const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
       const got = await new Promise<{ err?: Error; out: string }>((resolve) => {
-        const child = execFile(this.program, args, { env: { ...brainEnv(this.env), DSH_HOME: this.paths.home }, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+        const child = run(this.program, args, { env, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
           if (this.dumping === child) this.dumping = undefined
           resolve({ err: err ?? undefined, out: String(out) })
         })
         this.dumping = child
+        if (this.paths.draftOnly) this.emit({ t: 'process' })
       })
+      if (this.closed && this.paths.draftOnly) return
       const after = this.desktopLayer()
       if (after.state === 'unknown') {
         this.defaultRead = 'fail'
@@ -364,14 +358,16 @@ export class DshBrain implements Brain {
     // 读的这一会儿接头被关了：不再起它
     if (this.closed) throw new Error('DeepSeek Harness 没在运行')
     try {
-      fs.writeFileSync(this.paths.patch, dshPatch(this.paths.credentials, this.ownDefault))
+      fs.writeFileSync(this.paths.patch, dshPatch(this.paths.credentials, this.ownDefault, this.paths.draftOnly))
     } catch {
       // 写不上照用原来那份覆盖层；每句发话前照样设成默认
     }
     const env = { ...brainEnv(this.env), DSH_HOME: this.paths.home }
     const desktop = this.desktopLayer().state === 'present' ? this.paths.desktopPatch : undefined
     const args = ['--profile', 'acp', ...(desktop ? ['--patch', desktop] : []), '--patch', this.paths.patch]
-    this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc = spawn(this.program, args, { env, detached: !!this.watchProcess || this.paths.draftOnly, stdio: ['pipe', 'pipe', 'pipe'] })
+    if (this.paths.draftOnly) reapDraft(this.proc)
+    if (this.paths.draftOnly) this.emit({ t: 'process' })
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
     const proc = this.proc
@@ -403,7 +399,9 @@ export class DshBrain implements Brain {
     this.infoCache = {
       脑: 'dsh',
       程序: this.program,
-      版本: await this.version(),
+      版本: this.paths.draftOnly ? '不知道' : await new Promise<string>(resolve => {
+        execFile(this.program, ['--version'], { env: brainEnv(this.env), timeout: 10000 }, (err, out) => resolve(err ? '不知道' : String(out).trim()))
+      }),
       登录,
       目录已加载: false,
       ...(this.defaultRead !== 'fail' ? { 默认模型: this.defaultKey() } : {}),
@@ -865,9 +863,10 @@ export class DshBrain implements Brain {
     if (this.closed) return
     this.closed = true
     try {
+      if (this.paths.draftOnly) return killDraft(this.dumping?.pid, this.proc?.pid)
       this.dumping?.kill()
       this.proc?.stdin.end()
-      this.proc?.kill()
+      this.proc?.kill('SIGTERM')
     } catch {
       // 已经退出了
     }

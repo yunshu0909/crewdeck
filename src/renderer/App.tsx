@@ -943,7 +943,7 @@ export function App() {
                 )}
                 <ProgressTray
                   key={`tray-${summary.id}`}
-                  tasks={trays[summary.id]?.任务 ?? []}
+                  tasks={trays[summary.id]?.任务 ?? []} daily={trays[summary.id]?.日报}
                   selected={activeTask?.编号}
                   onSelect={(id) => {
                     if (id === undefined) return setSelectedTask(undefined)
@@ -1110,7 +1110,7 @@ export function App() {
             key={summary.id}
             brain={rt?.现在 ?? summary.当前大脑 ?? summary.主脑}
             onAskChief={() => askChief(`给${emps.find(e => e.id === summary.分身?.本人)?.名字 ?? summary.名字}加减技能：`)}
-            detail={detail} face={summary}
+            detail={detail} face={summary} writingDaily={!!trays[summary.id]?.日报}
             clones={profileClones}
             openingClone={openingClone}
             onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}

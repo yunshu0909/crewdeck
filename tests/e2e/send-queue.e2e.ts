@@ -48,7 +48,7 @@ test('先排的被新问题冻住，看到问题后打的回答在收轮后送�
   await expect(queue).toHaveCount(0)
 })
 
-test('强退后保留待人工处理的附件和话，切回同一个员工可手动送出', async () => {
+test('强退后保留附件和话，重开自动按序送出', async () => {
   const { app, page, root, state, fake } = await start()
   const queue = page.getByLabel('待发消息')
   await say(page, '准备排队问话')
@@ -72,12 +72,10 @@ test('强退后保留待人工处理的附件和话，切回同一个员工可�
   const reopened = opened.page
   await reopened.locator('.row[data-emp="甲"]').click()
   const restored = reopened.getByLabel('待发消息')
-  await expect(restored.getByText('还没发', { exact: true })).toHaveCount(2)
-  expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(1)
-  expect(opened.fake.read().filter((row) => row.类 === '一轮')).toHaveLength(0)
-  await restored.getByRole('button', { name: '发出去' }).first().click()
-  await expect(reopened.locator('.me').last()).toContainText('排队稿子.txt')
-  await restored.getByRole('button', { name: '撤回' }).click()
+  await expect(reopened.locator('.say').last()).toHaveText('收到：再补一句')
+  await expect(reopened.locator('.me').nth(-2)).toContainText('排队稿子.txt')
+  await expect(reopened.locator('.me').last()).toContainText('再补一句')
   await expect(restored).toHaveCount(0)
-  await expect(reopened.locator('.me').filter({ hasText: '再补一句' })).toHaveCount(0)
+  expect(fake.read().filter((row) => row.类 === '一轮')).toHaveLength(1)
+  expect(opened.fake.read().filter((row) => row.类 === '一轮')).toHaveLength(2)
 })

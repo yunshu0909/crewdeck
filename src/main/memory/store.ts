@@ -55,15 +55,6 @@ export function listMemory(dir: string, limit = 10): MemoryItem[] {
   return memoryIndex(dir).slice(-limit).map(({ 文件, 时间, 一句话 }) => ({ 文件, 时间, 一句话 }))
 }
 
-export function memorySince(dir: string, after: string, source: string): { cursor: string; lines: string[] } | undefined {
-  const index = memoryIndex(dir)
-  const newer = index.slice(index.findIndex((item) => item.文件 === after) + 1)
-  const last = newer.at(-1)
-  if (!last) return undefined
-  const lines = newer.filter((item) => item.source !== source).slice(-20).map((item) => item.一句话)
-  return { cursor: last.文件, lines }
-}
-
 export function addWorkNote(dir: string, text: string, now: Date = new Date()): void {
   const one = redact(text).trim().replace(/\s+/g, ' ')
   if (!one) return

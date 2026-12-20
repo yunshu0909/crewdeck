@@ -30,6 +30,8 @@ type NativeSettings = {
   applied?: { model?: string; effort?: string }
 }
 const SETTINGS_WAIT_MS = 6000
+// 官方首个设置请求包含 CLI 冷启动（本机实测 7.4–10.2 秒），每次留 15 秒。
+const OFFICIAL_SETTINGS_WAIT_MS = 15000
 // 首次核对还包括 CLI 冷启动（本机约 7–11 秒），留出余量且早于升级流程的 30 秒上限。
 const PROVIDER_START_WAIT_MS = 25000
 class ControlTimeout extends Error {}
@@ -136,7 +138,7 @@ export class ClaudeBrain implements Brain {
 
   private run(args: string[]): Promise<string | undefined> {
     return new Promise((resolve) => {
-      const p = execFile(this.program, args, { env: brainEnv(this.env), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
+      const p = execFile(this.program, args, { env: brainEnv(this.env, 'claude'), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
       this.watchProcess?.(p.pid, false)
     })
   }
@@ -290,10 +292,10 @@ export class ClaudeBrain implements Brain {
 
   /** 第三方会话的启动环境：只由预设构造，官方会话仍是原来的 brainEnv。 */
   private spawnEnv(): NodeJS.ProcessEnv {
-    if (!this.providerId) return brainEnv(this.env)
+    if (!this.providerId) return brainEnv(this.env, 'claude')
     const preset = PRESETS[this.providerId]
     if (!this.providerKey || !this.providerModelInfo) throw new ProviderRefused('这家的 Key 或模型读不出，没启动')
-    return markProviderManaged(thirdPartyEnv(brainEnv(this.env), preset, this.providerModelInfo, this.providerKey, { modelName: this.providerModelName, configDir: path.join(this.store!.home, 'claude-home'), effort: this.providerEffort }))
+    return markProviderManaged(thirdPartyEnv(brainEnv(this.env, 'claude'), preset, this.providerModelInfo, this.providerKey, { modelName: this.providerModelName, configDir: path.join(this.store!.home, 'claude-home'), effort: this.providerEffort }))
   }
 
   private spawnWith(args: string[]): ChildProcessWithoutNullStreams {
@@ -456,7 +458,7 @@ export class ClaudeBrain implements Brain {
     const p = spawn(this.program, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
       '--verbose', '--no-session-persistence', '--model', model
-    ], { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })
+    ], { detached: !!this.watchProcess, cwd: this.cwd, env: brainEnv(this.env, 'claude'), timeout: SETTINGS_WAIT_MS, stdio: ['pipe', 'pipe', 'ignore'] })
     this.watchProcess?.(p.pid, true)
     let stop: (() => void) | undefined
     const id = crypto.randomUUID()
@@ -561,9 +563,20 @@ export class ClaudeBrain implements Brain {
     }
     this.initialPick = undefined
     if (!this.nativeModel && !this.resumed && !pick.模型 && !pick.思考) return
+    // 每轮只补一次超时的读设置或定值请求。control 换新编号，迟到的回执不会放行本轮。
+    let retried = false
+    const setting = async (request: Json) => {
+      try {
+        return await this.control(request, OFFICIAL_SETTINGS_WAIT_MS)
+      } catch (error) {
+        if (!(error instanceof ControlTimeout) || retried || stopped() || this.closed || this.exited) throw error
+        retried = true
+        return this.control(request, OFFICIAL_SETTINGS_WAIT_MS)
+      }
+    }
     try {
       if (!this.nativeModel) {
-        const before = await this.control({ subtype: 'get_settings' }) as NativeSettings
+        const before = await setting({ subtype: 'get_settings' }) as NativeSettings
         if (!before.effective || !before.applied?.model) throw new Error('Claude Code 没有返回当前工作目录的设置')
         this.nativeModel = (this.resumed ? before.effective.model : before.applied.model) ?? 'default'
         this.nativeEfforts.set(before.applied.model, before.applied.effort ?? null)
@@ -575,9 +588,9 @@ export class ClaudeBrain implements Brain {
       if (modelChanged) {
         // 即使用户在等待应答时停下，Claude 也可能已换过模型。
         this.applied = undefined
-        await this.control({ subtype: 'set_model', model })
+        await setting({ subtype: 'set_model', model })
         if (stopped()) return
-        const changed = await this.control({ subtype: 'get_settings' }) as NativeSettings
+        const changed = await setting({ subtype: 'get_settings' }) as NativeSettings
         if (!changed.applied?.model) throw new Error('Claude Code 没有确认已切换模型')
         if (!this.effortOverridden) this.nativeEfforts.set(changed.applied.model, changed.applied.effort ?? null)
         this.publishModel(changed.applied.model)
@@ -590,7 +603,7 @@ export class ClaudeBrain implements Brain {
       }
       if ((pick.思考 || this.effortOverridden) && (modelChanged || this.applied?.effort !== effort)) {
         this.effortOverridden = true
-        await this.control({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } })
+        await setting({ subtype: 'apply_flag_settings', settings: { effortLevel: effort } })
       }
       this.applied = { model, effort }
     } catch (e) {

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { AttachFile } from '../../src/main/brains/attach'
 import { SendRejected, type Brain, type BrainEvent, type BrainInfo, type SendReceipt } from '../../src/main/brains/types'
 import { choiceState } from '../../src/shared/choice'
@@ -137,12 +137,14 @@ it('重开按消息编号对账，未确认只可撤回，同名新员工拿不�
   saved.begin(delivered)
   appendEntry(dir, '你', '已经送到', undefined, { 消息ID: delivered.id })
   saved.enqueue('不知是否送到', paste, 1)
-  const unknown = saved.next()!
+  const unknown = saved.get(saved.snapshot()[1]!.id)
   saved.begin(unknown)
-  saved.enqueue('重开手动发', paste, 1)
+  saved.enqueue('队首撤回后自动发', paste, 1)
 
-  expect(queue().map((m) => [m.文字, m.状态, m.可发])).toEqual([
-    ['不知是否送到', '还没发', false], ['重开手动发', '还没发', true]
+  await r.startup()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(queue().map((m) => [m.文字, m.状态, m.可发, m.原因])).toEqual([
+    ['不知是否送到', '还没发', false, '送达未确认'], ['队首撤回后自动发', '排队中', false, undefined]
   ])
   expect(brain.messages).toEqual([])
   await expect(r.queueAction('甲', unknown.id, 'send')).rejects.toThrow('不能手动发出')
@@ -151,10 +153,10 @@ it('重开按消息编号对账，未确认只可撤回，同名新员工拿不�
   const savedDir = path.join(folder, fs.readdirSync(folder)[0]!)
   expect(fs.existsSync(path.join(savedDir, unknown.id))).toBe(false)
 
-  await r.queueAction('甲', queue()[0]!.id, 'send')
+  await until(() => brain.messages.length === 1 && queue().length === 0)
   const deliveredPaste = brain.messages[0]!.files![0]!
   expect(fs.readFileSync(deliveredPaste.路径).toString('base64')).toBe('iVBORw0KGgo=')
-  expect(readLog(dir).entries.find((e) => e.内容 === '重开手动发')?.附件?.[0]).toMatchObject({ 在文件夹里: true })
+  expect(readLog(dir).entries.find((e) => e.内容 === '队首撤回后自动发')?.附件?.[0]).toMatchObject({ 在文件夹里: true })
   await r.submit('甲', '旧员工的话')
   fs.renameSync(dir, path.join(place.root, '旧员工'))
   writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目' }))
@@ -219,7 +221,6 @@ it('#106 排队的话记下当时发给谁：重开读回还在；换了接收�
 
 it('离线消息重开后按序接续，发送过但没回执的那条仍要确认', async () => {
   const { connectivity } = await import('../../src/main/connectivity')
-  const { vi } = await import('vitest')
   const { r, place, dir, brain } = setup()
   const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
   try {
@@ -243,4 +244,166 @@ it('离线消息重开后按序接续，发送过但没回执的那条仍要确�
     q.begin(q.next()!)
     expect(new SendQueue(place.state, dir, employeeIdentity(dir)).next()).toBeUndefined()
   } finally { blocked.mockRestore() }
+})
+
+it.each(['上一句没发成', '被你停下', '有新问题等你回答'])('重开保留队首原因「%s」，后面不抢发', async reason => {
+  const { r, place, dir, brain, queue } = setup()
+  const q = new SendQueue(place.state, dir, employeeIdentity(dir))
+  q.enqueue('受阻', [], 0)
+  q.freeze(Infinity, reason)
+  q.enqueue('后一句', [], 1)
+  expect(new SendQueue(place.state, dir, employeeIdentity(dir)).next()).toBeUndefined()
+  await r.startup()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(brain.messages).toHaveLength(0)
+  expect(queue()).toMatchObject([{ 原因: reason, 可发: true }, { 状态: '排队中' }])
+  await r.queueAction('甲', queue()[0]!.id, 'send')
+  brain.finish()
+  await until(() => brain.messages.length === 2)
+  expect(brain.messages.map(x => x.text)).toEqual(['受阻', '后一句'])
+})
+
+it('点停下不等大脑回执，立即退出也不会自动发', async () => {
+  const { r, place, brain, queue } = setup()
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '先等我确认')
+  await r.submit('甲', '也等我确认')
+  vi.spyOn(brain, 'interrupt').mockResolvedValue()
+  await r.stop('甲')
+  await r.shutdown()
+  const next = relay = new Relay(place, () => brain, () => {})
+  await next.startup()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(queue()).toMatchObject([{ 原因: '被你停下', 可发: true }, { 原因: '被你停下', 可发: false }])
+  await expect(next.queueAction('甲', queue()[1]!.id, 'send')).rejects.toThrow('不能手动发出')
+  expect(brain.messages.map(x => x.text)).toEqual(['当前轮'])
+})
+
+it.each(['被你停下', '有新问题等你回答', '上一句没发成', '送达未确认'])('重开后只剩「%s」的旧话，新话直发，旧话原样保留', async reason => {
+  const { r, place, dir, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  saved.enqueue('旧话', [], 0)
+  if (reason === '送达未确认') saved.begin(saved.next()!)
+  else if (reason === '有新问题等你回答') saved.questionEnded(1)
+  else saved.freeze(Infinity, reason)
+  await r.startup()
+  const before = queue()
+  expect(before).toMatchObject([{ 文字: '旧话', 原因: reason, 可发: reason !== '送达未确认' }])
+  expect(await r.submit('甲', '新打的话')).toHaveProperty('已送')
+  brain.finish()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(brain.messages.map(m => m.text)).toEqual(['新打的话'])
+  expect(queue()).toEqual(before)
+})
+
+it('撤回最后一句待自动发的话后，只剩停着的旧话，新话直发', async () => {
+  const { r, place, dir, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  saved.enqueue('第一句', [], 0)
+  saved.enqueue('第二句', [], 0)
+  saved.freeze(Infinity, '被你停下')
+  saved.enqueue('待自动发', [], 1)
+  await r.startup()
+  await r.queueAction('甲', queue()[2]!.id, 'withdraw')
+  expect(await r.submit('甲', '另做这件')).toHaveProperty('已送')
+  expect(brain.messages.map(m => m.text)).toEqual(['另做这件'])
+  expect(queue().map(m => [m.文字, m.原因])).toEqual([['第一句', '被你停下'], ['第二句', '被你停下']])
+})
+
+it('重开后员工空闲但队首受阻，新话排到第二句之后，处理队首再按序发', async () => {
+  const { r, place, dir, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  saved.enqueue('第一句受阻', [], 0)
+  saved.freeze(Infinity, '被你停下')
+  saved.enqueue('第二句排队中', [], 1)
+  await r.startup()
+  expect(r.status('甲')).toBe('空闲')
+  expect(await r.submit('甲', '第三句新话')).toEqual({ 已入队: true })
+  expect(brain.messages).toEqual([])
+  const order = ['第一句受阻', '第二句排队中', '第三句新话']
+  expect(queue().map(m => m.文字)).toEqual(order)
+  await r.queueAction('甲', queue()[0]!.id, 'send')
+  brain.finish()
+  await until(() => queue().length === 1)
+  brain.finish()
+  await until(() => queue().length === 0)
+  expect(brain.messages.map(m => m.text)).toEqual(order)
+})
+
+it('重开撤回第一句后，新队首仍受阻就不跳到后一句', async () => {
+  const { r, place, dir, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  saved.enqueue('撤回我', [], 0)
+  saved.enqueue('仍要等', [], 0)
+  saved.freeze(Infinity, '被你停下')
+  saved.enqueue('最后一句', [], 1)
+  await r.startup()
+  await r.queueAction('甲', queue()[0]!.id, 'withdraw')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(brain.messages).toEqual([])
+  expect(queue()).toMatchObject([{ 文字: '仍要等', 原因: '被你停下' }, { 文字: '最后一句', 状态: '排队中' }])
+  await r.queueAction('甲', queue()[0]!.id, 'withdraw')
+  await until(() => queue().length === 0)
+  expect(brain.messages.map(m => m.text)).toEqual(['最后一句'])
+})
+
+it('本次打开撤回后新队首仍受阻，重新联网也不能跳过', async () => {
+  const { connectivity } = await import('../../src/main/connectivity')
+  const { r, brain, queue } = setup()
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '撤回我')
+  await r.submit('甲', '仍要等')
+  await r.stop('甲')
+  const blocked = vi.spyOn(connectivity, 'blocked', 'get').mockReturnValue(true)
+  try {
+    await r.submit('甲', '联网后再发')
+    await r.queueAction('甲', queue()[0]!.id, 'withdraw')
+  } finally { blocked.mockRestore() }
+  r.networkChanged()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(brain.messages.map(m => m.text)).toEqual(['当前轮'])
+  await r.queueAction('甲', queue()[0]!.id, 'withdraw')
+  await until(() => queue().length === 0)
+  expect(brain.messages.map(m => m.text)).toEqual(['当前轮', '联网后再发'])
+})
+
+it('重开后自动送出第一句，员工这时才提问，本次打的回答照发', async () => {
+  const { r, place, dir, brain, queue } = setup()
+  const saved = new SendQueue(place.state, dir, employeeIdentity(dir))
+  saved.enqueue('帮我选', [], 0)
+  saved.enqueue('还有一件', [], 0)
+  await r.startup()
+  await until(() => queue().length === 1)
+  brain.say('用 A 还是 B？')
+  brain.finish()
+  expect(await r.submit('甲', '用 B')).toHaveProperty('已送')
+  expect(brain.messages.map(m => m.text)).toEqual(['帮我选', '用 B'])
+  expect(queue()).toMatchObject([{ 文字: '还有一件', 原因: '有新问题等你回答' }])
+})
+
+it.each(['收轮前', '收轮后'])('本次打开看到提问，%s打的回答照发，先排的话仍等确认', async when => {
+  const { r, brain, queue } = setup()
+  await r.submit('甲', '帮我选')
+  await r.submit('甲', '还有一件')
+  brain.say('用 A 还是 B？')
+  if (when === '收轮前') {
+    expect(await r.submit('甲', '用 A')).toEqual({ 已入队: true })
+    brain.finish()
+  } else {
+    brain.finish()
+    expect(await r.submit('甲', '用 A')).toHaveProperty('已送')
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  expect(brain.messages.map(m => m.text)).toEqual(['帮我选', '用 A'])
+  expect(queue()).toMatchObject([{ 文字: '还有一件', 原因: '有新问题等你回答' }])
+})
+
+it('本次打开停下公开轮后新话直发，停下前排的话仍等确认', async () => {
+  const { r, brain, queue } = setup()
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '先等我确认')
+  await r.stop('甲')
+  expect(await r.submit('甲', '改做这件')).toHaveProperty('已送')
+  expect(brain.messages.map(m => m.text)).toEqual(['当前轮', '改做这件'])
+  expect(queue()).toMatchObject([{ 文字: '先等我确认', 原因: '被你停下' }])
 })

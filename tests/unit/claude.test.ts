@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, onTestFailed } from 'vitest'
+import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import { ClaudeBrain } from '../../src/main/brains/claude'
 import { forgetLogin } from '../../src/main/brains/wait'
 import type { BrainEvent } from '../../src/main/brains/types'
@@ -42,7 +42,7 @@ const ends = (ev: BrainEvent[]) => ev.filter((e): e is Extract<BrainEvent, { t: 
 
 describe('Claude Code 接头（假程序）', () => {
   it('C1 程序、版本、订阅；起它权限全开、要问的走标准输入输出、新会话由 Crewdeck 定编号；钥匙和它自己会话的变量不带；不读邮箱', async () => {
-    const { f, info, s } = await boot()
+    const { f, info, s } = await boot({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0' })
     expect(info).toMatchObject({ 脑: 'claude', 程序: FAKE_CLAUDE, 计费: '订阅' })
     expect(info.版本).toContain('2.1.999')
     expect(info.登录).toMatch(/claude\.ai/)
@@ -54,6 +54,7 @@ describe('Claude Code 接头（假程序）', () => {
     expect(args).toEqual(expect.arrayContaining(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio']))
     expect(args[args.indexOf('--session-id') + 1]).toBe(s.sessionId)
     expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('你是演练员工')
+    expect(start.禁后台).toBe('1')
     const env = start.环境 as string[]
     expect(env).not.toContain('ANTHROPIC_API_KEY')
     expect(env).not.toContain('CLAUDECODE')
@@ -359,6 +360,46 @@ describe('0.6 权限全开', () => {
 })
 
 describe('0.6 模型和思考等级', () => {
+  it('官方设置首次超时只补一次，按原选项发一句；明确拒绝不重试', async () => {
+    const { f, events } = await boot({ FAKE_CLAUDE_EARLY_INIT: '1', FAKE_CLAUDE_FIRST_SETTINGS_MS: '60000', FAKE_CLAUDE_REJECT_EFFORT: 'max' })
+    const pick = { 模型: 'opus', 思考: 'high' }
+    vi.useFakeTimers()
+    try {
+      const ready = brain!.setTurnSettings(pick, () => false)
+      vi.advanceTimersByTime(15000)
+      await ready
+    } finally {
+      vi.useRealTimers()
+    }
+    await brain!.send('核对一次')
+    await until(() => ends(events).length === 1)
+    expect(f.read().filter(l => l.类 === '一轮')).toEqual([expect.objectContaining(pick)])
+    await expect(brain!.setTurnSettings({ ...pick, 思考: 'max' }, () => false)).rejects.toThrow('effort rejected')
+    expect(f.read().filter(l => (l.请求 as { settings?: { effortLevel?: string } })?.settings?.effortLevel === 'max')).toHaveLength(1)
+  })
+
+  it('官方设置连续两次超时才报错，下一轮仍可重试，停下不补发', async () => {
+    const { f } = await boot({ FAKE_CLAUDE_EARLY_INIT: '1', FAKE_CLAUDE_INIT_DELAY: '60000' })
+    const reads = () => f.read().filter(l => l.类 === '预热读设置').length
+    for (const stop of [false, false, true]) {
+      const before = reads()
+      let stopped = false
+      vi.useFakeTimers()
+      try {
+        const ready = brain!.setTurnSettings({ 模型: 'opus' }, () => stopped)
+        const result = stop ? expect(ready).resolves.toBeUndefined() : expect(ready).rejects.toThrow('设置等待超时')
+        stopped = stop
+        await vi.advanceTimersByTimeAsync(30000)
+        await result
+      } finally {
+        vi.useRealTimers()
+      }
+      await until(() => reads() >= before + (stop ? 1 : 2))
+      expect(reads() - before).toBe(stop ? 1 : 2)
+    }
+    expect(f.read().some(l => l.类 === '一轮')).toBe(false)
+  })
+
   it('M1 明确选择在第一句前交给会话；没选照它自己的设置', async () => {
     const f = fakeEnv({ FAKE_CLAUDE_SESSIONS: path.join(fakeEnvDir(), 'sessions') })
     brain = new ClaudeBrain(FAKE_CLAUDE, f.env)

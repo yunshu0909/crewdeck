@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { killDraft, reapDraft } from './lifecycle'
 import { readProtocolLines } from '../lines'
 import { version as crewdeckVersion } from '../../../package.json'
 import { redactOutput } from '../conversation/redact'
@@ -62,6 +63,7 @@ export interface AgyOptions {
   usage: string
   /** 员工自己的文件夹（说明、方法、记忆、派活稿都在这里）：用官方的 --add-dir 加进它的工作区，读这些不用每次弹卡。 */
   dirs?: string[]
+  draftOnly?: boolean
   /** agy 新会话自带的模型、等级记在这里（Crewdeck 状态目录）：重开后只接旧会话、没开新会话时，「照它自己的设置」也设得回去。 */
   defaultsFile?: string
   /** 开会话、接会话最多等多久（毫秒，测试用；不写是 60 秒）。 */
@@ -169,8 +171,12 @@ export class AgyBrain implements Brain {
   async open(): Promise<BrainInfo> {
     if (this.infoCache && this.proc) return this.infoCache
     // 和另外三家一样权限全开：主对话、后台帮手都带官方的全开参数，要不要停下问由员工按说明自己判断
-    const args = ['acp', ...(this.opts.dirs ?? []).flatMap((d) => ['--add-dir', d]), '--dangerously-skip-permissions']
-    this.proc = spawn(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess, stdio: ['pipe', 'pipe', 'pipe'] })
+    const args = this.opts.draftOnly ? ['acp'] : ['acp', ...(this.opts.dirs ?? []).flatMap((d) => ['--add-dir', d]), '--dangerously-skip-permissions']
+    this.proc = spawn(this.program, args, { env: agyEnv(this.env), detached: !!this.watchProcess || this.opts.draftOnly, stdio: ['pipe', 'pipe', 'pipe'] })
+    if (this.opts.draftOnly) {
+      reapDraft(this.proc)
+      this.emit({ t: 'process' })
+    }
     this.watchProcess?.(this.proc.pid, true)
     this.proc.stderr.on('data', () => undefined)
     const proc = this.proc
@@ -611,8 +617,9 @@ export class AgyBrain implements Brain {
     if (this.closed) return
     this.closed = true
     try {
+      if (this.opts.draftOnly) return killDraft(this.proc?.pid)
       this.proc?.stdin.end()
-      this.proc?.kill()
+      this.proc?.kill('SIGTERM')
     } catch {
       // 已经退出了
     }

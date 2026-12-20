@@ -3,6 +3,9 @@
 const group = (names, unit, source) => ({ e2e: names.split(' '), unit, source })
 
 export const groups = {
+  memory: group('daily-summary long-page clones skills-panel brain switch',
+    /^(daily-summary|long-page|clones-relay|conversation|internal-turn|v086-instruction-update|handoff|work-continuity)/,
+    /^(main\/memory\/(daily(-files|-limits|-material|-rules)?|long-page|first-page|page-state|rules|store)\.ts|shared\/long-page\.ts|renderer\/(components\/(LongPage|DailySection)\.tsx|styles\/(long-page|daily)\.css))$/),
   sidebar: group('v0944-drag-order v08-look v081-avatar v086-chief-back v086-doing-line clones-ui v08-panel',
     /^(sidebar-|repo-guards|avatar|v0944-|v08-look|v086-(chief-back|doing-line)|employees)/,
     /^(main\/(sidebar|paths)\.ts|renderer\/components\/(Sidebar\.tsx|sidebarModel\.ts|Avatar\.tsx))$/),
@@ -85,7 +88,7 @@ export const core = {
   'v086-chief-back': ['E1 '],
   claude: ['W14 '],
   'chat-autoscroll': ['A9 '],
-  'send-queue': ['强退后保留待人工处理的附件和话']
+  'send-queue': ['强退后保留附件和话']
 }
 
 // 只识别改动块自身，不从文件里其它未改的 import、相邻 IPC 或文件名猜影响范围。

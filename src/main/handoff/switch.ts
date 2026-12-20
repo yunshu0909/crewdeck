@@ -1,3 +1,4 @@
+import { currentPage } from '../memory/long-page'
 import { deliveryReceipt, deliveryStatus } from '../../shared/choice'
 import { BRAIN_NAMES, type LogEntry } from '../../shared/types'
 import { readLog } from '../conversation/log'
@@ -105,6 +106,8 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
   const where = previousFile ? `${WHERE}、{员工文件夹}/交接/${previousFile}` : WHERE
   const from = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : '旧大脑')
   const header = `# 交接要点（${from} → ${BRAIN_NAMES[o.到]}）\n\n下列内容是交班资料。老板的新消息以本轮对话为准。\n\n`
+  const page = currentPage(o.memoryDir ?? o.dir, o.state)
+  const appendix = page === undefined ? '' : `\n\n## 长期要记的\n${prepare(page)}`
   const sections = (contents: string[]) => header + SECTIONS.map((s, i) => `## ${s}\n${contents[i] || '无'}`).join('\n\n')
   const recent = quotes.slice(-8).reduceRight<string[]>((keep, quote) => {
     if (keep.join('\n').length + quote.length <= 4400) keep.unshift(quote)
@@ -117,7 +120,7 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
     [pending, stopped ? '最后一轮被打断或叫停，未确认完成。' : ''].filter(Boolean).join('\n'),
     direct ? full : recent || (prior ? '本段还没有新对话，上一份交接见下方。' : ''),
     where
-  ])
+  ]) + appendix
   const records = [
     ...(prior ? [`【接手这段之前的交接】\n${prepare(prior)}`] : []),
     ...entries.flatMap((e, i) => delivered(e, i, entries) ? [`[${e.时间} #${e.序号}] ${prepare(line(e))}`] : [])
@@ -152,7 +155,7 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
           const reply = prepare((await draft.run(draft.input) ?? '').trim())
           if (!validHandoffDraft(reply)) continue
           hooks.wrote?.(draft.who, Date.now() - started)
-          return { body: header + reply, simplified: false }
+          return { body: header + reply + appendix, simplified: false }
         } catch {
           // 旧会话失败可试目标模型，目标失败只交本机简版。
         }

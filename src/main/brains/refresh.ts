@@ -66,7 +66,7 @@ export class BrainRefresh {
     const cli = this.cli(id)
     if (!cli || this.known.get(id)?.stamp === cli.stamp) return
     const probe = new Promise<void>((resolve) => {
-      execFile(cli.program, ['--version'], { env: brainEnv(), timeout: 10000, maxBuffer: 16384 }, (error, output) => {
+      execFile(cli.program, ['--version'], { env: brainEnv(process.env, id), timeout: 10000, maxBuffer: 16384 }, (error, output) => {
         if (!error) this.opened(id, cli.stamp, output)
         resolve()
       })

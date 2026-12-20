@@ -95,7 +95,7 @@ export function askClaudeModels(program: string, env: NodeJS.ProcessEnv, cwd: st
     const timer = setTimeout(() => finish(undefined), timeoutMs)
     try {
       p = spawn(program, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence'], {
-        cwd, env: brainEnv(env), stdio: ['pipe', 'pipe', 'ignore']
+        cwd, env: brainEnv(env, 'claude'), stdio: ['pipe', 'pipe', 'ignore']
       })
     } catch {
       finish(undefined)

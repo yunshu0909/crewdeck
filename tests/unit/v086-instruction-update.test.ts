@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CodexBrain } from '../../src/main/brains/codex'
 import { buildInstructions, changedInstructionNotice, fingerprintsOfSections, instructionSections, renderInstructions } from '../../src/main/brains/instructions'
 import { readLog } from '../../src/main/conversation/log'
@@ -8,6 +8,7 @@ import { setPeerAccess } from '../../src/main/service'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { addMemory } from '../../src/main/memory/store'
 import { Relay } from '../../src/main/relay'
+import { TaskScheduler } from '../../src/main/tasks/scheduler'
 import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
@@ -16,7 +17,7 @@ import { goodConfig, tempPlace, writeEmployee } from './helpers'
 let relay: Relay | undefined
 afterEach(() => relay?.shutdown())
 
-function setup(whoami = '我是甲员工。', extraEnv: Record<string, string> = {}) {
+function setup(whoami = '我是甲员工。', extraEnv: Record<string, string> = {}, tasks?: TaskScheduler) {
   const place = tempPlace()
   const f = fakeEnv(extraEnv)
   const dir = writeEmployee(place.root, '甲', goodConfig({ 名字: '甲员工', 工作目录: '{根}/项目' }), whoami)
@@ -25,7 +26,7 @@ function setup(whoami = '我是甲员工。', extraEnv: Record<string, string> =
   const emitted: unknown[] = []
   const open = () => {
     relay?.shutdown()
-    relay = new Relay(place, () => new CodexBrain(FAKE_CODEX, f.env), (_who, e) => emitted.push(e))
+    relay = new Relay(place, () => new CodexBrain(FAKE_CODEX, f.env), (_who, e) => emitted.push(e), { tasks })
   }
   open()
   const turns = () => f.read().filter((l) => l.类 === '一轮').map((l) => String(l.内容))
@@ -49,7 +50,7 @@ const deleteFingerprints = (place: { state: string }) => {
 }
 
 describe('说明变了要在下一句话前说明', () => {
-  it('U1 说明底子没变：例行任务、只准写、记住、进度都还在', () => {
+  it('U1 例行任务、只准写、进度保留，不再教旧的记住写法', () => {
     const text = buildInstructions({
       名字: '甲员工',
       头衔: '试做一件小事',
@@ -62,7 +63,7 @@ describe('说明变了要在下一句话前说明', () => {
     expect(text).toContain('例行任务.md')
     expect(text).toContain('每周一 9:00')
     expect(text).toContain('只准写')
-    expect(text).toContain('记住：')
+    expect(text).not.toContain('记住：')
     expect(text).toContain('进度：')
   })
 
@@ -103,6 +104,38 @@ describe('说明变了要在下一句话前说明', () => {
     expect(s.turns().at(-2)).toMatch(/^第二句/)
     expect(s.turns().at(-2)).toContain('说明有更新')
     expect(s.turns().at(-1)).toBe('第三句')
+  })
+
+  it('D1～D6 接 0.9.36 会话只补一次新版名单和派活全文，不写入老板原话', async () => {
+    const tasks = new TaskScheduler({ ready: () => false, run: vi.fn(), stop: vi.fn() }, { wake: vi.fn(), mark: vi.fn() })
+    const s = setup(undefined, {}, tasks)
+    await s.send('升级前')
+    const start = s.f.read().find(l => l.类 === '开会话')!.参数 as { developerInstructions: string }
+    const sections = start.developerInstructions.split('\n\n')
+    const roster = sections.find(t => t.startsWith('## 帮手名单'))!
+    const dispatch = sections.find(t => t.startsWith('## 派活'))!
+    const file = sessionFile(s.place)
+    const old = JSON.parse(fs.readFileSync(file, 'utf8'))
+    // b3e40a2 开启派活的 codex 员工（/临时/员工/甲、/临时/状态），其余节保留测试目录自己的指纹。
+    old.说明.帮手名单 = 'a22892ad99723b25'
+    old.说明.派活 = '4442a629092bc985'
+    fs.writeFileSync(file, JSON.stringify(old))
+    s.open()
+    // 让假大脑正常作答，避免它把说明里的「长命令」当成演练指令或回显整段说明。
+    const question = '刚才共用的演练暗号是什么？'
+    await s.send(question)
+    const update = s.turns().at(-1)!
+    expect(update).toContain('说明有更新')
+    expect(update).toContain(`【帮手名单】\n${roster}\n\n【派活】\n${dispatch}`)
+    expect(update).toContain('不写进普通记忆')
+    expect(update).toContain('默认自己做')
+    expect(update).not.toContain('【规矩】')
+    s.open()
+    await s.send('下一句')
+    expect(s.turns().at(-1)).toBe('下一句')
+    const log = readLog(s.dir).entries
+    expect(log.filter(e => e.类 === '你').map(e => e.内容)).toEqual(['升级前', question, '下一句'])
+    expect(JSON.stringify(log)).not.toContain('说明有更新')
   })
 
   it('U5 老会话文件没有指纹：一次列出当前全部节，发成功后补上、下次不再带', async () => {

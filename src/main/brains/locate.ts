@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { BrainId } from '../../shared/types'
 
 // 找程序、给它一个干净的环境。不反代：只起你电脑上已经装好的那一份，不中转、不改地址、不碰钥匙。
 
@@ -122,8 +123,9 @@ export function locateProgram(name: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /** 给大脑的环境：干净的，再把常见安装位置补进 PATH（它自己也要找 node、git 这些）。 */
-export function brainEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function brainEnv(env: NodeJS.ProcessEnv = process.env, brain?: BrainId): NodeJS.ProcessEnv {
   const out = cleanEnv(env)
+  if (brain === 'claude') out.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1'
   out.PATH = searchDirs(env).join(':')
   Object.assign(out, loginLocale)
   if (!locales.some(key => out[key])) out.LANG = 'en_US.UTF-8'

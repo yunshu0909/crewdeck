@@ -26,7 +26,7 @@ describe('找程序、干净环境、说明、会话号', () => {
 
   it('L3 员工说明带上我是谁、工作目录、记住的规矩、对话在哪', () => {
     const s = buildInstructions({ 名字: '演练员工', 头衔: '试做小事', 我是谁: '我是演练员工。', 文件夹: '/r/员工/演练员工', 工作目录: '/r/演练项目', 方法: ['方法/做事方法.md'], 记忆: ['老板是船长'] })
-    for (const want of ['演练员工', '我是演练员工。', '/r/演练项目', '记住：', '进度：', '/r/员工/演练员工/对话', '方法/做事方法.md', '老板是船长']) expect(s).toContain(want)
+    for (const want of ['演练员工', '我是演练员工。', '/r/演练项目', '进度：', '/r/员工/演练员工/对话', '方法/做事方法.md', '老板是船长']) expect(s).toContain(want)
   })
 
   it('L4 会话号存在状态目录、按员工文件夹记', () => {
@@ -235,6 +235,7 @@ echo $! > "$HOME/sleep.pid"`)
       fs.symlinkSync(path.resolve('tests/fakes/fake-' + id + '.mjs'), home + '/' + id + '.mjs')
       fs.writeFileSync(home + '/' + id, `#!/bin/sh
 case "$PATH:$LANG" in "$HOME:/usr/bin:/bin:"*:zh_CN.UTF-8) ;; *) exit 1 ;; esac
+if [ "${id}" = claude ]; then [ "$CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" = 1 ] || exit 1; fi
 echo "${id} $1" >> "$HOME/started"
 case "$*" in
   *--safe-mode*) echo '{"result":"交接正常"}'; exit 0 ;;
@@ -302,7 +303,7 @@ esac
   it('主进程先初始化环境，第三方版本检查、手动测试和重测也沿用它', () => {
     const main = fs.readFileSync('src/main/index.ts', 'utf8')
     expect(main.match(/Promise\.all\(\[.*initBrainEnv\(\).*\]\)\.then\(\(\) => start\(keys\)\)/)).toBeTruthy()
-    expect(main.match(/execFile\(program, \['--version'\], \{ env: brainEnv\(\)/)).toBeTruthy()
+    expect(main.match(/execFile\(program, \['--version'\], \{ env: brainEnv\(process\.env, 'claude'\)/)).toBeTruthy()
     for (const call of ['testModel', 'retestProvider']) {
       expect(main.split('await ' + call + '({')[1]?.split('})')[0]).toContain('baseEnv: brainEnv()')
     }

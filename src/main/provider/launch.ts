@@ -67,6 +67,7 @@ export function thirdPartyEnv(parent: NodeJS.ProcessEnv, preset: ProviderPreset,
   }
   // 这些在通配里已经删过；再确认一次，免得以后正则改动漏掉
   for (const k of SCRUB_EXTRA) delete env[k]
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1' // 通配清理后再设，主对话、帮手和交接一致
   env.ANTHROPIC_BASE_URL = preset.baseUrl
   env[preset.authEnv] = key
   const modelName = opts.modelName ?? preset.defaultModel

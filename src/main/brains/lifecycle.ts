@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 
 /** 等一个进程真退出（最多 5 秒，3 秒后强杀）；退出了返回 true。 */
 export async function waitGone(pid: number | undefined, stillOwned = () => true): Promise<boolean> {
@@ -96,4 +96,52 @@ export function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<
       }
     )
   })
+}
+
+/** 仅供独立进程组的日报会话。命令行启动器退出时也要收掉它拉起的实际程序。 */
+export function killDraft(...pids: Array<number | undefined>) {
+  for (const pid of pids) {
+    if (!pid || pid <= 1) continue
+    try { process.kill(-pid, 'SIGKILL') } catch { /* 进程组已退出 */ }
+  }
+}
+
+// macOS 的整组探测看不到已退出但还没被 Node 回收的组长，两个条件都要等。
+export async function draftGone(pid: number) {
+  const gone = await Promise.all([pid, -pid].map(id => waitGone(id, () => false)))
+  return gone.every(Boolean)
+}
+
+export function reapDraft(child: ChildProcess, signal?: AbortSignal) {
+  const pid = child.pid
+  if (!pid) return
+  const stop = () => killDraft(pid)
+  signal?.addEventListener('abort', stop, { once: true })
+  child.once('exit', () => {
+    signal?.removeEventListener('abort', stop)
+    stop()
+  })
+}
+
+/** 日报启动前查版本或读默认配置也可能经过启动器，跟正式起草一样独立成组。 */
+export function draftProbe(program: string, args: string[], options: {
+  env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; signal?: AbortSignal
+}, done: (error: Error | null, output: string) => void): ChildProcess {
+  const child = spawn(program, args, { detached: true, env: options.env, stdio: ['ignore', 'pipe', 'ignore'] })
+  reapDraft(child, options.signal)
+  const chunks: Buffer[] = []
+  let bytes = 0
+  const timer = setTimeout(() => killDraft(child.pid), options.timeout)
+  child.stdout.on('data', (chunk: Buffer) => {
+    bytes += chunk.length
+    if (bytes > options.maxBuffer) killDraft(child.pid)
+    else chunks.push(chunk)
+  })
+  child.on('error', () => { /* 起不来时 close 也会到，统一在那里收尾 */ })
+  child.once('close', code => {
+    clearTimeout(timer)
+    if (code === 0 && bytes <= options.maxBuffer) done(null, Buffer.concat(chunks).toString())
+    else done(new Error('日报准备失败'), '')
+  })
+  return child
 }

@@ -1,0 +1,34 @@
+/* 交互稿用系统默认行高。只在长期页范围覆盖对话的 1.55。 */
+.long-page, .page-done { font-family: -apple-system, "PingFang SC", sans-serif; line-height: normal; }
+.long-page .guard-h .s { margin-top: 2px; }
+.long-page .guard-h { flex-wrap: wrap; }
+.long-page .guard-h .grow { min-width: min(170px, 100%); overflow-wrap: anywhere; }
+.long-page .memchg { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 5px 8px; margin-bottom: 1px; overflow-wrap: anywhere; }
+.memchg .kind { flex: none; font-size: 11.5px; font-weight: 600; border-radius: 5px; padding: 0 6px; line-height: 18px; }
+.memchg .mod { color: #b45309; background: #fef3c7; }
+.memchg .del { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+@media (prefers-color-scheme: dark) {
+  .memchg .mod { color: #ffd37b; background: #563810; }
+}
+.memchg .from { font-size: 12px; color: var(--text3); }
+.long-page .pair > div { min-width: 0; }
+.page-done { font-size: 12.5px; color: var(--text2); align-self: flex-start; }
+.long-page .line { gap: 8px; }
+.long-page .line .grow small { display: block; font-size: 11.5px; color: var(--text3); margin-top: 1px; }
+.lp { padding: 8px 10px; font-size: 12.5px; line-height: 1.5; }
+.lp .lpt { display: flex; align-items: center; gap: 6px; font-weight: 550; margin-bottom: 4px; }
+.lp .lpt .n { font-weight: 400; color: var(--text3); font-size: 11.5px; margin: 0; }
+.lp .lpt button { margin-left: auto; font-size: 12px; color: var(--accent); cursor: pointer; }
+.lp .sub { font-size: 11.5px; color: var(--text3); margin: 6px 0 2px; }
+.lp .it { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp .it b { font-weight: 550; }
+.page-doc { background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.6; overflow: auto; overflow-wrap: anywhere; user-select: text; max-height: 300px; }
+dialog.page-doc { width: 560px; max-width: 95vw; max-height: min(720px, 94vh); border: 0; border-radius: 14px; box-shadow: var(--card); padding: 14px 18px; margin-right: 18px; }
+.page-doc .doc-t { font-weight: 600; font-size: 14.5px; margin-bottom: 6px; }
+.page-doc .doc-h { font-weight: 600; margin: 12px 0 2px; }
+.page-doc ul { margin: 2px 0; padding-left: 18px; }
+.page-doc li { margin: 2px 0; }
+.page-doc .back { font-size: 12px; color: var(--accent); margin-bottom: 8px; cursor: pointer; }
+@media (max-width: 860px) {
+  .panel:has(.long-page) { width: 300px; }
+}

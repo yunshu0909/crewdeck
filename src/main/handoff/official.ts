@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { draftProbe, reapDraft } from '../brains/lifecycle'
+import { DAILY_TIMEOUT } from '../memory/daily-limits'
 import { brainEnv } from '../brains/locate'
 import { parsePick } from '../provider/guard'
 import { markProviderManaged, resolveProviderLaunch, settingsOverlay, thirdPartyEnv } from '../provider/launch'
@@ -13,10 +15,12 @@ export interface HandoffRequest {
   session?: string
   setting: BrainSetting
   signal?: AbortSignal
+  useNativeDefault?: boolean
+  daily?: { record: (pid: number) => void; current: () => boolean }
 }
 
 const TIME_LIMIT = 85000
-const OUTPUT_LIMIT = 256000
+export const OUTPUT_LIMIT = 256000
 
 /** 独立的只读调用，不使用主对话接头的工具、回调或权限。 */
 export async function officialDraft(
@@ -29,17 +33,29 @@ export async function officialDraft(
   const target = parsePick(setting.模型)
   if (setting.模型?.includes('/') && (!target || kind !== 'claude' || session)) return undefined
   const dir = session ? undefined : fs.mkdtempSync(path.join(os.tmpdir(), 'crewdeck-交接-'))
-  let safeEnv = brainEnv(env)
+  let safeEnv = brainEnv(env, kind)
   try {
     let settings: string | undefined
     if (target) {
-      const { preset, model, key, configDir, effort } = resolveProviderLaunch(claude?.store, claude?.version, request.cwd, target, setting.思考)
+      let version = claude?.version
+      if (request.daily) {
+        // 第三方日报只需要当前版本做接入检查，不另起登录查询。
+        const daily = request.daily
+        version = await new Promise<string | undefined>(resolve => {
+          const child = draftProbe(program, ['--version'], { env: safeEnv, timeout: 15000, maxBuffer: 1024 * 1024, signal },
+            (err, out) => resolve(err ? undefined : out.trim()))
+          if (child.pid) daily.record(child.pid)
+        })
+        if (!version || signal?.aborted || !daily.current()) return
+      }
+      const { preset, model, key, configDir, effort } = resolveProviderLaunch(claude?.store, version, request.cwd, target, setting.思考)
       safeEnv = markProviderManaged(thirdPartyEnv(safeEnv, preset, model, key, { modelName: target.modelName, configDir, effort }))
       settings = settingsOverlay(preset, model, effort)
     }
     const args = kind === 'claude'
       ? [
-          '-p', '--output-format', 'json', '--model', target?.modelName ?? setting.模型 ?? 'sonnet',
+          '-p', '--output-format', 'json',
+          ...(request.useNativeDefault && !setting.模型 ? [] : ['--model', target?.modelName ?? setting.模型 ?? 'sonnet']),
           ...(settings ? ['--settings', settings] : setting.思考 ? ['--effort', setting.思考] : []),
           '--safe-mode', '--setting-sources', '', '--disable-slash-commands', '--tools', '',
           '--strict-mcp-config', '--no-session-persistence', '--max-turns', '1',
@@ -59,7 +75,11 @@ export async function officialDraft(
       safeEnv.CLAUDE_CODE_DISABLE_PROJECT_MEMORY = '1'
     }
     const output = await new Promise<string | undefined>((resolve) => {
-      const child = spawn(program, args, { cwd: dir ?? request.cwd, env: safeEnv, stdio: ['pipe', 'pipe', 'ignore'] })
+      const child = spawn(program, args, { cwd: dir ?? request.cwd, env: safeEnv, detached: !!request.daily, stdio: ['pipe', 'pipe', 'ignore'] })
+      if (request.daily && child.pid) {
+        reapDraft(child, signal)
+        request.daily.record(child.pid)
+      }
       let result = ''
       const cleanup = () => {
         clearTimeout(timer)
@@ -72,7 +92,7 @@ export async function officialDraft(
         child.stdout.destroy()
         resolve(undefined)
       }
-      const timer = setTimeout(stop, TIME_LIMIT)
+      const timer = setTimeout(stop, request.daily ? DAILY_TIMEOUT : TIME_LIMIT)
       signal?.addEventListener('abort', stop, { once: true })
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk: string) => {

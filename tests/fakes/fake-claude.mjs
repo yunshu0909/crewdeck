@@ -51,7 +51,7 @@ const sessionsDir = process.env.FAKE_CLAUDE_SESSIONS
 const resume = arg('--resume')
 const probe = argv.includes('--no-session-persistence')
 const session = arg('--session-id') ?? resume
-log({ 类: probe ? '默认等级查询' : '起', 参数: argv, 环境: Object.keys(process.env).sort() })
+log({ 类: probe ? '默认等级查询' : '起', 参数: argv, 禁后台: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, 环境: Object.keys(process.env).sort() })
 
 if (resume) {
   const known = sessionsDir && fs.existsSync(path.join(sessionsDir, resume))
@@ -404,6 +404,7 @@ function runTurn(text) {
   speak(`收到：${text}`, () => finish())
 }
 
+let firstSettings = true
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return
   let m
@@ -453,7 +454,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         init()
         out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { effective: settings, applied: { model, effort: effort() } } } })
       }
-      const delay = Number(process.env.FAKE_CLAUDE_INIT_DELAY) || 0
+      const delay = Number(firstSettings && process.env.FAKE_CLAUDE_FIRST_SETTINGS_MS || process.env.FAKE_CLAUDE_INIT_DELAY) || 0
+      firstSettings = false
       if (delay) setTimeout(respond, delay)
       else respond()
       return

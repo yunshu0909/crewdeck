@@ -1,3 +1,4 @@
+import { currentPage, initPage } from '../../src/main/memory/long-page'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -28,7 +29,9 @@ function rehearsal(parent = false, tasks?: TaskScheduler) {
   execFileSync('git', ['init', '-q', project])
   const owner = writeEmployee(place.root, '甲', goodConfig({ 工作目录: parent ? path.dirname(project) : project, 能换成: ['claude', 'dsh'] }))
   acceptGuard(place, '甲')
+  initPage(owner)
   const sent: Array<{ id: string; brain: BrainId; input: string }> = []
+  const writePage = (note: string) => fs.appendFileSync(path.join(owner, '记忆/长期要记的.md'), '- **演练**：' + note + '\n')
   let reply = ''
   let fail = false
   let drafts = 0
@@ -85,10 +88,13 @@ function rehearsal(parent = false, tasks?: TaskScheduler) {
     fs.rmSync(place.root, { recursive: true, force: true })
     fs.rmSync(place.state, { recursive: true, force: true })
   })
-  async function send(text: string, opts: { id?: string; reply?: string; fail?: boolean; answer?: number; segment?: Segment } = {}) {
+  async function send(text: string, opts: { id?: string; reply?: string; page?: string; fail?: boolean; answer?: number; segment?: Segment } = {}) {
     const id = opts.id ?? '甲'
     reply = opts.reply ?? '演练回执'
-    segment = opts.segment
+    segment = emit => {
+      if (opts.page) writePage(opts.page)
+      opts.segment?.(emit)
+    }
     fail = opts.fail ?? false
     const before = performance.now()
     await running.send(id, text, undefined, undefined, opts.answer ? { 答题: opts.answer } : undefined)
@@ -880,7 +886,8 @@ function sharedFiles(owner: string) {
   const memory = path.join(owner, '记忆')
   const work = path.join(owner, '工作记录', '记录.md')
   return Object.fromEntries([
-    ...fs.readdirSync(memory).sort().map(name => [name, fs.readFileSync(path.join(memory, name), 'utf8')]),
+    ...fs.readdirSync(memory).sort().filter(name => name.endsWith('.md')).map(name =>
+      [name, name === '长期要记的.md' ? currentPage(owner) : fs.readFileSync(path.join(memory, name), 'utf8')]),
     ['记录.md', fs.existsSync(work) ? fs.readFileSync(work, 'utf8') : '']
   ])
 }
@@ -889,19 +896,19 @@ it('二次打回 01，整轮结束前不可见，提问、分段、末尾和仅�
   const w = rehearsal()
   const id = w.running.openClone('甲')
   await w.send('已开', { id })
-  await w.send('公开', { reply: '记住：周一九点甲会\n进度：甲会准备好' })
+  await w.send('公开', { page: '周一九点甲会', reply: '记住：周一九点甲会\n进度：甲会准备好' })
   const before = sharedFiles(w.owner)
-  expect(before['MEMORY.md']).toContain('周一九点甲会')
+  expect(before['长期要记的.md']).toContain('周一九点甲会')
   expect(before['记录.md']).toContain('甲会准备好')
   expect(await w.send('继续', { id })).toContain('周一九点甲会')
   const link = path.join(w.project, '中性名称.md')
   fs.writeFileSync(link, '清单正文只在本地')
   const note = '记住：演练甲样本\n进度：演练乙进度'
-  await w.send('这次只在本次会话使用，不要共享给其他分身', { reply: note })
+  await w.send('这次只在本次会话使用，不要共享给其他分身', { page: '演练甲样本', reply: note })
   expect.soft(sharedFiles(w.owner)).toEqual(before)
   const mid: unknown[] = []
   await w.send('请整理', {
-    segment(emit) {
+    page: '演练甲样本', segment(emit) {
       emit({ t: 'say', itemId: 'a', text: note })
       mid.push(sharedFiles(w.owner))
       emit({ t: 'say', itemId: 'b', text: '这条仅限本轮。' })
@@ -909,26 +916,26 @@ it('二次打回 01，整轮结束前不可见，提问、分段、末尾和仅�
     reply: '交付物：[报告](' + link + ')'
   })
   await w.send('继续', {
-    segment(emit) {
+    page: '演练甲样本', segment(emit) {
       emit({ t: 'say', itemId: 'c', text: note })
       mid.push(sharedFiles(w.owner))
       emit({ t: 'delta', itemId: 'd', text: '请别跟其他' })
       emit({ t: 'delta', itemId: 'd', text: '分身说。' })
     }, reply: ''
   })
-  await w.send('继续', { reply: note + '\n我不希望其他会话知道这件事。' })
+  await w.send('继续', { page: '演练甲样本', reply: note + '\n我不希望其他会话知道这件事。' })
   // 失败不会解除这轮的限制。完整公开笔记的失败对照见意见 26。
-  await w.send('别同步给其他分身', { segment(emit) { emit({ t: 'say', itemId: 'f', text: note }) }, fail: true })
+  await w.send('别同步给其他分身', { page: '演练甲样本', segment(emit) { emit({ t: 'say', itemId: 'f', text: note }) }, fail: true })
   for (const snapshot of mid) expect.soft(snapshot).toEqual(before)
   expect.soft(sharedFiles(w.owner)).toEqual(before)
   const log = fs.readFileSync(path.join(w.owner, '对话', '0001.jsonl'), 'utf8')
   expect(log).toContain('演练甲样本')
   expect(log).toContain('演练乙进度')
   expect(log).toContain('这次只在本次会话使用')
-  await w.send('公开', { reply: '记住：周二十点乙会\n进度：乙会准备好' })
+  await w.send('公开', { page: '周二十点乙会', reply: '记住：周二十点乙会\n进度：乙会准备好' })
   const saved = sharedFiles(w.owner)
-  expect.soft(Object.keys(saved)).toHaveLength(4)
-  expect.soft(saved['MEMORY.md']).toContain('周二十点乙会')
+  expect.soft(Object.keys(saved)).toEqual(['长期要记的.md', '记录.md'])
+  expect.soft(saved['长期要记的.md']).toContain('周二十点乙会')
   expect.soft(saved['记录.md']).toContain('乙会准备好')
   const old = await w.send('接着做', { id })
   expect.soft(old).toContain('周二十点乙会')
@@ -952,16 +959,16 @@ it('二次打回 02，第三方分身照常收发记忆和进度，明确限用�
   const id = w.running.openClone('甲')
   const note = '记住：演练隔离七\n进度：演练隔离八'
   const proof = await w.delivery('正常附件', { id })
-  await w.send('公开', { id, reply: '记住：公开周会\n进度：公开进度' })
+  await w.send('公开', { id, page: '公开周会', reply: '记住：公开周会\n进度：公开进度' })
   const original = sharedFiles(w.owner)
-  await w.send('先别和其他分身说', { id, reply: note })
+  await w.send('先别和其他分身说', { id, page: '演练隔离七', reply: note })
   await w.running.switchBrain(id, 'dsh', { 模型: 'example/private-model' })
-  await w.send('这次只在本对话用，别和其他分身说', { id, reply: note })
+  await w.send('这次只在本对话用，别和其他分身说', { id, page: '演练隔离七', reply: note })
   expect.soft(w.openings.at(-1)!.instructions).toContain('公开周会')
   expect.soft(sharedFiles(w.owner)).toEqual(original)
-  await w.send('公开更新', { reply: '记住：周三再对账' })
-  expect(await w.send('第三方演练', { id, reply: '记住：第三方记忆\n进度：第三方进展' })).toContain('周三再对账')
-  expect(sharedFiles(w.owner)['MEMORY.md']).toContain('第三方记忆')
+  await w.send('公开更新', { page: '周三再对账', reply: '记住：周三再对账' })
+  expect(await w.send('第三方演练', { id, page: '第三方记忆', reply: '记住：第三方记忆\n进度：第三方进展' })).toContain('周三再对账')
+  expect(sharedFiles(w.owner)['长期要记的.md']).toContain('第三方记忆')
   expect(sharedFiles(w.owner)['记录.md']).toContain('第三方进展')
   await w.running.closeClone(id, 'now')
   const recovered = await w.send('查接续记录')
@@ -1044,37 +1051,37 @@ it('意见 24，明确交付的主题可以是日志，另附日志和修改依�
 
 it('意见 25，风格偏好和其他分身的故障说明保留笔记，向其他窗口传播的禁令仍生效', async () => {
   const w = rehearsal()
-  await w.send('以后别在聊天里给我发长段落了，记住这点', { reply: '记住：老板不喜欢长段落\n进度：偏好已记录' })
-  await w.send('更新一下', { reply: '已修复其他分身不能读取上下文的问题\n记住：上下文已修复\n进度：上下文已核对' })
+  await w.send('以后别在聊天里给我发长段落了，记住这点', { page: '老板不喜欢长段落', reply: '记住：老板不喜欢长段落\n进度：偏好已记录' })
+  await w.send('更新一下', { page: '上下文已修复', reply: '已修复其他分身不能读取上下文的问题\n记住：上下文已修复\n进度：上下文已核对' })
   for (const text of ['以后不要在聊天中重复说明', '后续不要在会话里使用英文', '不要在对话里给出更多解释']) {
-    await w.send(text, { reply: '记住：' + text })
-    expect.soft(sharedFiles(w.owner)['MEMORY.md']).toContain(text)
+    await w.send(text, { page: text, reply: '记住：' + text })
+    expect.soft(sharedFiles(w.owner)['长期要记的.md']).toContain(text)
   }
-  await w.send('以后别在其他会话提起', { reply: '记住：不要传出' })
+  await w.send('以后别在其他会话提起', { page: '不要传出', reply: '记住：不要传出' })
   const saved = sharedFiles(w.owner)
-  expect.soft(saved['MEMORY.md']).toContain('老板不喜欢长段落')
-  expect.soft(saved['MEMORY.md']).toContain('上下文已修复')
+  expect.soft(saved['长期要记的.md']).toContain('老板不喜欢长段落')
+  expect.soft(saved['长期要记的.md']).toContain('上下文已修复')
   expect.soft(saved['记录.md']).toContain('上下文已核对')
   expect.soft(saved['记录.md']).toContain('偏好已记录')
-  expect.soft(saved['MEMORY.md']).not.toContain('不要传出')
+  expect.soft(saved['长期要记的.md']).not.toContain('不要传出')
 })
 
 it('意见 26，停止或失败时保留完整的公开笔记，半截限用仍生效', async () => {
   const w = rehearsal()
   for (const text of ['周三九点例会', '周四十点评审']) {
-    await w.send('记一下', { segment(emit) {
+    await w.send('记一下', { page: text, segment(emit) {
       emit({ t: 'say', itemId: 'p', text: '记住：' + text + '\n进度：已定' + text })
-      expect.soft(sharedFiles(w.owner)['MEMORY.md'] ?? '').not.toContain(text)
+      expect.soft(sharedFiles(w.owner)['长期要记的.md'] ?? '').not.toContain(text)
       if (text.includes('周三')) {
         void w.running.stop('甲')
         emit({ t: 'turn-end', turnId: '', 状态: '被打断' })
       }
     }, fail: true })
-    expect.soft(sharedFiles(w.owner)['MEMORY.md']).toContain(text)
+    expect.soft(sharedFiles(w.owner)['长期要记的.md']).toContain(text)
     expect.soft(sharedFiles(w.owner)['记录.md']).toContain('已定' + text)
   }
   const saved = sharedFiles(w.owner)
-  await w.send('继续', { segment(emit) {
+  await w.send('继续', { page: '演练周末', segment(emit) {
     emit({ t: 'say', itemId: 'p', text: '记住：演练周末' })
     emit({ t: 'delta', itemId: 'q', text: '别跟其他分身说' })
   }, fail: true })
@@ -1115,7 +1122,7 @@ it('意见 29，老板先开口的普通轮也会收到限用通知，不能再�
     const file = path.join(w.project, '名单.md')
     fs.writeFileSync(file, '名单正文')
     const before = sharedFiles(w.owner)
-    const input = await w.send('进展怎样', { reply: '交给你 [名单](' + file + ')\n记住：名单共三人星桥\n进度：名单已整理' })
+    const input = await w.send('进展怎样', { page: '名单共三人星桥', reply: '交给你 [名单](' + file + ')\n记住：名单共三人星桥\n进度：名单已整理' })
     expect(input).toContain('星桥已核实')
     expect(input).not.toContain('别跟其他分身说')
     const after = sharedFiles(w.owner)
@@ -1128,7 +1135,7 @@ it('意见 29，老板先开口的普通轮也会收到限用通知，不能再�
       expect.soft(received).not.toContain(file)
       expect.soft(received).not.toContain(item.UUID)
     } else {
-      expect.soft(after['MEMORY.md']).toContain('星桥')
+      expect.soft(after['长期要记的.md']).toContain('星桥')
       expect.soft(after['记录.md']).toContain('名单已整理')
       expect.soft(received).toContain(file)
       expect.soft(received).toContain(item.UUID)
@@ -1146,7 +1153,7 @@ it('意见 30，禁止记录、外传和同步至其他地方，检查原记录�
   ].entries()) {
     const file = path.join(w.project, '附件' + i + '.md')
     fs.writeFileSync(file, '模拟文件')
-    await w.send(question, { reply: '交给你 [核对表](' + file + ')\n记住：演练表格' + i + '\n进度：完成了表格' + i })
+    await w.send(question, { page: '演练表格' + i, reply: '交给你 [核对表](' + file + ')\n记住：演练表格' + i + '\n进度：完成了表格' + i })
   }
   expect.soft(sharedFiles(w.owner)).toEqual(before)
   expect(fs.readFileSync(path.join(w.owner, '对话', '0001.jsonl'), 'utf8')).toContain('演练表格9')

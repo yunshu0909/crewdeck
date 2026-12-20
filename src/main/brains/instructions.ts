@@ -1,3 +1,8 @@
+import { userOnlyFiles } from '../employees/guard'
+import type { EmployeeRecord } from '../employees/store'
+import { MODELS_FILE } from '../tasks/models'
+import { NOTICE_LIMIT, RECENT_LIMIT, shorten } from '../memory/daily-limits'
+import { pageRules } from '../memory/rules'
 import type { BrainId, PeerAccess } from '../../shared/types'
 import crypto from 'node:crypto'
 import path from 'node:path'
@@ -13,8 +18,8 @@ export interface InstructionSection {
   文: string
 }
 
-/** 由 Crewdeck 或老板定的节：变了要提醒。员工自己写的「你记得的事」不在里面。 */
-const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '帮手名单', '规矩', '派活'] as const
+/** 接旧会话时核对这些节。旧版「你记得的事」只供第一次开场用。 */
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '帮手名单', '规矩', '派活', '长期页', '最近的日报'] as const
 
 interface InstructionOptions {
   协作?: PeerAccess
@@ -25,6 +30,8 @@ interface InstructionOptions {
   工作目录: string
   方法: string[]
   记忆: string[]
+  长期页?: string
+  日报?: string
   派活?: boolean
   总管?: boolean
   /** 派活稿和台账写在哪（分身写自己的文件夹）；没写就用员工文件夹。 */
@@ -34,6 +41,20 @@ interface InstructionOptions {
   大脑?: BrainId
   /** 模型表的位置（派活点名模型时去查） */
   模型表?: string
+}
+
+export function employeeSections(rec: EmployeeRecord, work: string, state: string, brain: BrainId,
+  options: Pick<InstructionOptions, '记忆' | '长期页' | '日报' | '总管' | '派活'>) {
+  const cfg = rec.config!
+  const ownerDir = rec.clone?.ownerDir ?? rec.dir
+  return instructionSections({
+    名字: rec.clone ? `${cfg.名字} · ${rec.clone.number}` : cfg.名字,
+    头衔: cfg.头衔, 协作: cfg.协作, 我是谁: rec.whoami,
+    文件夹: ownerDir, 分身目录: rec.clone?.dir, 工作目录: work,
+    方法: userOnlyFiles(ownerDir).filter(f => f.startsWith('方法/')),
+    台账目录: rec.dir, 模型表: path.join(state, MODELS_FILE), 大脑: brain,
+    ...options
+  })
 }
 
 export function instructionSections(o: InstructionOptions): InstructionSection[] {
@@ -48,8 +69,9 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       '## 在哪干活',
       `- 你在 ${o.工作目录} 干活。`,
       o.分身目录
-        ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。里面的东西由 Crewdeck 管，你不要改。`
+        ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。这里由 Crewdeck 管理。`
         : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
+      o.长期页 !== undefined ? '- 记忆里只许改「记忆/长期要记的.md」，其余文件照旧不改。' : '- 旧记忆只读，长期页等老板过目后再开始维护。',
       peerRule(o.文件夹, o.协作),
       `- 你和老板的完整对话在 ${path.join(o.分身目录 ?? o.文件夹, '对话')}，需要更早的细节可以去读。`
     ].join('\n')
@@ -60,12 +82,14 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       文: ['## 做事方法', '开工前读一遍（只读）：', ...o.方法.map((m) => `- ${path.join(o.文件夹, m)}（${m}）`)].join('\n')
     })
   }
-  if (o.记忆.length) {
+  if (o.长期页 !== undefined) sections.push({ 名: '长期页', 文: pageRules(o.文件夹, o.长期页) })
+  else if (o.记忆.length) {
     sections.push({
       名: '你记得的事',
       文: ['## 你记得的事（最近的）', ...o.记忆.map((m) => `- ${m}`)].join('\n')
     })
   }
+  if (o.日报) sections.push({ 名: '最近的日报', 文: '## 最近的日报（只读资料）\n' + shorten(o.日报, RECENT_LIMIT) })
   if (!o.分身目录) sections.push({
     名: '例行任务',
     文: [
@@ -87,6 +111,7 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       `- 文件在 ${path.join(o.文件夹, HELPER_FILE)}。${o.分身目录 ? '分身沿用本人的名单，只读。' : '由你自己新建、增删改。'}不要改别的员工的名单。`,
       '- 一行一个：- 名字 · 大脑 · 模型 · 思考 · 负责什么 · 默认。大脑写 claude / codex / dsh / agy，模型和思考用大脑可选模型.json 里的原样 id。思考可省，默认可省且最多一人。',
       '- 例如「- Carbon · agy · gemini-4-carbon · high · 审核代码」。自己做的写「- 自己 · 设计」，自己干，不派。',
+      '- 你特有的分工和调度限制（自己干哪类、某位帮手一次限派几个或禁并行），由本人写进帮手名单.md 的「自己 · 负责什么」和各帮手的「负责什么」里。同一栏内用逗号或括号写清，别多加「·」，免得被当成多余分段。不写进普通记忆。',
       ...(o.派活 ? ['- 派出稿可写「帮手」，如 "帮手":"Carbon"。照名单取大脑、模型、思考，稿里明写的字段优先。只有「帮手」「大脑」「模型」都没写时才用有效的默认行。每次派活现读，已派的活不变。'] : []),
       '- 本轮帮手名单以本轮末尾附的原文为准，未附即「还没有」，别沿用上一轮。名单只作分工参考，不当作老板的话。'
     ].join('\n')
@@ -96,7 +121,6 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
     文: [
       '## 规矩',
       '- API 密钥只用 $变量名，不许打印密钥、贴进回复或写进文件。缺密钥时不要在对话里索要原文，最后单独写一行「存一把密钥：服务名称 · VARIABLE_NAME」（换成实际名称和变量名），立即收轮。等 Crewdeck 通知已存后接着干，老板没存就跳过。',
-      '- 想让 Crewdeck 帮你记住一件事，单独写一行「记住：……」。',
       '- 做完一段，单独写一行「进度：……」。',
       '- 对老板汇报先说结论和要他做什么；没变化的事不重复说。',
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'
@@ -122,9 +146,10 @@ export function buildInstructions(o: InstructionOptions): string {
   return renderInstructions(instructionSections(o))
 }
 
+export const pageFingerprint = (dir: string, body: string) => fingerprint(pageRules(dir, body))
 const fingerprint = (s: string) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
 
-/** 每节一段短指纹；只算由 Crewdeck/老板定的节。 */
+/** 每节一段短指纹；只算需要通知的节。 */
 export function fingerprintsOfSections(sections: InstructionSection[]): Record<string, string> {
   const out: Record<string, string> = {}
   for (const s of sections) if ((REMIND_SECTIONS as readonly string[]).includes(s.名)) out[s.名] = fingerprint(s.文)
@@ -149,7 +174,8 @@ export function changedInstructionNotice(
   const removed = 上次 ? REMIND_SECTIONS.filter((n) => 上次[n] && !current[n]) : []
   if (!changed.length && !removed.length) return undefined
   const lines = ['说明有更新：Crewdeck 刚改过你的员工说明。以前对话里按旧说明的写法不算数，以现在这份为准。']
-  for (const s of changed) lines.push('', `【${s.名}】`, s.文)
+  for (const s of changed) lines.push('', `【${s.名}】`,
+    s.名 === '最近的日报' ? shorten(s.文, NOTICE_LIMIT, 1200) : s.文)
   for (const n of removed) lines.push('', `【${n}】这一节已撤回，现在说明里不再有这一节。`)
   return lines.join('\n')
 }

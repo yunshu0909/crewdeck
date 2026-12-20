@@ -71,7 +71,7 @@ async function latest(id: BrainId): Promise<string | undefined> {
 }
 
 function run(id: BrainId, program: string, args: string[], timeout = 10000) {
-  const env = id === 'agy' ? agyEnv(process.env) : brainEnv()
+  const env = id === 'agy' ? agyEnv(process.env) : brainEnv(process.env, id)
   return new Promise<{ ok: boolean; output: string; error: string }>((resolve) => {
     const child = execFile(program, args, { env, timeout, maxBuffer: 1024 * 1024 }, (err, out, stderr) => {
       resolve({ ok: !err, output: out, error: err ? [err.code, err.killed && 'timeout', stderr, out].join(' ') : '' })

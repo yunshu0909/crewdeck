@@ -7,7 +7,7 @@ import { BRAIN_NAMES, type BrainId, type LogEntry } from '../../shared/types'
 import { readLog } from '../conversation/log'
 import { redact } from '../conversation/redact'
 import { createInside } from '../employees/writer'
-import { listMemory } from '../memory/store'
+import { currentPage } from '../memory/long-page'
 import { prepareSwitchHandoff } from './switch'
 
 // 交接要点：换大脑、接不上旧会话、搬家后新开会话时，交给新大脑的一页。
@@ -16,6 +16,7 @@ import { prepareSwitchHandoff } from './switch'
 export interface HandoffOptions {
   dir: string
   memoryDir?: string
+  state?: string
   /** Crewdeck 数据根：交接文件里写成 {根}，不写死本机路径。 */
   root?: string
   名字: string
@@ -34,7 +35,7 @@ const EARLY = 5
 const EARLY_LIMIT = 600
 const RECENT = 12
 const ONE_LIMIT = 1500
-// 最早几句每句最多 600 字，拒绝过的事最多 10 条、总共 4000 字，记得的事每条 150 字：这几块加起来不到 10000 字，超了只砍最近往来（可以砍光）
+// 最早几句每句最多 600 字，拒绝过的事最多 10 条、总共 4000 字，长期页另附：这几块加起来不到 10000 字，超了只砍最近往来（可以砍光）
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const when = (iso: string) => {
@@ -131,7 +132,7 @@ export function buildHandoff(o: HandoffOptions): string {
     used += line.length
     refusedLines.unshift(line)
   }
-  const memory = listMemory(o.memoryDir ?? o.dir, 20)
+  const page = currentPage(o.memoryDir ?? o.dir, o.state)
   const from = o.从名字 ?? (o.从 ? BRAIN_NAMES[o.从] : undefined)
   const head = `# 交接要点（${from ? `${from} → ` : ''}${BRAIN_NAMES[o.到]}，${when((o.now ?? new Date()).toISOString())}）`
   const why = o.原因 === '搬家'
@@ -155,17 +156,19 @@ export function buildHandoff(o: HandoffOptions): string {
         refusedLines
       ),
       ...section('被打断的那一步', cutStep ? [`- ${when(cutStep.时间)} ${cutStep.话 ? `${cutStep.自动 ? '例行任务（到点自动发的）发了「' : '老板说「'}${oneLine(cut(portable(cutStep.话), 300))}」，` : ''}那一轮${cutStep.你停的 ? '老板叫停了' : '被打断了'}${cutStep.没跑完.length ? `，停在：${cutStep.没跑完.slice(-3).map((t) => oneLine(cut(portable(t), 200))).join('；')}（没跑完）` : ''}，没有接着做`] : []),
-      ...section('记得的事', memory.map((m) => `- ${cut(m.一句话, 150)}`)),
       ''
     ].join('\n')
+  const appendix = page === undefined ? '' : `\n## 长期要记的\n${portable(page)}`
+  // 优先保留长期页全文，超长页仍保留交接开头与出处。
+  const limit = Math.max(1000, HANDOFF_LIMIT - appendix.length)
   let out = portable(build())
   // 超了上限：先砍最近往来里最早的
-  while (out.length > HANDOFF_LIMIT && recent.length > 0) {
+  while (out.length > limit && recent.length > 0) {
     recent = recent.slice(1)
     out = portable(build())
   }
-  if (out.length > HANDOFF_LIMIT) out = `${out.slice(0, HANDOFF_LIMIT - 40)}\n……（太长，后面截掉了）\n`
-  return redact(out)
+  if (out.length > limit) out = `${out.slice(0, limit - 40)}\n……（太长，后面截掉了）\n`
+  return redact(out + appendix)
 }
 
 /**

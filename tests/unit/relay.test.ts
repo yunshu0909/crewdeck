@@ -18,7 +18,7 @@ let lastState = ''
 function setup(names = ['甲']) {
   const place = tempPlace()
   lastState = place.state
-  const f = fakeEnv()
+  const f = fakeEnv({ FAKE_LONG_PAGE: path.join(place.root, '员工/甲/记忆/长期要记的.md') })
   const dirs: Record<string, string> = {}
   for (const n of names) {
     dirs[n] = writeEmployee(place.root, n, goodConfig({ 名字: `${n}员工`, 工作目录: '{根}/项目' }), `我是${n}`)
@@ -69,12 +69,12 @@ describe('带话', () => {
     await failed('第二次')
   })
 
-  it('Y2 记住、进度：写进记忆和工作记录，对话里各记一条', async () => {
+  it('Y2 员工写页、进度入档，对话不自动提示已记住', async () => {
     const { dirs, kinds } = setup()
-    await relay!.send('甲', '记住这个')
+    await relay!.send('甲', '演练写偏好')
     await until(() => kinds('甲').includes('标记:结束'))
-    expect(kinds('甲')).toContain('记住:老板喜欢短句')
-    expect(fs.readFileSync(path.join(dirs['甲']!, '记忆', 'MEMORY.md'), 'utf8')).toContain('老板喜欢短句')
+    expect(kinds('甲').some(k => k.startsWith('记住:'))).toBe(false)
+    expect(fs.readFileSync(path.join(dirs['甲']!, '记忆', '长期要记的.md'), 'utf8')).toContain('老板喜欢短句')
     expect(fs.readFileSync(path.join(dirs['甲']!, '工作记录', '记录.md'), 'utf8')).toContain('记下了老板的偏好')
   })
 
@@ -332,10 +332,11 @@ describe('带话：体检后补的', () => {
     // 再开一个真实的公开回合，保密答案在这一轮仍需打码。笔记直到结束才落盘。
     await relay!.send('甲', '越界')
     await until(() => lastCard(dirs['甲']!)?.状态 === '等你')
+    fs.appendFileSync(path.join(dirs['甲']!, '记忆/长期要记的.md'), '- **测试**：口令是 SyntheticPin55\n')
     handler('甲', rt.brain, { t: 'say', itemId: 'm', text: '记住：口令是 SyntheticPin55\n进度：用 SyntheticPin55 登录了' })
     relay!.answer('甲', lastCard(dirs['甲']!).卡, { 允许: false })
     await until(() => kinds('甲').filter(e => e === '标记:结束').length === 2)
-    const mem = fs.readFileSync(path.join(dirs['甲']!, '记忆', 'MEMORY.md'), 'utf8') + fs.readFileSync(path.join(dirs['甲']!, '工作记录', '记录.md'), 'utf8')
+    const mem = fs.readFileSync(path.join(dirs['甲']!, '记忆', '长期要记的.md'), 'utf8') + fs.readFileSync(path.join(dirs['甲']!, '工作记录', '记录.md'), 'utf8')
     expect(mem).toContain('口令是')
     expect(mem).toContain('登录了')
     expect(mem).not.toContain('SyntheticPin55')
@@ -399,7 +400,7 @@ describe('带话（DeepSeek Harness）：首审后补的', () => {
     // 假程序确实发出了半句「记住：」，记成了没说完、没进记忆
     expect(readLog(dir).entries.some((e) => e.类 === '员工' && String(e.内容) === '记住：演练项目的开关应当（没说完）')).toBe(true)
     expect(kinds()).not.toContain('记住:演练项目的开关应当')
-    expect(fs.existsSync(path.join(dir, '记忆', 'MEMORY.md')) ? fs.readFileSync(path.join(dir, '记忆', 'MEMORY.md'), 'utf8') : '').not.toContain('开关应当')
+    expect(fs.existsSync(path.join(dir, '记忆', '长期要记的.md')) ? fs.readFileSync(path.join(dir, '记忆', '长期要记的.md'), 'utf8') : '').not.toContain('开关应当')
   })
 
   it('Y23 一轮还开着时刷新大脑信息：不换大脑，卡还能答', async () => {

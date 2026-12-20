@@ -1,3 +1,5 @@
+import { blankPage } from '../../shared/long-page'
+import { createInside } from './writer'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isSafeId, rootDirs, type Place } from '../paths'
@@ -32,6 +34,7 @@ export function createFromTemplate(place: Place, templateDir: string, folder: st
       cfg.工作目录 = `{根}/${name}`
       fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + '\n')
     }
+    createInside(staging, '记忆/长期要记的.md', blankPage)
     fs.renameSync(staging, target)
   } catch (err) {
     fs.rmSync(staging, { recursive: true, force: true })

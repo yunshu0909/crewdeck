@@ -108,7 +108,7 @@ describe('交接要点', () => {
       appendEntry(dir, '确认', { 卡: `c${i}`, 状态: '你拒绝了' })
     }
     for (let i = 1; i <= 20; i++) appendEntry(dir, '员工', `回 ${i} ${'话'.repeat(19000)}`)
-    addMemory(dir, '老板喜欢短句')
+    fs.writeFileSync(path.join(dir, '记忆/长期要记的.md'), '### 老板的规矩和偏好\n- **汇报**：老板喜欢短句')
     const t = buildHandoff({ dir, root, 名字: '演练员工', 到: 'codex', 原因: '新开会话' })
     expect(t.length).toBeLessThanOrEqual(12000)
     expect(t).toContain('rm -rf x30')

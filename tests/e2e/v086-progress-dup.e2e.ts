@@ -41,13 +41,15 @@ test('P1 用过的一轮：员工话里只留正文；这一轮只有进度，�
   await expect(page.locator('.steps')).toHaveCount(0)
 })
 
-test('P2 不误删「记住：」；同一条里的进度句不见，记住那条还在', async () => {
-  const { page } = await setup()
+test('P2 历史回执照常显示，新的「记住」只留员工原话，同条进度句不见', async () => {
+  const { page } = await setup([
+    { 序号: 1, 时间: T(5), 类: '记住', 内容: '原有条目' }
+  ])
   await page.getByLabel('输入框').fill('记住')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.log .say').last()).toHaveText('好的。\n记住：老板喜欢短句', { timeout: 10000 })
   expect(await logText(page)).not.toContain('进度：')
-  await expect(page.locator('.mem').last()).toContainText('记住了：老板喜欢短句')
+  await expect(page.locator('.mem')).toHaveText(['记住了：原有条目'])
 })
 
 test('P3 干活中间只留一处：员工那段话只有正文，进度在「正在干」那行；停下后也不出灰字', async () => {

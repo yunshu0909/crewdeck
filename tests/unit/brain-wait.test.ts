@@ -422,6 +422,43 @@ function stubbornClaude(): string {
   return file
 }
 
+it('旧 Claude 正写交接时退出：写稿进程和不理终止信号的候选 Codex 都要收掉', async () => {
+  const root = tempPlace().root
+  const draft = path.join(root, '写稿进程')
+  const pids = path.join(root, '会话进程')
+  const cli = path.join(root, 'claude.mjs')
+  fs.writeFileSync(cli, `#!/usr/bin/env node
+import fs from 'node:fs'
+if (process.argv.includes('json')) {
+  fs.writeFileSync(${JSON.stringify(draft)}, String(process.pid))
+  setInterval(() => {}, 1000)
+} else await import(${JSON.stringify(FAKE_CLAUDE)})
+`, { mode: 0o755 })
+  const { dir, place } = office('claude', { FAKE_BRAIN_PIDS: pids, FAKE_CODEX_IGNORE_TERM: '1' }, ['codex'], cli)
+  await relay!.send('甲', '请核对')
+  await until(() => relay!.status('甲') === '空闲')
+  for (let i = 0; i < 4; i++) appendEntry(dir, '你', `旧对话 ${i}`)
+  const [old] = pidsOf(place.state)
+  const switching = expect(relay!.switchBrain('甲', 'codex')).rejects.toThrow('正在关闭')
+  await until(() => fs.existsSync(draft) && Number(fs.readFileSync(draft, 'utf8')) > 1)
+  const writer = Number(fs.readFileSync(draft, 'utf8'))
+  const sessions = fs.readdirSync(pids).map(Number)
+  expect(sessions).toHaveLength(2)
+  expect(sessions).toContain(old)
+  expect([...sessions, writer].every(alive)).toBe(true)
+  await relay!.shutdown()
+  await switching
+  await until(() => !alive(old!) && !alive(writer))
+  const candidate = sessions.find(pid => pid !== old)!
+  try {
+    await expect.poll(() => alive(candidate), { timeout: 1000 }).toBe(false)
+  } finally {
+    if (alive(candidate)) process.kill(candidate, 'SIGKILL')
+  }
+  await until(() => pidsOf(place.state).length === 0)
+  expect(loadSession(place.state, dir)?.脑).toBe('claude')
+})
+
 describe('1-1 预热进程起来就登记，换进程后旧进程追踪到确认退出', () => {
   it('预热进程一起来就记进进程表；对不上换新进程后，不理终止信号的旧进程也被收掉', async () => {
     const { place, f, dir } = office('claude', { FAKE_CLAUDE_EARLY_INIT: '1', FAKE_CLAUDE_INIT_DELAY: '3000' }, [], stubbornClaude())

@@ -1,3 +1,5 @@
+import { DailySection } from './DailySection'
+import { PageSection } from './LongPage'
 import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredSheet } from './Overlays'
@@ -16,6 +18,7 @@ const Chev = () => (
 )
 
 export function Profile(props: {
+  writingDaily?: boolean
   detail: EmployeeDetail
   face: EmployeeSummary
   onClose: () => void
@@ -41,8 +44,6 @@ export function Profile(props: {
   const { detail } = props
   const [removing, setRemoving] = useState<{ index: number; item: RoutineItem; anchor: HTMLButtonElement }>()
   const [expanded, setExpanded] = useState(false)
-  const [all, setAll] = useState(false)
-  const memories = [...detail.记忆].reverse()
   const [naming, setNaming] = useState<string>()
   const [nameErr, setNameErr] = useState<string>()
   const save = () => {
@@ -176,18 +177,8 @@ export function Profile(props: {
           </button>
         </div>
       </section>
-      <section aria-label="记忆">
-        <h4>它记住的{memories.length > 2 && <>
-          {all ? `（共 ${memories.length} 条）` : `（最近 2 / 共 ${memories.length} 条）`}
-          <button aria-expanded={all} onClick={() => setAll(!all)}>{all ? '收起 ▴' : `全部 ${memories.length} 条 ▾`}</button>
-        </>}</h4>
-        <div className="box">
-          {(all ? memories : memories.slice(0, 2)).map(m => (
-            <div className="line" key={m.文件}><span className={all ? 'grow' : 'grow clamp'}>{m.一句话}</span></div>
-          ))}
-          {!memories.length && <div className="line muted">还没有</div>}
-        </div>
-      </section>
+      <PageSection view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
+      <DailySection owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
       <section>
         <div className="box">
           <button type="button" className="line" onClick={props.onOpenFolder}>

@@ -11,7 +11,6 @@ import { readLog } from './conversation/log'
 import { redact, redactDeep } from './conversation/redact'
 
 const UNKNOWN = '送达未确认'
-const REOPENED = '重开过，请确认后发出'
 const MESSAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
 
 type StoredFile = { 名字: string; 路径?: string }
@@ -66,6 +65,8 @@ function previousQuestion(entries: LogEntry[]): number | undefined {
 export class SendQueue {
   private readonly folder: string
   private data: Saved
+  /** 重开或撤回时已有的队列按序放行，跨联网等再次唤醒也有效。 */
+  private ordered = new Set<string>()
 
   constructor(state: string, dir: string, identity: string) {
     this.folder = SendQueue.folderOf(state, identity)
@@ -87,11 +88,12 @@ export class SendQueue {
       : new Map<string, number>()
     const items = saved.items.flatMap((item) => {
       if (confirmed.has(item.id)) return []
-      return [{ ...item, reason: item.intent ? UNKNOWN : item.reason ?? (item.等联网 ? undefined : REOPENED) }]
+      return [item.intent ? { ...item, reason: UNKNOWN } : item]
     })
     const question = saved.question
     const answered = question !== undefined && saved.items.some((item) => !item.续接 && item.text.trim() && (confirmed.get(item.id) ?? 0) > question)
     if (saved.items.length) {
+      this.ordered = new Set(items.map(item => item.id))
       this.restore({ items, question: answered ? undefined : question })
       for (const id of confirmed.keys()) if (MESSAGE_ID.test(id)) this.cleanup(id)
     }
@@ -162,7 +164,7 @@ export class SendQueue {
       id, 文字: text, 附件: files.map((file) => redact(file.名字)),
       状态: reason ? '还没发' : connectivity.waking ? WAKING : connectivity.blocked ? '断网了，联网后自动发' : '排队中',
       ...(reason ? { 原因: reason } : {}),
-      可发: !!reason && reason !== UNKNOWN
+      可发: this.isHead(id) && !!reason && reason !== UNKNOWN
     }))
   }
 
@@ -191,8 +193,23 @@ export class SendQueue {
     }
   }
 
+  isHead(id: string): boolean {
+    return this.data.items[0]?.id === id
+  }
+
+  /** 本次打开才冻住的话可以等老板另行处理，不挡他看到问题后打的回答。 */
+  private firstPending(): QueueItem | undefined {
+    return this.data.items.find(item => !item.reason || this.ordered.has(item.id))
+  }
+
+  get canSendDirectly(): boolean {
+    // 只有还等着自动发的话才排在新话前面。ordered 只管旧话的放行顺序。
+    return !this.data.items.some(item => !item.reason)
+  }
+
   next(): QueueItem | undefined {
-    return this.data.items.find((item) => !item.reason && !item.intent)
+    const item = this.firstPending()
+    return item && !item.reason && !item.intent ? item : undefined
   }
 
   get(id: string): QueueItem {
@@ -231,6 +248,9 @@ export class SendQueue {
 
   remove(id: string, live = false): void {
     this.save({ ...this.data, items: this.data.items.filter((item) => item.id !== id) }, live)
+    this.ordered.delete(id)
+    // 撤回后还有待自动发的话时，从新队首开始。只剩本次停下的话时，不挡之后的新话。
+    if (this.next()) this.ordered = new Set(this.data.items.map(item => item.id))
     this.cleanup(id)
   }
 
@@ -241,6 +261,7 @@ export class SendQueue {
       items: this.data.items.filter((row) => row.id !== id),
       question: !item.续接 && item.text.trim() && question !== undefined && question < seq ? undefined : question
     }, true)
+    this.ordered.delete(id)
     this.cleanup(id)
   }
 
@@ -276,7 +297,11 @@ export class SendQueue {
 
   /** 只冻结引起本轮结果的记录之前入队的条目。 */
   private settle(anchor: number, reason: string, question?: number): void {
-    const items = this.data.items.map((item) => !item.reason && !item.intent && item.after < anchor ? { ...item, reason } : item)
+    const items = this.data.items.map((item) => {
+      if (item.reason || item.intent || item.after >= anchor) return item
+      this.ordered.delete(item.id) // 本轮才提问或停下，即便这句是重开带回的，也按这次的结果处理。
+      return { ...item, reason }
+    })
     if (question !== this.data.question || items.some((item, i) => item !== this.data.items[i])) this.save({ items, question }, true)
   }
 

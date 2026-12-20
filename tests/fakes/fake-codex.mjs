@@ -53,6 +53,11 @@ if (process.argv[2] === 'exec' && process.env.FAKE_HANDOFF_BODY) {
   for await (const chunk of process.stdin) void chunk
   const resume = process.argv.indexOf('resume')
   log({ 类: '交接代写', 会话: resume < 0 ? undefined : process.argv[resume + 1] })
+  if (PIDS && process.env.FAKE_DAILY_CHILD === '1') {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' })
+    fs.writeFileSync(path.join(PIDS, 'parent'), String(process.pid))
+    fs.writeFileSync(path.join(PIDS, 'child'), String(child.pid))
+  }
   const wait = process.env.FAKE_HANDOFF_WAIT
   while (wait && fs.existsSync(wait)) await new Promise(resolve => setTimeout(resolve, 25))
   out({ type: 'item.completed', item: { type: 'agent_message', text: process.env.FAKE_HANDOFF_BODY } })
@@ -184,14 +189,22 @@ function runTurn(turnId, text) {
     }, 30)
     return
   }
+  const page = process.env.FAKE_LONG_PAGE
+  if (page && text.startsWith('演练改动')) {
+    fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('只修常见问题', '也修会写坏数据的问题').replace(/^- \*\*发布许可\*\*.*\n/m, ''))
+    say(turnId, '已核对。')
+    endTurn(turnId)
+    return
+  }
   const remember = /^存一条演练资料 (\S+)/.exec(text)?.[1]
   if (remember) {
-    say(turnId, '已经存下。\n记住：演练暗号是 ' + remember)
+    if (page) fs.appendFileSync(page, '- **演练**：演练暗号是 ' + remember + '\n')
+    say(turnId, '已核对演练暗号。')
     endTurn(turnId)
     return
   }
   if (text.startsWith('刚才共用的演练暗号是什么？')) {
-    const recalled = text.split('（你的其他分身刚记下：')[1]?.match(/演练暗号是 (\S+)/)?.[1]
+    const recalled = text.split('长期页刚被改了：')[1]?.match(/演练暗号是 (\S+)/)?.[1]
     say(turnId, recalled ? '演练暗号是 ' + recalled : '这轮没有收到暗号。')
     endTurn(turnId)
     return
@@ -327,7 +340,7 @@ function runTurn(turnId, text) {
     ask('applyPatchApproval', { conversationId: threadId, callId: 'c1', fileChanges: { '/演练项目/a.txt': { type: 'add', content: 'hello' }, '/演练项目/b.txt': { type: 'delete', content: 'bye' } }, reason: null, grantRoot: null }, () => endTurn(turnId))
     return
   }
-  if (text.includes('改文件')) {
+  if (text.split('说明有更新：')[0].split('长期页刚被改了：')[0].includes('改文件')) {
     const fileItem = `patch-${turnId}`
     const changes = [{ path: '/演练项目/todo.txt', kind: { type: 'update', move_path: null }, diff: '@@\n- 买船帆\n+ 买船帆\n+ 补船帆\n' }]
     note('item/started', { threadId, turnId, item: { type: 'fileChange', id: fileItem, changes, status: 'inProgress' } })
@@ -454,6 +467,12 @@ function runTurn(turnId, text) {
     if (current?.turnId === turnId) current = null
     const message = process.env.FAKE_CODEX_TURN_ERROR ?? '找不到「笔记」文件夹'
     note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message } } })
+    return
+  }
+  if (page && text.startsWith('演练写偏好')) {
+    fs.appendFileSync(page, '- **偏好**：老板喜欢短句\n')
+    say(turnId, '好的。\n进度：记下了老板的偏好')
+    endTurn(turnId)
     return
   }
   if (text.includes('记住')) {

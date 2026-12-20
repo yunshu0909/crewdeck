@@ -11,6 +11,7 @@ const envLog = process.env.FAKE_PROVIDER_ENV_LOG
 if (envLog && argv[0] !== '--version' && argv[0] !== 'auth') {
   fs.appendFileSync(envLog, JSON.stringify({
     args: argv,
+    disableBackground: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS,
     baseUrl: process.env.ANTHROPIC_BASE_URL ?? null,
     model: process.env.ANTHROPIC_MODEL ?? null,
     authToken: Boolean(process.env.ANTHROPIC_AUTH_TOKEN),

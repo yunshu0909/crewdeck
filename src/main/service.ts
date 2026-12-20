@@ -17,7 +17,7 @@ import { currentBrain, employeeIdentity } from './brains/current'
 import { noticeEmployee } from './employees/moved'
 import { createFromTemplate } from './employees/template'
 import { hire as hireDraft, listDrafts as draftList, scanDrafts as draftScan } from './employees/drafts'
-import { listMemory } from './memory/store'
+import { decide, initPage, pageView } from './memory/long-page'
 import { listRoutines, readRoutines, Routines } from './routines/scheduler'
 import { employeeDirOf, isSafeId, resolveWorkDir, rootDirs, rootKey, type Place } from './paths'
 
@@ -296,6 +296,11 @@ export function openClone(place: Place, id: string): string {
   return createClone(place, assertUsable(place, id)).id
 }
 
+export function decideLongPage(place: Place, id: string, token: unknown, use: unknown) {
+  const rec = assertUsable(place, id)
+  return decide(place.state, rec.clone?.ownerDir ?? rec.dir, token, use)
+}
+
 export function detail(place: Place, id: string, anchor?: number): EmployeeDetail {
   let rec: EmployeeRecord
   try {
@@ -315,7 +320,7 @@ export function detail(place: Place, id: string, anchor?: number): EmployeeDetai
     try {
       log = readLog(rec.dir, { limit: HISTORY_LIMIT + 1 })
       let from = Math.max(0, log.entries.length - HISTORY_LIMIT)
-      if (anchor !== undefined && anchor < (log.entries[from]?.序号 ?? 0)) {
+      if (anchor !== undefined && anchor > 0 && anchor < (log.entries[from]?.序号 ?? 0)) {
         log = readLog(rec.dir)
         from = Math.max(0, log.entries.length - HISTORY_LIMIT)
         const hit = log.entries.findIndex((entry) => entry.序号 === anchor)
@@ -334,7 +339,7 @@ export function detail(place: Place, id: string, anchor?: number): EmployeeDetai
     ...(rec.config ? { 配置: rec.config } : {}),
     ...(work ? { 工作目录: work } : {}),
     文件夹: ownerDir,
-    记忆: isLink ? [] : listMemory(ownerDir, Infinity),
+    长期页: isLink ? { 读失败: true } : pageView(place.state, ownerDir),
     ...reviewOf(place, rec),
     对话: log.entries,
     例行任务: isLink || rec.clone ? [] : listRoutines(place, id, rec.dir),
@@ -399,6 +404,7 @@ export function accept(place: Place, id: string, 凭据: unknown): EmployeeSumma
   try {
     const rec = conversationRecord(place, id)
     if (rec.config) currentBrain(place.state, rec.dir, rec.config)
+    initPage(rec.dir)
   } catch {
     // 打不开的员工：下次读的时候再清
   }
@@ -432,6 +438,7 @@ export function hire(place: Place, id: string, 凭据: unknown, template?: strin
   const before = target ? fs.existsSync(target) : true
   try {
     hireDraft(place, id, 凭据, template)
+    if (target) initPage(target)
   } finally {
     if (target && !before && fs.existsSync(target)) {
       forgetLook(place, id)

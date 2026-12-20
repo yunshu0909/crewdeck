@@ -1,3 +1,4 @@
+import { PageReview } from './LongPage'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { BRAIN_NAMES } from '../../shared/types'
 import { resetSuffix } from '../../shared/chatQuota'
@@ -930,6 +931,7 @@ export function Timeline(props: {
             </div>
           ))}
           {detail.读不出的行 > 0 && <div className="marker">对话记录里有 {detail.读不出的行} 行读不出，已跳过</div>}
+          {!detail.概要.分身 && <PageReview key={empId} seq={detail.对话.at(-1)?.序号} id={empId} name={name} view={detail.长期页} />}
           {props.tail}
         </div>
       </div>

@@ -57,9 +57,9 @@ export function appendInside(folder: string, rel: string, text: string, opts: { 
 }
 
 /** 新建一个文件，已存在就报错（不覆盖）。 */
-export function createInside(folder: string, rel: string, text: string): void {
+export function createInside(folder: string, rel: string, text: string, opts?: { flush: boolean }): void {
   const file = safePath(folder, rel, { makeParents: true })
-  fs.writeFileSync(file, redact(text), { encoding: 'utf8', flag: 'wx' })
+  fs.writeFileSync(file, redact(text), { encoding: 'utf8', flag: 'wx', flush: opts?.flush ?? false })
 }
 
 /** 读员工文件夹里的文字；是链接或不在文件夹里就报错。不存在返回 undefined。 */

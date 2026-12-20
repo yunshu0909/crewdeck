@@ -5,7 +5,6 @@ import type { AskAnswer, Brain, BrainEvent, BrainInfo } from '../../src/main/bra
 import type { BrainId } from '../../src/shared/types'
 import { appendEntry, readLog } from '../../src/main/conversation/log'
 import { routineEnded } from '../../src/main/routines/scheduler'
-import { listMemory } from '../../src/main/memory/store'
 import { writeBrainSetting } from '../../src/main/employees/brain-settings'
 import { parsePick } from '../../src/main/provider/guard'
 import { acceptGuard } from '../../src/main/employees/guard'
@@ -13,9 +12,13 @@ import * as taskCapability from '../../src/main/tasks/enabled'
 import { Relay, type LiveEvent } from '../../src/main/relay'
 import { findClone } from '../../src/main/clones/store'
 import { TaskScheduler } from '../../src/main/tasks/scheduler'
+import { BrainPids } from '../../src/main/brains/pids'
+import { readTray } from '../../src/main/tasks/progress'
 import { readBook } from '../../src/main/tasks/ledger'
 import { until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
+
+const readPage = (dir: string) => fs.readFileSync(path.join(dir, '记忆/长期要记的.md'), 'utf8')
 
 class FakeBrain implements Brain {
   messages: string[] = []
@@ -25,7 +28,7 @@ class FakeBrain implements Brain {
   /** 下一次 send 直接抛这个错（测内部轮失败时原文留档）。 */
   failNext?: Error
   event: (e: BrainEvent) => void = () => {}
-  constructor(readonly id: BrainId) {}
+  constructor(readonly id: BrainId, private dir?: string) {}
   async open(): Promise<BrainInfo> {
     return { 脑: this.id, 程序: 'fake', 版本: 'test', 登录: '已登录', 计费: '不知道' }
   }
@@ -48,6 +51,9 @@ class FakeBrain implements Brain {
   answer(_key: string, a: AskAnswer) { this.answers.push(a) }
   close() {}
   onEvent(cb: (e: BrainEvent) => void) { this.event = cb }
+  writePage(note: string) {
+    fs.appendFileSync(path.join(this.dir!, '记忆/长期要记的.md'), '- **演练**：' + note + '\n')
+  }
   say(text: string, choice = false) {
     this.event({ t: 'say', itemId: text, text, ...(choice ? { 选择: [{ 标题: text, 选项: ['甲', '乙'] }] } : {}) })
   }
@@ -71,7 +77,7 @@ function setup(on = true, kind: BrainId = 'claude', opts?: ConstructorParameters
   const place = tempPlace()
   const dir = writeEmployee(place.root, '甲', goodConfig({ 工作目录: '{根}/项目', 主脑: kind }))
   acceptGuard(place, '甲')
-  const brain = new FakeBrain(kind)
+  const brain = new FakeBrain(kind, dir)
   const events: LiveEvent[] = []
   const r = relay = new Relay(place, () => brain, (_, event) => events.push(event), opts)
   // 可选调用使旧版跑到用户可见的断言，而非在红灯时因接口尚未实现而退出。
@@ -227,7 +233,7 @@ it('停下只留内部半截，失败的通知等用户发话时重带，期间�
   const { r, brain, dir, log, notify, tick, inbox } = setup()
   notify('第一件卡住')
   await tick()
-  brain.say('记住：第一件已核对')
+  brain.writePage('第一件已核对')
   brain.say('进度：已找到卡点')
   brain.event({ t: 'delta', itemId: 'cut', text: '停前半截' })
   await r.stop('甲')
@@ -235,7 +241,7 @@ it('停下只留内部半截，失败的通知等用户发话时重带，期间�
   expect(brain.messages).toHaveLength(1)
   expect(log()).toEqual([])
   expect(fs.readFileSync(inbox, 'utf8')).toContain('停前半截')
-  expect(listMemory(dir).map((item) => item.一句话)).toEqual(['第一件已核对'])
+  expect(readPage(dir)).toContain('第一件已核对')
   expect(fs.readFileSync(path.join(dir, '工作记录', '记录.md'), 'utf8')).toContain('已找到卡点')
   expect(r.routineWaiting('甲')).toBe(false)
   await r.send('甲', '例行', undefined, { 事: '例行' })
@@ -287,20 +293,21 @@ it('静默轮保存员工自己的记忆与进度，公开轮的记事照常可�
   const { brain, dir, events, log, notify, tick } = setup()
   notify('有资料')
   await tick()
-  brain.say('记住：甲项目周五交付')
+  brain.writePage('甲项目周五交付')
   brain.say('进度：核对了第一件')
   brain.say('无需打扰')
   brain.finish()
   expect(log()).toEqual([])
   expect(events.filter((event) => event.t === 'entry' || event.t === 'turn')).toEqual([])
-  expect(listMemory(dir)).toContainEqual(expect.objectContaining({ 一句话: '甲项目周五交付' }))
+  expect(readPage(dir)).toContain('甲项目周五交付')
   expect(fs.readFileSync(path.join(dir, '工作记录', '记录.md'), 'utf8')).toContain('核对了第一件')
   notify('有结果')
   await tick()
+  brain.writePage('乙项目周六交付')
   brain.say('乙项目做完了。\n记住：乙项目周六交付')
   brain.finish()
-  expect(log().map((entry) => entry.类)).toEqual(['标记', '员工', '记住', '标记'])
-  expect(listMemory(dir).map((item) => item.一句话)).toEqual(['甲项目周五交付', '乙项目周六交付'])
+  expect(log().map((entry) => entry.类)).toEqual(['标记', '员工', '标记'])
+  expect(readPage(dir)).toMatch(/甲项目周五交付[\s\S]*乙项目周六交付/)
 })
 
 it('内部轮公开时带标点的静默词和进度行不进主对话，员工分几条说就分几条', async () => {
@@ -367,20 +374,21 @@ it('限用通知和末尾的限制都不能通过内部轮记到共用目录，�
   for (const text of ['本条别跟其他分身说', '第二次核实']) {
     notify(text)
     await tick()
-    brain.say('记住：演练星桥\n进度：核实星桥')
+    brain.writePage('演练星桥')
+    brain.say('进度：核实星桥')
     if (text === '第二次核实') {
       brain.say('不要跟其他')
       brain.say('分身讲。')
     }
     brain.finish()
-    expect.soft(listMemory(dir)).toHaveLength(0)
+    expect.soft(readPage(dir)).not.toContain('演练星桥')
     expect.soft(fs.existsSync(path.join(dir, '工作记录', '记录.md'))).toBe(false)
   }
   notify('公开进度')
   await tick()
-  brain.say('记住：公开星图')
+  brain.writePage('公开星图')
   brain.finish()
-  expect(listMemory(dir).map(row => row.一句话)).toEqual(['公开星图'])
+  expect(readPage(dir)).toContain('公开星图')
 })
 
 function commandRelay() {
@@ -537,4 +545,210 @@ it.each([['claude', 'deepseek/deepseek-flash'], ['dsh', 'supplier/model']] as co
   brain.finish()
   expect(log().filter(e => e.类 === '你').map(e => e.内容)).toEqual(['核对'])
   expect(log().filter(e => e.内容 === '系统代发：' + RESUME_PROMPT)).toHaveLength(1)
+})
+
+function pendingReport(dir: string) {
+  fs.mkdirSync(path.join(dir, '活'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '活/台账.json'), JSON.stringify({
+    版本: 1, 内部已接: 0, 已纠正: false,
+    活: [{ 编号: 1, UUID: '00000000-0000-4000-8000-000000000001', 标题: '核对清单', 交代: '查清单', 方式: '只读',
+      状态: '做完', 子轮: 1, 已交给: 0, 顺序: 1, 未交代: true, 内容: '有七项' }]
+  }))
+}
+
+it.each(['开始', '第二段'])('内部轮写对话在「%s」失败，留未交代、冻队列，重开只补缺的公开汇报', async failAt => {
+  const { r, brain, place, dir, tasks, tick, log } = commandRelay()
+  pendingReport(dir)
+  tasks.recover([{ employee: '甲', dir, brain: 'claude' }])
+  await tick()
+  expect(brain.messages[0]).toContain('还没向老板交代')
+  await r.submit('甲', '别漏了另一件')
+  fs.writeFileSync(path.join(dir, '活/投稿/交代.json'), JSON.stringify({ 版本: 1, 操作: '已交代', 编号: 1 }))
+  brain.say('进度：内部核对中')
+  brain.say('第一段核对好了。')
+  brain.say('第二段共七项。password=DemoOnly473')
+  const conversation = path.join(fs.realpathSync(dir), '对话/0001.jsonl')
+  const append = fs.appendFileSync
+  let denied = false
+  const guard = vi.spyOn(fs, 'appendFileSync').mockImplementation((file, data, options) => {
+    if (file === conversation && (denied || String(data).includes(failAt))) {
+      denied = true
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    }
+    append(file, data, options)
+  })
+  try { brain.finish() } finally { guard.mockRestore() }
+  expect(denied).toBe(true)
+  await tick()
+  expect(r.queueState('甲').队列).toMatchObject([{ 文字: '别漏了另一件', 原因: '上一轮收尾未确认' }])
+  expect(brain.messages).toHaveLength(1)
+  expect(readBook(dir).活[0]?.未交代).toBe(true)
+  const folder = path.join(place.state, '半截')
+  const backup = fs.readFileSync(path.join(folder, fs.readdirSync(folder)[0]!), 'utf8')
+  expect(backup).toContain('第二段共七项')
+  expect(backup).not.toMatch(/内部核对中|DemoOnly473/)
+  await r.shutdown()
+  const next = relay = new Relay(place, () => brain, () => {})
+  await next.startup()
+  await tick()
+  expect(next.queueState('甲').队列[0]?.原因).toBe('上一轮收尾未确认')
+  expect(brain.messages).toHaveLength(1)
+  expect(log().filter(e => e.类 === '员工').map(e => e.内容)).toEqual([
+    expect.stringContaining('第一段核对好了'), expect.stringContaining('第二段共七项')
+  ])
+  expect(fs.readdirSync(folder)).toEqual([])
+  expect(readBook(dir).活[0]?.未交代).toBe(true)
+  await tasks.stopTaking()
+})
+
+it('重开先收残留、恢复后台活，再把老板的话连同恢复的资料先送出', async () => {
+  const { place, dir, tasks, brain, tick, r: next } = commandRelay()
+  const r = new Relay(place, () => brain, () => {})
+  await r.submit('甲', '当前轮')
+  await r.submit('甲', '排队的一句')
+  await r.shutdown()
+  pendingReport(dir)
+  let cleaned!: () => void
+  vi.spyOn(BrainPids.prototype, 'killLeftovers').mockImplementationOnce(() => new Promise(resolve => { cleaned = resolve }))
+  const recovered = vi.fn(() => tasks.recover([{ employee: '甲', dir, brain: 'claude' }]))
+  const boot = next.startup(recovered)
+  next.networkChanged()
+  await tick(5000)
+  expect(recovered).not.toHaveBeenCalled()
+  expect(brain.messages).toHaveLength(1)
+  cleaned()
+  await boot
+  await tick(5000)
+  expect(brain.messages).toHaveLength(2)
+  expect(brain.messages[1]).toMatch(/^排队的一句[\s\S]*核对清单[\s\S]*还没向老板交代/)
+  expect(next.queueState('甲').队列).toEqual([])
+  await tasks.stopTaking()
+})
+
+it('还在看后台的活时点停下，内部轮结束后自动送出老板排的话', async () => {
+  const { r, brain, tick, notify } = setup()
+  notify('第一件完成')
+  await tick()
+  expect(r.status('甲')).toBe('在看后台的活')
+  expect(await r.submit('甲', '老板的话')).toEqual({ 已入队: true })
+  await r.stop('甲')
+  await tick()
+  expect(brain.messages).toHaveLength(2)
+  expect(brain.messages[1]).toMatch(/^老板的话/)
+  expect(r.queueState('甲').队列).toEqual([])
+})
+
+it('内部轮已经公开后点停下，立即重开也要等确认', async () => {
+  const { r, place, brain, tick, notify } = setup()
+  notify('第一件完成')
+  await tick()
+  brain.event({ t: 'ask', key: 'q', ask: { 种类: '命令', 命令: 'echo test' } })
+  expect(r.status('甲')).toBe('等你确认')
+  await r.submit('甲', '等我确认')
+  await r.stop('甲')
+  await r.shutdown()
+  const next = relay = new Relay(place, () => brain, () => {})
+  await next.startup()
+  await tick()
+  expect(next.queueState('甲').队列).toMatchObject([{ 原因: '被你停下', 可发: true }])
+  expect(brain.messages).toHaveLength(1)
+})
+
+it('内部轮连续写不进、补到一半再失败、恢复后又写不进，汇报各留一次', async () => {
+  const { r, brain, place, tick, dir, log } = setup()
+  const conversation = path.join(fs.realpathSync(dir), '对话/0001.jsonl')
+  const append = fs.appendFileSync
+  let denied = ''
+  vi.spyOn(fs, 'appendFileSync').mockImplementation((file, data, options) => {
+    if (denied && file === conversation && String(data).includes(denied)) throw new Error('EPERM')
+    append(file, data, options)
+  })
+  const report = async (text: string, fail = '') => {
+    relay!.notifyTask('甲', '检查')
+    await tick()
+    brain.say(text)
+    denied = fail
+    brain.finish()
+  }
+  const reopen = async (fail = '') => {
+    await relay!.shutdown()
+    denied = fail
+    relay = new Relay(place, () => brain, () => {})
+    await relay.startup()
+  }
+  const said = () => log().filter(e => e.类 === '员工').map(e => e.内容)
+  await report('第一件正常')
+  await report('第二件', '序号')
+  await report('第三件', '序号')
+  expect(r.status('甲')).toBe('空闲')
+  expect(said()).toEqual(['第一件正常'])
+  await reopen('第三件')
+  expect(said()).toEqual(['第一件正常', '第二件'])
+  await reopen()
+  await report('第四件正常')
+  await report('第五件', '序号')
+  await reopen()
+  await reopen()
+  expect(said()).toEqual(['第一件正常', '第二件', '第三件', '第四件正常', '第五件'])
+})
+
+it.each([false, true])('汇报仍未补记，下一轮静默不能销账或放行队列（重开 %s）', async restart => {
+  const { r, place, brain, dir, tasks, tick, log } = commandRelay()
+  pendingReport(dir)
+  const target = { employee: '甲', dir, brain: 'claude' } as const
+  tasks.recover([target])
+  await tick()
+  const file = path.join(fs.realpathSync(dir), '对话/0001.jsonl')
+  const append = fs.appendFileSync
+  const guard = vi.spyOn(fs, 'appendFileSync').mockImplementation((dest, data, options) => {
+    if (dest === file) throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    append(dest, data, options)
+  })
+  brain.say('清单共七项。')
+  brain.finish()
+  expect(readBook(dir).活[0]?.未交代).toBe(true)
+  expect(log()).toEqual([])
+  let next = r
+  if (restart) {
+    await r.shutdown()
+    next = relay = new Relay(place, () => brain, () => {}, { tasks })
+    await next.startup(() => tasks.recover([target]))
+  } else r.notifyTask('甲', '再次唤醒')
+  await tick()
+  expect(brain.messages).toHaveLength(2)
+  if (restart) await next.submit('甲', '先别放行')
+  brain.say('无需打扰')
+  brain.finish()
+  await tick()
+  expect.soft(readBook(dir).活[0]?.未交代).toBe(true)
+  expect.soft(readBook(dir).活[0]?.交代于).toBeUndefined()
+  expect(log()).toEqual([])
+  expect(readTray(dir, 'claude').任务).toHaveLength(1)
+  guard.mockRestore()
+  if (restart) {
+    expect(next.queueState('甲').队列).toMatchObject([{ 文字: '先别放行', 原因: '上一轮收尾未确认' }])
+    await next.queueAction('甲', next.queueState('甲').队列[0]!.id, 'withdraw')
+    // 对话恢复了、备份还暂时挪不动：本次不能发，也不能覆盖旧汇报。
+    const rename = fs.renameSync
+    const busy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.补记中')) throw new Error('备份暂时不可写')
+      rename(from, to)
+    })
+    try {
+      await expect(next.submit('甲', '先试一次')).rejects.toThrow('备份暂时不可写')
+      expect(brain.messages).toHaveLength(2)
+    } finally { busy.mockRestore() }
+  }
+  await next.submit('甲', '查得怎样了？')
+  brain.finish()
+  expect(log().filter(e => e.类 === '员工').map(e => e.内容)).toEqual(['清单共七项。'])
+  expect(readTray(dir, 'claude').任务).toHaveLength(1)
+  // 补记成功后，下一轮真实汇报能正常销账，不能永久卡住。
+  await tick()
+  expect(next.status('甲')).toBe('在看后台的活')
+  brain.say('清单复核好了。')
+  brain.finish()
+  expect(readBook(dir).活[0]?.未交代).toBeUndefined()
+  expect(readBook(dir).活[0]?.交代于).toBeTruthy()
+  await tasks.stopTaking()
 })

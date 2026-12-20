@@ -18,7 +18,7 @@ let relay: Relay | undefined
 afterEach(() => relay?.shutdown())
 
 function world(place = tempPlace(), level: '原样' | '只读' = '原样') {
-  const f = fakeEnv()
+  const f = fakeEnv({ FAKE_LONG_PAGE: path.join(place.root, '员工/甲/记忆/长期要记的.md') })
   const creds = path.join(f.mark, '..', 'creds.yaml')
   fs.writeFileSync(creds, 'x')
   const patch = path.join(f.mark, '..', 'p.yml')
@@ -182,13 +182,14 @@ describe('搬家', () => {
     acceptGuard(b.place, '甲') // 你过目「用这些」
     relay = new Relay(b.place, b.make, () => undefined)
     relay.startup()
-    await relay.send('甲', '记住这个')
+    await relay.send('甲', '演练写偏好')
     await until(() => ends(dirB) === 2)
     const start = b.f.read().find((l) => l.类 === '开会话')!.参数 as { sandbox?: string; developerInstructions: string }
     expect(start.sandbox).toBe('danger-full-access') // 0.6 起搬来的也照全开
     expect(start.developerInstructions).toContain('暗号是蓝鲸')
     expect(b.f.read().some((l) => l.类 === '接会话')).toBe(false)
-    expect(fs.readFileSync(path.join(dirB, '记忆', 'MEMORY.md'), 'utf8')).toContain('老板喜欢短句')
+    expect(fs.readFileSync(path.join(dirB, '记忆', '长期要记的.md'), 'utf8')).toContain('老板喜欢短句')
+    expect(fs.readFileSync(path.join(dirA, '记忆', '长期要记的.md'), 'utf8')).not.toContain('老板喜欢短句')
 
   })
 

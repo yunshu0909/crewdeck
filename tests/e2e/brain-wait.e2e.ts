@@ -270,10 +270,11 @@ for (const look of [
       await expect(panel(page)).toHaveCount(0)
       await expect(brain(page)).toContainText('正在切到 Codex…')
       await page.screenshot({ path: evidence('sw-long-fold-after-light-std.png'), animations: 'disabled' })
-      fs.rmSync(gate)
-      await expect(brain(page)).not.toContainText('正在切到', { timeout: 15000 })
-      await expect(brain(page)).toHaveAttribute('title', 'Codex')
-    } else fs.rmSync(gate)
+    }
+    // 三种窗口都等切换提交，避免 afterEach 在交接刚放行时打断它。
+    fs.rmSync(gate)
+    await expect(brain(page)).not.toContainText('正在切到', { timeout: 15000 })
+    await expect(brain(page)).toHaveAttribute('title', 'Codex')
   })
 }
 

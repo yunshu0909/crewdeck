@@ -33,13 +33,13 @@ it('R3/R4/R5 两个开着的分身各自发话，下一轮用上另一位的新�
     }
   }))
   const [first, second] = clones.map(({ uuid }) => '.clone-' + uuid) as [string, string]
-  const fake = fakeEnv()
+  const fake = fakeEnv({ FAKE_LONG_PAGE: path.join(owner, '记忆/长期要记的.md') })
   const relay = new Relay(place, () => new CodexBrain(FAKE_CODEX, fake.env), () => undefined)
   try {
     const sent = await Promise.allSettled([relay.send(first, '甲的第一句'), relay.send(second, '乙的第一句')])
     expect(sent.map((item) => item.status)).toEqual(['fulfilled', 'fulfilled'])
     await until(() => clones.every(({ dir }) => readLog(dir).entries.some((entry) => entry.内容 === '结束')))
-    await relay.send(first, '记住这个')
+    await relay.send(first, '演练写偏好')
     await until(() => readLog(clones[0]!.dir).entries.filter((entry) => entry.内容 === '结束').length === 2)
     await relay.send(second, '刚才记下的是什么？')
     await until(() => readLog(clones[1]!.dir).entries.filter((entry) => entry.内容 === '结束').length === 2)
@@ -48,7 +48,7 @@ it('R3/R4/R5 两个开着的分身各自发话，下一轮用上另一位的新�
     expect(readLog(clones[1]!.dir).entries.filter((entry) => entry.类 === '你').map((entry) => entry.内容))
       .toEqual(['乙的第一句', '刚才记下的是什么？'])
     expect(readLog(owner).entries).toEqual([])
-    expect(fs.readFileSync(path.join(owner, '记忆', 'MEMORY.md'), 'utf8')).toContain('老板喜欢短句')
+    expect(fs.readFileSync(path.join(owner, '记忆', '长期要记的.md'), 'utf8')).toContain('老板喜欢短句')
   } finally {
     relay.shutdown()
   }

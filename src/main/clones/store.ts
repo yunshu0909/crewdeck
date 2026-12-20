@@ -8,7 +8,6 @@ import { SETTINGS_FILE, readBrainSettings } from '../employees/brain-settings'
 import { noticeEmployee } from '../employees/moved'
 import type { EmployeeRecord } from '../employees/store'
 import { createInside, readInside, safePath } from '../employees/writer'
-import { listMemory } from '../memory/store'
 import { employeeDirOf, isSafeId, rootDirs, rootKey, type Place } from '../paths'
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
@@ -27,7 +26,6 @@ interface Clone {
 
 interface Group {
   identity: string
-  firstMemory?: string
   clones: Clone[]
   deleting?: { ownerPath: string; instancePaths: string[] }
 }
@@ -798,21 +796,11 @@ export function findClone(place: Place, id: string): CloneTarget {
   throw new Error('这个分身已经关掉了')
 }
 
-/** 本人已经在跑的会话从第一次开分身时的位置接着读共享记忆。 */
-export function memoryBaseline(place: Place, id: string, dir: string): string | undefined {
-  try {
-    return groupOf(read(place), id, dir)?.firstMemory
-  } catch {
-    return undefined
-  }
-}
-
 export function openClone(place: Place, owner: EmployeeRecord): CloneTarget {
   if (!owner.config || isClone(owner.id)) throw new Error('只能从本人开分身')
   const roster = read(place)
   const group = groupOf(roster, owner.id, owner.dir) ?? {
     identity: employeeIdentity(owner.dir),
-    firstMemory: listMemory(owner.dir, 1).at(-1)?.文件 ?? '',
     clones: []
   }
   const used = new Set(group.clones.map((clone) => clone.number))

@@ -1,3 +1,5 @@
+import { offerFirst, decide, pendingPage } from '../../src/main/memory/long-page'
+import { blankPage } from '../../src/shared/long-page'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,10 +28,10 @@ import { goodConfig, tempPlace, writeEmployee } from './helpers'
 const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
-  'src/main/relay.ts': 3207,
-  'src/main/index.ts': 1595,
+  'src/main/relay.ts': 3177,
+  'src/main/index.ts': 1591,
   'src/renderer/App.tsx': 1246,
-  'src/main/brains/dsh.ts': 1038
+  'src/main/brains/dsh.ts': 1037
 }
 
 export const REQUIRED_INVARIANT_ANCHORS: Record<number, readonly string[]> = {
@@ -338,6 +340,22 @@ describe('要老板处理的事项种类集中登记与真实生产/消退/组�
           return {
             active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
             resolved: { emps: [neutralEmp], details: { 甲: resolvedInfo }, drafts: [] }
+          }
+        }
+      },
+      看一眼长期页: {
+        expectedSource: 'main/sidebar.ts',
+        expectedClass: 'todo-kind',
+        build: () => {
+          const place = tempPlace()
+          const dir = writeEmployee(place.root, '甲', goodConfig())
+          const state = new SidebarState(place, () => false)
+          offerFirst(place.state, dir, blankPage, 1)
+          const activeInfo = state.read('甲', baseRelay)
+          decide(place.state, dir, pendingPage(place.state, dir)!.id, false)
+          return {
+            active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
+            resolved: { emps: [neutralEmp], details: { 甲: state.read('甲', baseRelay) }, drafts: [] }
           }
         }
       },

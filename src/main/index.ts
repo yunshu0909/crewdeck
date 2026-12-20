@@ -208,8 +208,8 @@ function start(keys: ApiKeys): void {
   })
 
   // 每家大脑一个接头，只起你电脑上已经装好的那一份。
-  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string, reviewed?: EmployeeRecord): Brain => {
-    let { env, ownDirs } = employeeEnvironment(place, keys, employee, b, reviewed)
+  const makeBrain = (employee: string, b: BrainId, watch?: WatchProcess, token?: string, reviewed?: EmployeeRecord, daily = false): Brain => {
+    let { env, ownDirs } = employeeEnvironment(place, keys, employee, b, reviewed, daily)
     const track = (brain: Brain) => Object.assign(brain, { keyRevision: keys.revision })
     // 后台帮手带上这一件的记号：它收尾期起的后代也带着，退出/清理时按记号就能收齐
     if (token) env = { ...env, CREWDECK_TASK_TOKEN: token }
@@ -229,17 +229,17 @@ function start(keys: ApiKeys): void {
       const yourHome = (TEST && process.env.CREWDECK_DSH_HOME) || path.join(os.homedir(), '.dsh')
       const credentials = path.join(yourHome, '.credentials.yaml')
       const desktopPatch = path.join(yourHome, 'profiles', 'desktop', 'cordis.patch.yml')
-      const patch = path.join(dir, '覆盖层.yml')
+      const patch = path.join(dir, daily ? '日报覆盖层.yml' : '覆盖层.yml')
       fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(patch, dshPatch(credentials))
-      return track(new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, desktopPatch }, watch))
+      fs.writeFileSync(patch, dshPatch(credentials, undefined, daily))
+      return track(new DshBrain(program, env, { home: path.join(dir, 'home'), patch, credentials, desktopPatch, draftOnly: daily }, watch))
     }
     if (b === 'agy') {
       const program = locateProgram('agy')
       if (!program) throw new Error('找不到 Antigravity（agy）：在终端里运行 curl -fsSL https://antigravity.google/cli/install.sh | bash 装好，再运行一次 agy 用 Google 账号登录')
       // 原样起官方 agy；用量逐句记在 Crewdeck 自己的状态目录。主对话和后台帮手一样权限全开（带它官方的全开参数）
       // 员工自己的文件夹加进它的工作区（官方 --add-dir）：读说明、方法、记忆不用每次弹卡
-      return track(new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs }, watch))
+      return track(new AgyBrain(program, env, { usage: agyUsageRoot(place), defaultsFile: path.join(place.state, 'agy', '默认设置.json'), dirs: ownDirs, draftOnly: daily }, watch))
     }
     if (b === 'claude') {
       const program = locateProgram('claude')
@@ -543,7 +543,8 @@ function start(keys: ApiKeys): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices })
+  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices,
+    makeDaily: (id, b) => makeBrain(id, b, undefined, undefined, undefined, true) })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
   scrubHooks.f = relay.scrubFor.bind(relay)
 
@@ -563,17 +564,20 @@ function start(keys: ApiKeys): void {
     now: clock().getTime()
   })
   const trayTimers = new Map<string, NodeJS.Timeout>()
+  const trayFor = (employee: string) => {
+    const rec = conversationRecord(place, employee)
+    const 日报 = relay.daily.activity(rec.clone?.ownerId ?? employee)
+    const brain = relay.effective(rec).脑
+    const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
+    const tray = tasksEnabled(brain) ? readTray(rec.dir, brain, work, liveTrayProgress(rec)) : { 任务: [] }
+    return 日报 ? { ...tray, 日报 } : tray
+  }
   const sendTrayNow = (employee: string): void => {
-    if (!tasksOn()) return
-    try {
-      const rec = conversationRecord(place, employee)
-      const brain = relay.effective(rec).脑
-      if (!tasksEnabled(brain)) return
-      const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-      send({ 员工: employee, t: 'tray', 托盘: readTray(rec.dir, brain, work, liveTrayProgress(rec)) })
-    } catch {
-      // 员工可能正在被删除或换文件夹：这一下不推，下一次变化再说
-    }
+    try { send({ 员工: employee, t: 'tray', 托盘: trayFor(employee) }) } catch { /* 员工可能正在删除 */ }
+  }
+  relay.daily.changed = id => {
+    sendTrayNow(id)
+    if (viewingId && isClone(viewingId)) sendTrayNow(viewingId)
   }
   const sendTraySoon = (employee: string): void => {
     if (trayTimers.has(employee)) return
@@ -590,13 +594,7 @@ function start(keys: ApiKeys): void {
   const routines = new Routines({
     place, changed: sendTraySoon, now: clock,
     employees: () => {
-      try {
-        return listEmployees(place)
-          .filter((r) => !r.problems.length)
-          .map((r) => ({ id: r.id, dir: r.dir }))
-      } catch {
-        return []
-      }
+      try { return listEmployees(place).filter(r => !r.problems.length) } catch { return [] }
     },
     status: (id) => (quitting || relay.isRemoving(id) ? '删除中' : relay.status(id)),
     waiting: (id) => relay.routineWaiting(id),
@@ -626,7 +624,10 @@ function start(keys: ApiKeys): void {
       }
     }
   })
-  ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => routines.tick()
+  const tick = async (away = false, startup = false) => {
+    await Promise.all([routines.tick(away), relay.daily.tick(clock(), away || startup)])
+  }
+  ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => tick()
 
   // 总管桌面上还有没有后台活在写（没写目录的后台活按在总管桌面算）：草稿先不出卡、不返修。
   const chiefDeskBusy = (): boolean => {
@@ -890,14 +891,9 @@ function start(keys: ApiKeys): void {
     if (TEST) logOpen({ 种类: '访达', 目标: target })
     else shell.showItemInFolder(target)
   }))
-  handle('crewdeck:progress', (id) => {
-    if (!tasksOn()) return { 任务: [] }
-    const rec = conversationRecord(place, String(id))
-    const brain = relay.effective(rec).脑
-    if (!tasksEnabled(brain)) return { 任务: [] }
-    const work = rec.config ? resolveWorkDir(rec.config.工作目录, place.root) : undefined
-    return readTray(rec.dir, brain, work, liveTrayProgress(rec))
-  })
+  handle('crewdeck:progress', id => trayFor(String(id)))
+  handle('crewdeck:daily', (id, enabled, all) => relay.daily.profile(String(id), clock(), enabled, all === true))
+  handle('crewdeck:daily-report', (id, day) => relay.daily.read(String(id), String(day)))
   const runtimeOf = async (id: unknown) => {
     const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
     let eff: ReturnType<Relay['effective']> | undefined
@@ -1013,7 +1009,7 @@ function start(keys: ApiKeys): void {
   const providerVersion = () => new Promise<string | undefined>((resolve) => {
     const program = providerProgram()
     if (!program) return resolve(undefined)
-    execFile(program, ['--version'], { env: brainEnv(), timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
+    execFile(program, ['--version'], { env: brainEnv(process.env, 'claude'), timeout: 20000 }, (err, out) => resolve(err ? undefined : parseVersion(String(out))))
   })
   const providerList = () => ({
     providers: PROVIDER_IDS.map((id) => {
@@ -1271,6 +1267,7 @@ function start(keys: ApiKeys): void {
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
     return withTaskCounts(list)
   })
+  handle('crewdeck:decide-long-page', (id, token, use) => relay.reviewPage(String(id), token, use))
   handle('crewdeck:accept-guard', (id, token) => {
     const who = String(id)
     return withTaskCounts(service.accept(place, isClone(who) ? findClone(place, who).ownerId : who, token))
@@ -1281,8 +1278,7 @@ function start(keys: ApiKeys): void {
     if (!TEST) await shell.openPath(dir)
   })
   // 本机网页交给系统默认浏览器：先问 https 的默认处理应用（macOS 的 LaunchServices），再让它打开这个文件。
-  // 不直接用 shell.openPath 是因为它按 .html 的文件关联选应用：用户把 .html 关联到编辑器时，双击和 openPath 都会进编辑器，
-  // 看不到网页里的按钮。问不到默认浏览器时退回 shell.openPath（和双击一样）。
+  // 直接打开可能进编辑器，问不到默认浏览器时再退回 shell.openPath。
   const openWithDefaultBrowser = async (file: string): Promise<string> => {
     if (process.platform === 'darwin') {
       try {
@@ -1486,27 +1482,13 @@ function start(keys: ApiKeys): void {
         for (const id of tasks.busy()) sendTraySoon(id)
         if (connectivity.blocked) return
         setTimeout(() => { if (!quitting) for (const id of tasks.busy()) sendTraySoon(id) }, 5000).unref()
-        void routines.tick()
+        void tick()
         void draftWatch.check()
         if (!TEST) checkStuckTasks()
       })
-      await relay.startup()
-      if (quitting) return
-      // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
-      setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
-      // 问 Claude Code 能选哪些模型（起一个不发话的它，几秒）：放后台
-      setTimeout(() => void claudeModels.refresh().catch(() => undefined), 0)
-      // 用量统计：正式模式一直跑；测试模式只有设了 CREWDECK_USAGE_TICK_MS 才自己转。
-      if (!TEST || process.env.CREWDECK_USAGE_TICK_MS) usage.start()
-      // ZCode 下线后留下的状态目录（配置副本、会话库）清掉；排在关残留进程之后，免得刚删又被写回。
-      // 只认 Crewdeck 状态目录下这一个，绝不碰用户家目录的 ~/.zcode。
-      try {
-        dropZCodeState(place.state)
-      } catch (err) {
-        console.error(`[crewdeck] 清理 ZCode 状态目录没成：${(err as Error).message}`)
-      }
-      void taskRunner.recover()
-      if (tasksOn()) {
+      await relay.startup(async () => {
+        await taskRunner.recover()
+        if (quitting || !tasksOn()) return
         const targets: TaskTarget[] = []
         for (const rec of listEmployees(place)) {
           if (!rec.config || rec.problems.length) continue
@@ -1521,16 +1503,30 @@ function start(keys: ApiKeys): void {
           }
         }
         tasks.recover(targets)
-        if (!TEST) {
-          checkStuckTasks()
-          stuckReminderTimer = setInterval(checkStuckTasks, 60_000)
-        }
+      })
+      if (quitting) return
+      // 读本机 Claude Code 记录认模型版本：放后台，不挡打开窗口；读不到当没见过
+      setTimeout(() => void modelVersions.refresh().catch(() => undefined), 0)
+      // 问 Claude Code 能选哪些模型（起一个不发话的它，几秒）：放后台
+      setTimeout(() => void claudeModels.refresh().catch(() => undefined), 0)
+      // 用量统计：正式模式一直跑；测试模式只有设了 CREWDECK_USAGE_TICK_MS 才自己转。
+      if (!TEST || process.env.CREWDECK_USAGE_TICK_MS) usage.start()
+      // ZCode 下线后留下的状态目录（配置副本、会话库）清掉；排在关残留进程之后，免得刚删又被写回。
+      // 只认 Crewdeck 状态目录下这一个，绝不碰用户家目录的 ~/.zcode。
+      try {
+        dropZCodeState(place.state)
+      } catch (err) {
+        console.error(`[crewdeck] 清理 ZCode 状态目录没成：${(err as Error).message}`)
+      }
+      if (tasksOn() && !TEST) {
+        checkStuckTasks()
+        stuckReminderTimer = setInterval(checkStuckTasks, 60_000)
       }
       routines.start()
-      void routines.tick() // 打开时先看一遍：关着的时候错过的补跑一次
+      void tick(false, true) // 打开时先看一遍：关着的时候错过的补跑一次
       // 之后每 30 秒看一遍；睡眠醒来马上看一遍。测试模式不自己转（用 __crewdeckTickRoutines 手动看）
-      if (!TEST || process.env.CREWDECK_ROUTINE_TICK_MS) setInterval(() => void routines.tick(), Number(process.env.CREWDECK_ROUTINE_TICK_MS) || 30000)
-      powerMonitor.on('resume', () => { void routines.tick(true); void updater.check() })
+      if (!TEST || process.env.CREWDECK_ROUTINE_TICK_MS) setInterval(() => void tick(), Number(process.env.CREWDECK_ROUTINE_TICK_MS) || 30000)
+      powerMonitor.on('resume', () => { void tick(true); void updater.check() })
       // 草稿检查：打开时先看一遍，之后每 10 秒看一眼；睡眠醒来马上看。测试模式手动触发（__crewdeckCheckDrafts）
       void draftWatch.check()
       if (!TEST || process.env.CREWDECK_DRAFT_TICK_MS) setInterval(() => void draftWatch.check(), Number(process.env.CREWDECK_DRAFT_TICK_MS) || 10000)

@@ -6,7 +6,7 @@
 // 没有固定证书时使用临时签名，换新版后系统可能重新问授权。
 // 从 GitHub Releases 安装：下载适合 Mac 芯片的 ZIP，解压后打开应用。无需 Node.js、开发工具或本机签名证书。
 // 下载包的首次放行和升级步骤见随同发布的 Release.md。制作发布 ZIP 另需可用的 Git 和定版源码。
-// 用法：node scripts/pack-app.mjs [--out 目录（默认 dist）] [--no-build] [--install | --release]
+// 用法：node scripts/pack-app.mjs [--out 目录（默认 dist）] [--no-build] [--install [--restart] | --release]
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -19,6 +19,7 @@ const flag = (n) => argv.includes(n)
 const outIdx = argv.indexOf('--out')
 const outDir = path.resolve(outIdx >= 0 ? argv[outIdx + 1] : path.join(REPO, 'dist'))
 const release = flag('--release')
+if (flag('--restart') && !flag('--install')) fail('--restart 只能和 --install 一起用。')
 const version = fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim()
 // 同名的新证书也会被 macOS 当成不同的签名身份。
 const { bundleId, signingName, signingFingerprint } = JSON.parse(fs.readFileSync(path.join(REPO, 'src/shared/mac-signing.json'), 'utf8'))
@@ -184,7 +185,7 @@ run('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${requirement}`,
 if (identity !== '-') console.log(`· 用本机证书签名并核验：${signingName}`)
 
 /** 把打好的包换到目标位置：先放到目标旁边，再整个换名字顶替；旧的最后才删。 */
-function swapInto(source, target) {
+function swapInto(source, target, beforeReplace) {
   const dir = path.dirname(target)
   const staged = fs.mkdtempSync(path.join(dir, '.crewdeck-new-'))
   scratch.push(staged)
@@ -192,8 +193,12 @@ function swapInto(source, target) {
   const next = path.join(staged, path.basename(source))
   try {
     // 同一个文件夹里（打包的临时位置就在输出目录下）直接挪过去，不再复制一份占空间
-    if (path.dirname(path.dirname(source)) === dir) fs.renameSync(source, next)
-    else run('/usr/bin/ditto', [source, next])
+    if (path.dirname(source) === work) fs.renameSync(source, next)
+    else {
+      run('/usr/bin/ditto', [source, next])
+      run('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${requirement}`, next])
+    }
+    beforeReplace?.()
     if (fs.existsSync(target)) fs.renameSync(target, old)
     fs.renameSync(next, target)
   } catch (err) {
@@ -231,16 +236,42 @@ const same = (() => {
   try {
     return fs.realpathSync.native(outDir) === fs.realpathSync.native('/Applications')
   } catch {
-    return false
+    fail('无法确认输出目录是否为「应用程序」，未替换旧版。请检查目录权限。')
   }
 })()
-if (flag('--install') && !same) {
-  // 先装进「应用程序」（从打好的那份复制），再把打好的挪到输出目录
-  swapInto(app, target)
+// 旧进程还在时换掉可执行文件，会让 macOS 收回它读写文稿的权限。查不清也不换。
+function processExists(match, pattern) {
+  // 从员工或帮手运行时，Crewdeck 本身可能是祖先进程，macOS 默认会把它排除。
+  const { status } = spawnSync('/usr/bin/pgrep', ['-a', match, pattern])
+  if (status !== 0 && status !== 1) fail('查不到 Crewdeck 的运行状态，没装进去。请确认退出后重试。')
+  return status === 0
 }
-swapInto(app, final)
-console.log(`✓ 打好了：${final}（Crewdeck ${version}）`)
 
-if (flag('--install')) {
+function running() {
+  // 主进程退出后包内的 Electron Helper 可能还在收尾。
+  return processExists('-x', executableName) || processExists('-f', '^/Applications/Crewdeck\\.app/Contents/')
+}
+
+function requireStopped() {
+  if (running()) fail('Crewdeck 还开着，没装进去。请先退出再安装，或在终端运行 npm run pack:install -- --restart 自动退出、换上并重新打开。')
+}
+
+if (!same) {
+  swapInto(app, final)
+  console.log(`✓ 打好了：${final}（Crewdeck ${version}）`)
+}
+if (same || flag('--install')) {
+  if (flag('--restart') && running()) {
+    // 只请求正常退出，取消退出或超时都保留旧版。
+    run('/usr/bin/osascript', ['-e', `if application id "${bundleId}" is running then tell application id "${bundleId}" to quit`], { timeout: 30000 })
+    const deadline = Date.now() + 30000
+    while (running()) {
+      if (Date.now() >= deadline) fail('Crewdeck 还没退出，没装进去。请退出后重试。')
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+    }
+  } else requireStopped()
+  // 复制期间可能又被打开，换名字前再查一次。输出目录就是「应用程序」时也走这道检查。
+  swapInto(same ? app : final, target, requireStopped)
   console.log(`✓ 装进「应用程序」：${target}`)
+  if (flag('--restart')) run('/usr/bin/open', [target])
 }

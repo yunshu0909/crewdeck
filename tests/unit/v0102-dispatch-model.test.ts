@@ -194,6 +194,20 @@ function runnerSetup() {
 }
 
 describe('帮手接头', () => {
+  it('官方 Claude 首次读设置超过 6 秒，仍按点名的模型和档位开工一次', async () => {
+    const { place, request } = runnerSetup()
+    const { TaskRunner } = await import('../../src/main/tasks/runner')
+    const f = fakeEnv({ FAKE_CLAUDE_EARLY_INIT: '1', FAKE_CLAUDE_FIRST_SETTINGS_MS: '7500' })
+    const lane = new TaskRunner(place, (_id, _kind, watch) =>
+      new ClaudeBrain(path.join(REPO, 'tests/fakes/fake-claude.mjs'), f.env, watch))
+    lanes.push(lane)
+    const pick = { 模型: 'opus', 思考: 'high' }
+    const result = await lane.run(request('核对材料', pick))
+    expect(result, result?.outcome.一句).toMatchObject({ normal: true })
+    expect(f.read().filter(l => l.类 === '预热读设置')).toHaveLength(2) // 首次读取和切换后核对
+    expect(f.read().filter(l => l.类 === '一轮')).toEqual([expect.objectContaining(pick)])
+  })
+
   it.each(['面板', '点名'] as const)('第三方按%s开工，不要求官方登录，出错能收尾再开工', async source => {
     const { place, dir, request } = runnerSetup()
     const { TaskRunner } = await import('../../src/main/tasks/runner')
@@ -204,7 +218,9 @@ describe('帮手接头', () => {
     const pick = { 模型: 'deepseek/deepseek-flash' }
     writeBrainSetting(dir, 'claude', source === '点名' ? { 模型: 'sonnet' } : pick)
     const fault = path.join(place.state, '模拟报错')
-    const env = { PATH: process.env.PATH, HOME: place.root, FAKE_CLAUDE_LOGIN: 'none', FAKE_PROVIDER_TURN_ERROR_FILE: fault }
+    const launches = path.join(place.state, '启动记录')
+    const env = { PATH: process.env.PATH, HOME: place.root, FAKE_CLAUDE_LOGIN: 'none',
+      FAKE_PROVIDER_TURN_ERROR_FILE: fault, FAKE_PROVIDER_ENV_LOG: launches, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0' }
     const lane = new TaskRunner(place, (_id, _kind, watch) =>
       new ClaudeBrain(path.join(REPO, 'tests/fakes/fake-claude-provider.mjs'), env, watch, provider))
     lanes.push(lane)
@@ -222,6 +238,8 @@ describe('帮手接头', () => {
     fs.unlinkSync(fault)
     expect(await run()).toMatchObject({ normal: true, text: '收到', session: undefined })
     expect(onModel.mock.calls.map(([model]) => model)).toEqual(Array(4).fill(pick.模型))
+    const starts = fs.readFileSync(launches, 'utf8').trim().split('\n').map(row => JSON.parse(row))
+    for (const start of starts) expect(start.disableBackground).toBe('1')
   })
 
   it.each(['面板', '默认', '点名'] as const)('托盘记录发话时的%s模型，之后改设置不变，也不把面板选择变成点名', async (source) => {

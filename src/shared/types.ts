@@ -61,7 +61,7 @@ export interface GuardChange {
 }
 
 /** 所有需要老板处理的待办事项种类（单一权威登记表：新增种类必须同步在侧栏生产者与呈现表补齐，否则编译与守护单测直接报错）。 */
-export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥'] as const
+export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥', '看一眼长期页'] as const
 export type BossTodoLabel = (typeof BOSS_TODO_LABELS)[number]
 export type BossTodoSource = 'main/sidebar.ts' | 'renderer/components/sidebarModel.ts'
 
@@ -70,6 +70,7 @@ export const BOSS_TODO_META: Record<BossTodoLabel, { tone: 'ask' | 'normal'; sou
   验收: { tone: 'normal', source: 'main/sidebar.ts' },
   看一眼: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
   入职: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
+  看一眼长期页: { tone: 'normal', source: 'main/sidebar.ts' },
   存密钥: { tone: 'normal', source: 'main/sidebar.ts' }
 }
 
@@ -264,7 +265,11 @@ export interface TrayTask {
   记录: TrayRecord[]
 }
 
+export type DailyActivity = { 补写: boolean; 名字: string; 时间: string }
+export type DailyProfile = { 开着: boolean; 日报: { 日期: string; 标题: string }[]; 总数: number; 读失败?: boolean }
+
 export interface TrayView {
+  日报?: DailyActivity
   任务: TrayTask[]
 }
 
@@ -406,7 +411,7 @@ export interface EmployeeDetail {
   配置?: EmployeeConfig
   工作目录?: string
   文件夹: string
-  记忆: MemoryItem[]
+  长期页?: import('./long-page').PageView
   对话: LogEntry[]
   /** 它自己记的例行任务（读不出来的也列，带原因）。 */
   例行任务: RoutineItem[]
@@ -525,6 +530,7 @@ export interface CrewdeckApi {
   listDrafts(): Promise<DraftSummary[]>
   /** 入职：把你看过的这一版草稿挪进员工名册。 */
   hire(id: string, 凭据: string): Promise<EmployeeSummary[]>
+  decideLongPage(id: string, token: string, use: boolean): Promise<string | undefined>
   acceptGuard(id: string, 凭据: string): Promise<EmployeeSummary[]>
   boot(): Promise<{ 根: string; 错误?: string }>
   openFolder(id: string): Promise<void>
@@ -541,6 +547,8 @@ export interface CrewdeckApi {
   refreshModels(id: string): Promise<Runtime>
   /** 这位员工（含分身）手上的后台活：对话页输入框上方那块托盘。 */
   command(id: string, number: number, action: CommandAction): Promise<number | undefined>
+  daily(id: string, enabled?: boolean, all?: boolean): Promise<DailyProfile>
+  dailyReport(id: string, day: string): Promise<string>
   progress(id: string): Promise<TrayView>
   sidebar(id: string): Promise<SidebarInfo>
   answer(id: string, 卡: string, a: CardAnswer): Promise<void>

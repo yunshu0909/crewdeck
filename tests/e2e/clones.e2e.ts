@@ -14,7 +14,8 @@ test('R3/R4/R5 两个分身同时工作，各自汇报，下一轮共享刚记�
   acceptGuard(place, '研发')
   const first = openClone(place, '研发')
   const second = openClone(place, '研发')
-  const { page, app, fake } = await launch({ root, state })
+  const memoryFile = path.join(dir, '记忆', '长期要记的.md')
+  const { page, app, fake } = await launch({ root, state, env: { FAKE_LONG_PAGE: memoryFile } })
   const evidence = process.env.CREWDECK_CLONE_EVIDENCE
   const screenshot = async (file: string) => {
     if (evidence) await page.screenshot({ path: path.join(evidence, file + '.png') })
@@ -53,9 +54,9 @@ test('R3/R4/R5 两个分身同时工作，各自汇报，下一轮共享刚记�
 
     const code = 'Deck-' + crypto.randomBytes(4).toString('hex')
     await tell(first, 2, '存一条演练资料 ' + code)
-    const memoryFile = path.join(dir, '记忆', 'MEMORY.md')
     await expect.poll(() => fs.existsSync(memoryFile) ? fs.readFileSync(memoryFile, 'utf8') : '').toContain(code)
-    await expect(page.getByText('记住了：演练暗号是 ' + code)).toBeVisible()
+    await expect(page.locator('.say').last()).toHaveText('已核对演练暗号。')
+    await expect(page.locator('.mem')).toHaveCount(0)
     await screenshot('04-甲写入共享记忆')
 
     const question = '刚才共用的演练暗号是什么？'
@@ -63,7 +64,7 @@ test('R3/R4/R5 两个分身同时工作，各自汇报，下一轮共享刚记�
     await expect(page.locator('.say').last()).toHaveText('演练暗号是 ' + code)
     await expect(page.locator('.me').last()).toHaveText(question)
     const input = fake.read().find((item) => item.类 === '一轮' && String(item.内容).startsWith(question))
-    expect(input?.内容).toContain('（你的其他分身刚记下：')
+    expect(input?.内容).toContain('长期页刚被改了：')
     expect(input?.线程).toBe(jobs().find((item) => item.分工 === '乙')?.线程)
     await screenshot('05-乙在原会话答出暗号')
     if (evidence) fs.writeFileSync(path.join(evidence, '会话证据.json'), JSON.stringify({ 开工: jobs(), 问题: question, 暗号: code, 乙答题会话: input?.线程 }, null, 2) + '\n')
