@@ -138,3 +138,12 @@ export async function demoBadge(page: Page) {
 export async function profileTab(page: Page, name: '上下文' | '资料库' | '设置') {
   await page.getByRole('complementary', { name: '员工资料' }).getByRole('tab', { name, exact: true }).click()
 }
+
+/** 员工问你问题的那张卡（展开着的）。 */
+export const askCard = (page: Page) => page.locator('.ask-card:not(.min)')
+
+/** 选一项，再点「发送」。 */
+export async function answerAsk(page: Page, option: string): Promise<void> {
+  await askCard(page).getByRole('radio', { name: option, exact: true }).click()
+  await page.locator('.ask-go').click()
+}

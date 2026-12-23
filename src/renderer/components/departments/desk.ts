@@ -291,8 +291,17 @@ export class DeptDesk {
 
   /** 部门换先后：放到谁前面，null 是最后。 */
   async sort(id: string, before: string | null) {
+    const was = this.view.state
+    const rest = was.部门.filter(d => d.id !== id)
+    const at = before === null ? rest.length : rest.findIndex(d => d.id === before)
+    const it = was.部门.find(d => d.id === id)
+    // 松手马上是新顺序，再去存；没存上就退回原来的
+    const mine = it && at >= 0 ? { ...was, 部门: [...rest.slice(0, at), it, ...rest.slice(at)] } : was
+    this.set({ state: mine })
     const reply = await this.act({ 做: '排', id, 前: before })
-    if (reply.没成) this.tip({ 话: reply.没成 })
+    if (!reply.没成) return
+    if (this.view.state === mine) this.set({ state: was })
+    this.tip({ 话: reply.没成 })
   }
 
   /* ── 第一次分 ── */

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { openClone } from '../../src/main/service'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { answerAsk, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 let run: Launched | undefined
 test.afterEach(async () => {
@@ -65,7 +65,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await page.clock.install()
   await capture(page, '打开窗口')
   await say(page, '视频讲解员', '选择')
-  await expect(page.locator('.card-ask')).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.ask-card')).toBeVisible({ timeout: 20_000 })
   await say(page, '研发员工', '进度慢')
   await expect(page.locator('.typing')).toBeVisible()
   const side = page.locator('.side')
@@ -97,8 +97,8 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(side.locator('.clone-row')).toHaveAttribute('data-emp', clone)
   await side.locator('.todo-row', { hasText: '船帆用什么颜色' }).click()
   await expect(page.locator('.pill')).toHaveText('视频讲解员')
-  await expect(page.locator('.card-ask')).toBeInViewport()
-  await page.locator('.choice').getByText('白色').click()
+  await expect(page.locator('.ask-card')).toBeInViewport()
+  await answerAsk(page, '白色')
   await expect(side.locator('.todo-kind')).toHaveText(['验收'])
   await page.locator('.row[data-emp="研发员工"] .name').click()
   await page.getByRole('button', { name: '停下' }).click()

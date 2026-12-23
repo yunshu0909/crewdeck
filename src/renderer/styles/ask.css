@@ -1,0 +1,45 @@
+/* 员工问你问题的那张卡（#150，定稿 specs/提问卡/定稿/）：和输入框是一个框 */
+.ask-card { margin: -2px 0 10px -4px; padding: 0 0 8px; border-bottom: 1px solid var(--border); }
+.ask-top { display: flex; align-items: center; gap: 6px; min-height: 28px; padding-left: 4px; font-size: 12.5px; color: var(--text2); }
+.ask-top b { font-weight: 600; color: var(--accent); }
+.ask-top i { flex: 1; }
+.ask-top em { font-style: normal; font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
+.ask-say { color: var(--text3); }
+.ask-ic { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--text2); }
+.ask-ic:hover:not(:disabled) { background: var(--hover); }
+.ask-ic:disabled { opacity: .35; }
+.convo:has(.ask-card) .log { min-height: 96px; } /* 上面总给对话留一截；挤的时候只缩题这一块 */
+.comp-wrap:has(.ask-card) { flex: 0 1 auto; min-height: 0; }
+.comp:has(.ask-card) { display: flex; flex-direction: column; min-height: 0; }
+.comp:has(.ask-card) > * { flex: none; }
+.comp > .ask-card:not(.min) { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ask-in { max-height: 340px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ask-q { padding: 2px 8px 8px 4px; line-height: 1.6; overflow-wrap: anywhere; user-select: text; }
+.comp:has(.ask-card:not(.min)) textarea { max-height: calc(14px * 1.55 * 4); }
+.ask-opts { display: flex; flex-direction: column; gap: 2px; }
+.ask-o { display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 6px 10px 6px 6px; border-radius: 10px; line-height: 1.5; }
+.ask-o:hover { background: var(--hover); }
+.ask-o.on { background: var(--accent-soft); }
+.ask-o:focus-visible { outline-offset: -2px; }
+.ask-o .ring { flex: none; width: 16px; height: 16px; margin-top: 2.5px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--focus); display: grid; place-items: center; color: var(--on-accent); }
+.ask-o.many .ring { border-radius: 5px; }
+.ask-o.on .ring { background: var(--accent); box-shadow: none; }
+.ask-o .t { min-width: 0; overflow-wrap: anywhere; }
+.ask-o small { display: block; font-size: 12px; color: var(--text2); }
+.ask-err { margin: 6px 4px 0; font-size: 12.5px; color: var(--bad); }
+.ask-card.min { padding: 0 0 4px; margin-bottom: 8px; }
+.ask-open { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 0 8px 0 4px; border-radius: 10px; font-size: 12.5px; color: var(--text2); }
+.ask-open:hover { background: var(--hover); }
+.ask-open b { font-weight: 600; color: var(--accent); }
+.ask-open span { display: flex; align-items: center; gap: 4px; }
+.ask-card.min svg { transform: rotate(180deg); }
+.ask-go { height: 32px; min-width: 72px; }
+.stop + .ask-go { margin-left: 2px; }
+.ask-secret { width: 100%; height: 26px; border: 0; outline: 0; background: transparent; font: 14px/1.55 var(--font); color: var(--text); }
+.ask-secret:focus-visible { outline: none; }
+.ask-secret::placeholder { color: var(--text3); }
+.ask-mark { display: flex; align-items: center; gap: 4px; padding-left: 18px; font-size: 12.5px; color: var(--text3); }
+.me.qa { display: flex; flex-direction: column; gap: 8px; }
+.me.qa .q { display: block; font-size: 12px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px; }
+.me.qa .a { display: block; }
+.me.qa .a.none { opacity: .8; }

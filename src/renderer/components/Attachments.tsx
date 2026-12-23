@@ -86,14 +86,14 @@ function Thumb(props: { id: string; seq: number; when: string; i: number; a: Att
 }
 
 /** 对话里「你」那条的附件：图片显示小图，文件显示名字。 */
-export function SentAttachments(props: { e: LogEntry }) {
+export function SentAttachments(props: { e: LogEntry; only?: number[] }) {
   const id = useContext(LinkOwner)
   const list = props.e.附件
   if (!list?.length) return null
   return (
     <div className="att-sent">
       {list.map((a, i) =>
-        a.种类 === '图片' && id ? (
+        props.only && !props.only.includes(i) ? null : a.种类 === '图片' && id ? (
           <Thumb key={i} id={id} seq={props.e.序号} when={props.e.时间} i={i} a={a} />
         ) : (
           <span className="att-file" key={i} title={a.路径}>

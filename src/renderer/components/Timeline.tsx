@@ -12,7 +12,9 @@ import { SentAttachments } from './Attachments'
 import { bareCommand, DeliveryCards, ErrorBlock, realSteps, ResumeButton, StepsLine, Typing } from './Cards'
 export { bareCommand } from './Cards'
 import { friendlyBrainError, turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
-import { choiceState, withoutChoiceLines } from '../../shared/choice'
+import { choiceState } from '../../shared/choice'
+import { withoutAsk } from '../../shared/ask'
+import { AskMark, AskReplyBubble, cardRows, replyRows } from './AskCard'
 
 // 对话一律当文字显示：React 只插文字，不插网页代码。员工的话按 Markdown 拆成元素排版（也不插网页代码）。
 
@@ -390,108 +392,6 @@ export function keepEarlier(old: EmployeeDetail | undefined, d: EmployeeDetail):
   return earlier.length ? { ...d, 对话: [...earlier, ...d.对话], 还有更早: old.还有更早 ?? false } : d
 }
 
-/** 大脑正式问、只有一道题、给了选项、不保密的：出成一句话 + 一排选项按钮（设计规范 7.2「它问我」）。 */
-export function isChoice(c: CardContent): boolean {
-  const qs = c.问题 ?? []
-  return c.种类 === '选择题' && qs.length === 1 && !qs[0]!.保密 && qs[0]!.选项.length > 0
-}
-
-function Choice(props: { seq: number; c: CardContent; onAnswer: (a: CardAnswer) => Promise<void> }) {
-  const q = props.c.问题![0]!
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string>()
-  return (
-    <>
-      <div className="say" data-seq={props.seq}>{q.问题 || q.标题}</div>
-      <div className="opts card-ask choice" role="group" aria-label="它问你" data-card={props.c.卡}>
-        {q.选项.map((o, i) => (
-          <button
-            type="button"
-            key={o}
-            className="btn"
-            disabled={busy}
-            title={q.说明?.[i] || undefined}
-            onClick={() => {
-              setBusy(true)
-              setErr(undefined)
-              props.onAnswer({ 回答: { [q.id]: o } }).catch((e) => {
-                setErr(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
-                setBusy(false)
-              })
-            }}
-          >
-            {o}
-          </button>
-        ))}
-        {q.可自填 && <span className="note">也可以直接在下面打字回答</span>}
-        {err && <span className="bad-text">{err}</span>}
-      </div>
-    </>
-  )
-}
-
-/** 回话里带的选择题：原话下面一排按钮。单题点一下直接发；多题选全再发。 */
-function MessageChoices(props: {
-  choices: MessageChoice[]
-  /** 原话里没有题面（或不止一题）时，在按钮上方把题面写出来。 */
-  showTitle: boolean
-  disabled: boolean
-  /** 上一次点失败的原因（按钮因为「你」那一句先收起、又回来时，这条原因还在）。 */
-  error?: string
-  onPick: (answers: string[]) => Promise<void>
-}) {
-  const [picks, setPicks] = useState<Record<number, string>>({})
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string>()
-  const only = props.choices.length === 1
-  const all = props.choices.every((_, i) => (picks[i] ?? '').trim())
-  const go = async (answers: string[]) => {
-    if (busy || props.disabled) return
-    setBusy(true)
-    setErr(undefined)
-    try {
-      await props.onPick(answers)
-    } catch (e) {
-      setErr(String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="msg-choice" data-choice={props.choices.map((q) => q.标题).join('|')} role="group" aria-label="它问你">
-      {props.choices.map((q, i) => (
-        <div key={`${q.标题}-${i}`} className="choice-q">
-          {(props.showTitle || props.choices.length > 1) && q.标题 && <div className="choice-t">{q.标题}</div>}
-          <div className="opts">
-            {q.选项.map((o) => (
-              <button
-                type="button"
-                key={o}
-                className={`btn${picks[i] === o ? ' on' : ''}`}
-                disabled={busy || props.disabled}
-                onClick={() => {
-                  if (only) void go([o])
-                  else setPicks((p) => ({ ...p, [i]: o }))
-                }}
-              >
-                {o}
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-      {!only && (
-        <div className="opts">
-          <button type="button" className="btn" disabled={busy || props.disabled || !all} onClick={() => void go(props.choices.map((_, i) => picks[i]!))}>
-            发送回答
-          </button>
-        </div>
-      )}
-      {props.disabled && <span className="note">它还在干活，等这一轮做完再选</span>}
-      {(err ?? props.error) && <span className="bad-text">{err ?? props.error}</span>}
-    </div>
-  )
-}
-
 export function Timeline(props: {
   detail: EmployeeDetail
   /** 侧栏里的这位员工（头像用：外形、头像图）。 */
@@ -506,8 +406,6 @@ export function Timeline(props: {
   /** 写死的一句（「在看后台的活」），或后台活交回后员工自己那一轮在干什么（#139）。 */
   busyText?: string | SelfWork
   onAnswer: (card: string, a: CardAnswer) => Promise<void>
-  /** 点回话里的选择题：序号是那条回话，answers 是每题选的选项。 */
-  onPick?: (序号: number, answers: string[]) => Promise<void>
   /** 点交付卡的「打开」。 */
   onOpen?: (href: string) => void
   /** 「看原始记录」。 */
@@ -516,6 +414,8 @@ export function Timeline(props: {
   onResume?: () => Promise<void>
   /** 没发出去时「重试」最后一句（只给最后一轮出错停住的）。 */
   onRetry?: () => Promise<void>
+  /** 停下时没发出去、又没放回输入框的那句：最后一句还是它就给「重试」。 */
+  keptUnsent?: number | undefined
   /** 你在对话里做了一件事（发一句、回答、接着做、重试）就加一：聊天区回到最底下、接着跟。 */
   jump?: number
   notice?: { seq: number }
@@ -531,7 +431,6 @@ export function Timeline(props: {
   // 正在跑的步骤、或两步之间只有刚做完的一步时，每 5 秒刷一次「已经多久」
   // （送审这类一跑十几分钟的，看得到它还在跑；两步之间也看得到离上一步过了多久）
   const [now, setNow] = useState(Date.now())
-  const [pickErrors, setPickErrors] = useState<Record<number, string>>({})
   // #139 后台活交回后那一轮：满 20 秒、开始做事了，就拿员工这一轮的步骤当「正在干」那行，写法和普通一轮一样
   const busy = props.busyText
   const selfLiveView = typeof busy === 'object' ? selfLive(busy) : undefined
@@ -683,6 +582,14 @@ export function Timeline(props: {
   const liveText = withoutProgressLines(liveRaw, props.live?.进度 ?? null)
   const liveSay = !!props.working && liveRaw.split('\n').some((l) => l.trim() && !/^\s*进度[:：]/.test(l))
   // 真正显示出来的员工话：正文为空（只写了「进度：」）的不算，不当段边界
+  // 问你的那条：没答时题面和选项在下面的卡上，这里不重复；答完题面回到原来的位置，选项收掉
+  const askState = (e: LogEntry) => (!e.选择?.length || choices.stale.has(e.序号) ? undefined : choices.answered.has(e.序号) ? '答了' : '没答')
+  const askText = (e: LogEntry): string => {
+    const st = askState(e)
+    if (!st) return e.内容 as string
+    const left = withoutAsk(e.内容 as string, e.选择!, st === '答了')
+    return st === '答了' && !e.选择!.some((q) => left.includes(q.标题)) ? [left, ...e.选择!.map((q) => q.标题)].filter(Boolean).join('\n\n') : left
+  }
   const visible = new Set<number>()
   const shownBody = new Map<number, string>()
   for (const e of detail.对话) {
@@ -691,8 +598,7 @@ export function Timeline(props: {
       visible.add(e.序号)
       continue
     }
-    const showChoice = !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
-    const body = withoutProgressLines(showChoice ? withoutChoiceLines(e.内容, e.选择!) : e.内容)
+    const body = withoutProgressLines(askText(e))
     if (body.trim()) {
       visible.add(e.序号)
       shownBody.set(e.序号, body)
@@ -840,6 +746,7 @@ export function Timeline(props: {
       if (e.内容 === '结束') return
       if (e.内容.startsWith('你停下了')) {
         put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号}>{e.内容.replace(/^你停下了/, '你让它停下了')}</div>, e.时间)
+        if (turn === lastTurn && !props.working && props.onRetry && e.内容 !== '你停下了' && props.keptUnsent !== undefined && detail.对话.findLast((x) => x.类 === '你')?.序号 === props.keptUnsent) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} label="重试" onResume={props.onRetry} />)
         return
       }
     }
@@ -847,23 +754,32 @@ export function Timeline(props: {
     if (side === 'none') return
     if (e.类 === '确认') {
       const c = e.内容 as CardContent & { 状态?: string }
-      if (isChoice(c)) {
+      const qs = c.种类 === '选择题' && c.状态 === '等你' ? c.问题 ?? [] : []
+      if (qs.length) {
         const end = cards.get(c.卡)
-        const ans = end?.回答 ? Object.values(end.回答).join('、') : undefined
-        if (ans) {
-          put('side', `q${e.序号}`, <div key={e.序号} className="say" data-seq={e.序号}>{c.问题![0]!.问题 || c.问题![0]!.标题}</div>, e.时间)
-          put('me', `a${e.序号}`, <div key={`a${e.序号}`} className="me" data-card-done={c.卡}>{ans}</div>, end!.时间)
+        if (end?.回答) {
+          put('side', `q${e.序号}`, <div key={e.序号} className="say" data-seq={e.序号}>{qs.map((q) => q.问题 || q.标题).join('\n')}</div>, e.时间)
+          put('me', `a${e.序号}`, <AskReplyBubble key={`a${e.序号}`} card={c.卡} rows={cardRows(qs, end.回答)} />, end.时间)
           return
         }
-        if (pending.has(c.卡) && !(end && end.状态 !== '等你')) {
-          put('side', `q${e.序号}`, <Choice key={e.序号} seq={e.序号} c={c} onAnswer={(a) => props.onAnswer(c.卡, a)} />, e.时间)
+        if (pending.has(c.卡) && !props.answered?.[c.卡] && !(end && end.状态 !== '等你')) {
+          put('side', `q${e.序号}`, <AskMark key={e.序号} n={qs.length} seq={e.序号} waiting />, e.时间)
           return
         }
       }
     }
-    const showChoice = e.类 === '员工' && !!e.选择?.length && !!props.onPick && !choices.answered.has(e.序号) && !choices.stale.has(e.序号)
+    if (e.类 === '你' && e.答题 !== undefined && typeof e.内容 === 'string') {
+      const from = detail.对话.findIndex((x) => x.序号 === e.答题), at = detail.对话.indexOf(e)
+      const asked = detail.对话[from]?.选择
+      if (asked?.length) {
+        const near = !detail.对话.slice(from + 1, at).some((x) => x.类 === '员工' || x.类 === '你' || x.类 === '确认')
+        put('me', String(e.序号), <AskReplyBubble key={e.序号} e={e} rows={replyRows(e.内容, asked.map((q) => q.标题), near)} />, e.时间)
+        return
+      }
+    }
+    const asked = e.类 === '员工' ? askState(e) : undefined
     const isEmpText = e.类 === '员工' && typeof e.内容 === 'string'
-    const raw = showChoice && typeof e.内容 === 'string' ? withoutChoiceLines(e.内容, e.选择!) : typeof e.内容 === 'string' ? e.内容 : ''
+    const raw = typeof e.内容 === 'string' ? e.内容 : ''
     const body = isEmpText ? (shownBody.get(e.序号) ?? '') : raw // 进度句不在员工的气泡里再占一遍（给段里的灰字清单）
     const hide = isEmpText && !body.trim() // 员工只说了进度：不出空气泡（你只发附件、没打字的那种照常显示）
     if (!hide) {
@@ -875,23 +791,7 @@ export function Timeline(props: {
         e.时间
       )
     }
-    if (showChoice) {
-      const showTitle = e.选择!.length > 1 || !e.选择!.every((q) => body.includes(q.标题))
-      put('side', `c${e.序号}`, <MessageChoices key={`c${e.序号}`} choices={e.选择!} showTitle={showTitle} disabled={false} error={pickErrors[e.序号]} onPick={async (answers) => {
-        try {
-          await props.onPick!(e.序号, answers)
-          setPickErrors((m) => {
-            if (!(e.序号 in m)) return m
-            const next = { ...m }
-            delete next[e.序号]
-            return next
-          })
-        } catch (err) {
-          setPickErrors((m) => ({ ...m, [e.序号]: String((err as Error).message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') }))
-          throw err
-        }
-      }} />, e.时间)
-    }
+    if (asked === '没答') put('side', `c${e.序号}`, <AskMark key={`c${e.序号}`} n={e.选择!.length} seq={e.序号} waiting={false} />, e.时间)
     // 交付卡照旧从原话找链接：正文气泡里藏掉的进度行、选项行里也可能是交付文件
     if (e.类 === '员工' && typeof e.内容 === 'string' && props.onOpen) put('side', `d${e.序号}`, <DeliveryCards key={`d${e.序号}`} text={e.内容} body={body} onOpen={props.onOpen} />)
     // 这一段做完的步骤：挂在上一句话（和它的选项、交付卡）下面，不借用步骤自己的时间做分隔

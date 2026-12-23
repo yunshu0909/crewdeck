@@ -1,5 +1,5 @@
 import { officialDraft, type HandoffRequest } from '../handoff/official'
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -11,6 +11,7 @@ import { cachedLogin, forgetLogin, loginTicket, rememberLogin } from './wait'
 import type { WatchProcess } from '../tasks/processes'
 import type { BrainSetting } from '../employees/brain-settings'
 import { composeText, inlineImages, type AttachFile } from './attach'
+import { SKIPPED } from '../../shared/ask'
 import { freshHandoff, MissingResume, SendRejected, type AskAnswer, type AskDetail, type Brain, type BrainEvent, type BrainInfo, type StartOptions, type StepKind } from './types'
 import { noteClaudeRateLimit } from '../quota/claude'
 import { PRESETS, type ProviderId } from '../provider/presets'
@@ -65,8 +66,11 @@ export class ClaudeBrain implements Brain {
   private turnSeq = 0
   private inst = ++instanceSeq
   private closed = false
+  /** 接回旧会话时先起、还没认下的那个：关的时候一起关。 */
+  private resuming?: ChildProcessWithoutNullStreams
   private exited = false
   private interrupting = false
+  private checking?: ChildProcess
   private infoCache?: BrainInfo
   private msgId = 'msg'
   private refused?: string
@@ -137,8 +141,9 @@ export class ClaudeBrain implements Brain {
   }
 
   private run(args: string[]): Promise<string | undefined> {
+    if (this.closed) return Promise.resolve(undefined)
     return new Promise((resolve) => {
-      const p = execFile(this.program, args, { env: brainEnv(this.env, 'claude'), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
+      const p = this.checking = execFile(this.program, args, { env: brainEnv(this.env, 'claude'), timeout: 15000 }, (err, out) => resolve(err ? undefined : String(out)))
       this.watchProcess?.(p.pid, false)
     })
   }
@@ -329,6 +334,7 @@ export class ClaudeBrain implements Brain {
   async start(o: StartOptions): Promise<{ sessionId: string; resumed: boolean }> {
     if (this.spawning) await this.spawning
     if (!this.infoCache) await this.open()
+    this.stillOpen()
     this.cwd = o.cwd
     this.initialPick = o
     this.resumed = false
@@ -359,7 +365,7 @@ export class ClaudeBrain implements Brain {
       // 接回尚未确认时保留预热归属。明确缺失由 onExit 记下，原话还没送出，沿用下面的新开和交接流程。
       if (this.warm?.key === key && !this.seenInit) {
         const ready = await this.resumeCheck
-        if (this.closed) throw new Error('Claude Code 关了')
+        this.stillOpen()
         if ((!this.warm || (!ready && !this.seenInit)) && this.missingResume !== o.resume) {
           this.adoptWarm(undefined)
           throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
@@ -372,7 +378,7 @@ export class ClaudeBrain implements Brain {
       this.missingResume = undefined
       // 带「接上次」起它：接不上的会马上报「No conversation found」并退出；两秒内没退出就是接上了
       if (!known) this.emit({ t: 'wake', 步: 'session', 好: false })
-      const p = known ? undefined : this.spawnWith(args)
+      const p = this.resuming = known ? undefined : this.spawnWith(args)
       const gone = !p || await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), RESUME_WAIT_MS)
         p.once('close', () => {
@@ -380,6 +386,8 @@ export class ClaudeBrain implements Brain {
           resolve(true)
         })
       })
+      this.resuming = undefined
+      this.stillOpen()
       if (!gone && p) {
         this.attach(p)
         this.resumed = true
@@ -391,7 +399,9 @@ export class ClaudeBrain implements Brain {
       if (!known && !missingSession(this.stderrTail)) throw new Error('Claude Code 暂时没接上原会话，原会话已保留，请重试')
     }
     if (o.requireResume) throw new MissingResume('原来的会话接不上了')
-    const base = this.baseArgs(join(await freshHandoff(o)))
+    const handoff = await freshHandoff(o)
+    this.stillOpen()
+    const base = this.baseArgs(join(handoff))
     const warm = this.adoptWarm(target ? undefined : this.warmKey(base))
     if (warm && !warm.resumed) return this.adopted(o, warm)
     const id = crypto.randomUUID()
@@ -400,6 +410,11 @@ export class ClaudeBrain implements Brain {
     if (target) await this.verifyProviderSession(target.providerId, target.modelName, o.思考)
     this.sessionId = id
     return { sessionId: id, resumed: false }
+  }
+
+  /** 等的这段时间里已经被关掉：不再往下接，免得又起一个没人管的。 */
+  private stillOpen(): void {
+    if (this.closed) throw new Error('Claude Code 关了')
   }
 
   private adopted(o: StartOptions, warm: { sessionId: string; resumed: boolean }): { sessionId: string; resumed: boolean } {
@@ -696,7 +711,7 @@ export class ClaudeBrain implements Brain {
     if ('回答' in a) {
       if (!ask.questions) return this.reply(ask.requestId, { behavior: 'deny', message: '老板拒绝了' })
       const answers: Record<string, string> = {}
-      for (const [id, q] of ask.questions) if (a.回答[id] !== undefined) answers[q] = a.回答[id]!
+      for (const [id, q] of ask.questions) answers[q] = a.回答[id] ?? SKIPPED
       return this.reply(ask.requestId, { behavior: 'allow', updatedInput: { ...ask.input, answers } })
     }
     // 只回「这一次」：允许就原样放行这一次（它给的「以后都允许」不用）；看不全的只能拒绝
@@ -706,6 +721,7 @@ export class ClaudeBrain implements Brain {
 
   close(): void {
     this.closed = true
+    this.checking?.kill() // 还在查版本、查登录的那个一起关；已经退了的没有影响
     this.resumeReply?.(this.unconfirmedResume())
     for (const finish of this.controls.values()) finish(new Error('Claude Code 关了'))
     for (const key of this.asks.keys()) this.emit({ t: 'ask-gone', key, 原因: 'Claude Code 关了' })
@@ -713,6 +729,7 @@ export class ClaudeBrain implements Brain {
     for (const old of this.retiring) {
       try { old.kill('SIGKILL') } catch { /* 已经退了 */ }
     }
+    if (this.resuming) this.retire(this.resuming)
     if (this.proc) this.retire(this.proc)
   }
 
@@ -938,11 +955,11 @@ function askOf(tool: string, input: Json, cwd: string): { ask: AskDetail; questi
       const question = String(q.question ?? '')
       questions.set(id, question)
       const opts = Array.isArray(q.options) ? (q.options as Json[]) : []
-      const multi = q.multiSelect === true
       return {
         id,
         标题: String(q.header ?? ''),
-        问题: `${question}${multi ? '（可以多选：在下面自己打字写，用逗号隔开；点选项只算一个）' : ''}`,
+        问题: question,
+        ...(q.multiSelect === true ? { 多选: true } : {}),
         选项: opts.map((o) => String(o.label ?? '')),
         说明: opts.map((o) => String(o.description ?? '')),
         可自填: true

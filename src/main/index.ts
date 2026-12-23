@@ -817,7 +817,7 @@ function start(keys: ApiKeys): void {
     syncChief(list)
     return list
   })
-  handle('crewdeck:profile-helpers', id => profileHelpers(place, String(id), clock(), modelCatalog, relay.scrubFor.bind(relay))); handle('crewdeck:profile-context', id => profileContext(place, relay, String(id)))
+  handle('crewdeck:profile-helpers', id => profileHelpers(place, String(id), clock(), modelCatalog, (who, text) => relay.scrubFor(who, text, '原话'))); handle('crewdeck:profile-context', id => profileContext(place, relay, String(id)))
   handle('crewdeck:detail', (id, seq) => service.detail(place, String(id), typeof seq === 'number' && Number.isSafeInteger(seq) ? seq : undefined))
   handle('crewdeck:open-clone', (owner) => {
     const id = relay.openClone(String(owner))
@@ -1217,8 +1217,8 @@ function start(keys: ApiKeys): void {
     return saved
   })
   handle('crewdeck:answer', (id, card, a) => relay.answer(String(id), card, a))
-  handle('crewdeck:pick-choice', (id, 序号, answers) => relay.pickChoice(String(id), Number(序号), answers))
-  handle('crewdeck:stop', (id) => relay.stop(String(id)))
+  handle('crewdeck:pick-choice', (id, 序号, answers, files) => relay.pickChoice(String(id), Number(序号), answers, files))
+  handle('crewdeck:stop', (id, keep) => relay.stop(String(id), keep === true))
   handle('crewdeck:create-demo', () => {
     notifier.forget('演练员工') // 以前删掉过的演练员工留下的点不接给新的
     return withTaskCounts(service.createDemo(place, TEMPLATES))

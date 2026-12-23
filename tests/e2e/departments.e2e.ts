@@ -33,7 +33,7 @@ function office() {
   const bin = path.join(place.state, 'claude')
   // 起草那一次单独回；平时聊天照旧走假 Claude
   fs.writeFileSync(bin, `#!/bin/sh\ncase "$*" in *--no-session-persistence*) cat >> '${place.state}/发出去.txt'; sh '${place.state}/怎么回.sh';; *) exec '${FAKE_CLAUDE}' "$@";; esac\n`, { mode: 0o755 })
-  const people = PEOPLE
+  const people = [...PEOPLE]
   for (const [id, 头衔] of people) {
     seedEmployee(place.root, id, config({ 名字: id, 头衔, 主脑: 'claude' }), `我是${id}。`)
     acceptGuard(place, id)
@@ -424,4 +424,200 @@ test('留-05 留-09 总管进了左边那条：有新回复照样挂红数字，
   await page.evaluate(() => window.crewdeck.send('总管', '登录失效'))
   await expect(chief.locator('.row-err')).toBeVisible({ timeout: 20_000 })
   await shot(page, '30-总管出错')
+})
+
+test('部门上下拖：拿起来跟着鼠标，经过的让出空位，松手落进去不跳；按 Esc、拖到别处松手都回原位', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const tabs = () => page.locator('.rail-mid button').evaluateAll(b => b.map(x => x.getAttribute('title')!))
+  const mid = async (name: string) => (await center(tab(page, name))).y
+  const was = await tabs()
+  const [one, two, three, four] = was as [string, string, string, string]
+  const home = Object.fromEntries(await Promise.all(was.map(async n => [n, await mid(n)] as const)))
+  const gap = home[two]! - home[one]!
+  await expect(tab(page, three)).toHaveCSS('cursor', 'grab')
+  const x = (await center(tab(page, three))).x
+  const start = home[three]! + 6 // 按在字的下半截，不是正中间
+
+  // 拿起来、往上拖过两格：中心一直跟鼠标差同样多，经过的往下让一格，没经过的不动
+  const lift = async () => {
+    await page.mouse.move(x, start)
+    await page.mouse.down()
+    await page.mouse.move(x, start - 6, { steps: 3 })
+  }
+  await lift()
+  await expect(tab(page, three)).toHaveCSS('cursor', 'grabbing')
+  for (const y of [start - 20, start - 47, start - 80, start - 2 * gap]) {
+    await page.mouse.move(x, y, { steps: 4 })
+    expect(Math.abs(await mid(three) - (home[three]! + y - start)), `鼠标在 ${y} 时没跟住`).toBeLessThanOrEqual(1.5)
+  }
+  await expect.poll(async () => Math.round(await mid(one) - home[one]!)).toBe(gap)
+  await expect.poll(async () => Math.round(await mid(two) - home[two]!)).toBe(gap)
+  expect(Math.round(await mid(four) - home[four]!)).toBe(0)
+  await shot(page, '30-拖到一半')
+
+  // Esc：都回去，顺序没变，也没切部门
+  const picked = await page.locator('.rail button[aria-pressed="true"]').getAttribute('title')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  for (const n of was) await expect.poll(async () => Math.round(await mid(n) - home[n]!)).toBe(0)
+  expect(await tabs()).toEqual(was)
+  // 拖到右边名单上松手：一样回去
+  await lift()
+  await page.mouse.move(x, start - 60, { steps: 4 })
+  await page.mouse.move(x + 260, start - 60, { steps: 6 })
+  await expect.poll(async () => Math.round(await mid(two) - home[two]!)).toBe(0) // 让开的先合上
+  await page.mouse.up()
+  for (const n of was) await expect.poll(async () => Math.round(await mid(n) - home[n]!)).toBe(0)
+  expect(await tabs()).toEqual(was)
+  expect(await page.locator('.rail button[aria-pressed="true"]').getAttribute('title')).toBe(picked)
+
+  // 松手：每一帧记位置，谁也不许往回跳、不许一帧蹦一大截
+  await lift()
+  await page.mouse.move(x, start - 2 * gap + 14, { steps: 10 })
+  await page.waitForTimeout(260)
+  await page.evaluate(() => {
+    const log: Record<string, number>[] = []
+    Object.assign(window, { railLog: log })
+    const tick = () => {
+      log.push(Object.fromEntries([...document.querySelectorAll<HTMLElement>('.rail-mid button')].map(b => { const r = b.getBoundingClientRect(); return [b.title, r.top + r.height / 2] })))
+      if (log.length < 60) requestAnimationFrame(tick)
+    }
+    tick()
+  })
+  await page.mouse.up()
+  await expect.poll(tabs).toEqual([three, one, two, ...was.slice(3)])
+  await expect.poll(() => page.evaluate(() => (window as unknown as { railLog: unknown[] }).railLog.length)).toBe(60)
+  const log = await page.evaluate(() => (window as unknown as { railLog: Record<string, number>[] }).railLog)
+  const want = { [three]: home[one]!, [one]: home[two]!, [two]: home[three]! }
+  for (const n of was) {
+    const path = log.map(f => f[n]!)
+    const end = want[n] ?? home[n]!
+    expect(Math.abs(path.at(-1)! - end), `${n} 没落到位`).toBeLessThanOrEqual(1)
+    for (let i = 1; i < path.length; i++) expect(Math.abs(path[i]! - end), `${n} 第 ${i} 帧往回跳了`).toBeLessThanOrEqual(Math.abs(path[i - 1]! - end) + 1)
+  }
+  await expect.poll(() => Object.keys(deptFile(o)).slice(0, 3)).toEqual([three, one, two])
+
+  // 鼠标点、拖过以后按键盘（比如截图的快捷键），不冒出选中框；用 Tab 走到的照旧有
+  await tab(page, one).click()
+  await page.keyboard.press('Shift')
+  await expect(tab(page, one)).toHaveAttribute('aria-pressed', 'true')
+  await expect(tab(page, one)).toHaveCSS('outline-style', 'none')
+  await tab(page, one).focus()
+  await page.keyboard.press('Tab')
+  await expect(page.locator('.rail button:focus')).not.toHaveCSS('outline-style', 'none')
+})
+
+test('部门多得放不下：拖到最底下自己往下滚，松手落在最后', async () => {
+  const o = office()
+  o.people.splice(0, o.people.length, ...PEOPLE.map((p, i): [string, string, string] => [p[0], p[1], `部门${i + 1}`]))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const list = page.locator('.rail-mid')
+  const box = (await list.boundingBox())!
+  const room = await list.evaluate(el => el.scrollHeight - el.clientHeight)
+  expect(room).toBeGreaterThan(100)
+  const a = await center(tab(page, '部门2'))
+  await page.mouse.move(a.x, a.y)
+  await page.mouse.down()
+  await page.mouse.move(a.x, box.y + box.height - 6, { steps: 12 })
+  await expect.poll(() => list.evaluate(el => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThanOrEqual(1)
+  expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(room + 1) // 不会越拖越长
+  const held = await center(tab(page, '部门2')) // 滚的时候还在鼠标底下
+  expect(Math.abs(held.y - (box.y + box.height - 6))).toBeLessThanOrEqual(24)
+  await shot(page, '31-拖到底自己滚')
+  await page.mouse.up()
+  await expect.poll(() => page.locator('.rail-mid button').evaluateAll(b => b.map(x => x.getAttribute('title')).at(-1))).toBe('部门2')
+  // 电脑设了「减弱动态效果」：照样能拖，不做滑动
+  const moving = () => page.evaluate(() => document.getAnimations().filter(a => (a.effect as KeyframeEffect).target?.closest('.rail-mid')).length)
+  await expect.poll(moving).toBe(0) // 上一次的滑动先走完
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const last = page.locator('.rail-mid button').last()
+  const c = await center(last)
+  await page.mouse.move(c.x, c.y)
+  await page.mouse.down()
+  await page.mouse.move(c.x, c.y - 48, { steps: 4 })
+  await page.mouse.up()
+  expect(await moving()).toBe(0)
+  await expect.poll(() => page.locator('.rail-mid button').evaluateAll(b => b.map(x => x.getAttribute('title')).at(-2))).toBe('部门2')
+})
+
+test('松手没传进窗口（切走、按截图键）：拖着的人和部门都马上放下，不挂在半空，也不算数', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const cdp = await page.context().newCDPSession(page)
+  const tabs = () => page.locator('.rail-mid button').evaluateAll(b => b.map(x => x.getAttribute('title')))
+  const was = await tabs(), order = await names(page)
+  const ways = {
+    松手丢了: (x: number, y: number) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 }),
+    切走了: () => page.evaluate(() => { window.dispatchEvent(new Event('blur')) })
+  }
+  for (const [way, lose] of Object.entries(ways)) {
+    await drag(page, page.locator('.row[data-emp="研发员工"]'), await center(tab(page, '钱')), false)
+    await expect(page.locator('.dept-ghost')).toBeVisible()
+    const at = await center(tab(page, '钱'))
+    await lose(at.x + 3, at.y + 3)
+    await expect(page.locator('.dept-ghost'), way).toHaveCount(0, { timeout: 1000 })
+    await expect(page.locator('.drop-line, .row.dragging, .rail .tgt'), way).toHaveCount(0)
+    await page.mouse.up()
+    await drag(page, tab(page, was[2]!), await center(tab(page, was[0]!)), false)
+    await expect(page.locator('.rail .drg')).toHaveCount(1)
+    const top = await center(tab(page, was[0]!))
+    await lose(top.x + 3, top.y + 3)
+    await expect(page.locator('.rail .drg'), way).toHaveCount(0, { timeout: 1000 })
+    await page.mouse.up()
+  }
+  expect(await tabs()).toEqual(was)
+  expect(await names(page)).toEqual(order)
+  expect(deptFile(o)['研发']).toContain('研发员工')
+  await drag(page, page.locator('.row[data-emp="研发员工"]'), await center(tab(page, '钱'))) // 之后照样能拖
+  await expect.poll(() => deptFile(o)['钱']).toContain('研发员工')
+})
+
+test('没分部门：每个人右边有「放到」，点一下选部门；拖人时能放的部门亮起来，只有一个人时不画线', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await page.evaluate(async (people) => {
+    const now = await window.crewdeck.departments()
+    const names = [...new Set(people.map(p => p[2]))]
+    await window.crewdeck.departmentsAct({ 做: '分好', 部门: names.map(名字 => ({ 名字, 名单: now.在册.filter(p => !['思考搭档', '目标官'].includes(p.员工) && people.some(x => x[0] === p.员工 && x[2] === 名字)) })) })
+  }, o.people)
+  await page.reload()
+  await expect(page.locator('.row[data-emp="研发员工"]').getByRole('button', { name: /放到/ })).toHaveCount(0) // 只在「没分部门」里有
+  await tab(page, '没分部门').click()
+  const row = page.locator('.row[data-emp="思考搭档"]')
+  const put = row.getByRole('button', { name: '把思考搭档放到部门里' })
+  await shot(page, '32-没分部门')
+  const sel = await page.locator('.pill-name').textContent()
+  await put.click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await shot(page, '33-点放到')
+  expect(await page.locator('.pill-name').textContent()).toBe(sel) // 点「放到」不算点开这个人
+  await page.getByRole('menuitem', { name: '生活' }).click()
+  await expect(toast(page)).toContainText('思考搭档 放到「生活」了')
+  await expect.poll(() => deptFile(o)['生活']).toContain('思考搭档')
+  // 只剩一个人：拖着没有先后可排，不画线；能放的部门亮，不能放的暗下去
+  const one = page.locator('.row[data-emp="目标官"]')
+  const here = await center(one)
+  await drag(page, one, { x: here.x + 20, y: here.y + 120 }, false)
+  await expect(page.locator('.dept-ghost')).toHaveText('目标官')
+  await expect(page.locator('.drop-line')).toHaveCount(0)
+  await expect(page.locator('.rail .can')).toHaveCount(6)
+  await expect(tab(page, '没分部门')).not.toHaveClass(/can/)
+  await shot(page, '34-拖着人')
+  const a = await center(tab(page, '钱')), b = await center(tab(page, '生活'))
+  await page.mouse.move(a.x, (a.y + b.y) / 2 - 1, { steps: 6 }) // 两格中间的缝也算，不闪
+  await expect(tab(page, '钱')).toHaveClass(/tgt/)
+  await shot(page, '35-到部门上')
+  await page.mouse.up()
+  await expect.poll(() => deptFile(o)['钱']).toContain('目标官')
+  await expect(page.locator('.rail .can')).toHaveCount(0)
+  await expect(tab(page, '没分部门')).toHaveCount(0) // 分完了就没有这一格，回到「全部」
+  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', 'true')
 })

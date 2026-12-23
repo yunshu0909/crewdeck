@@ -1,11 +1,13 @@
-import type { LogEntry, MessageChoice } from './types'
+import type { LogEntry } from './types'
 
 // 回话里带的选择题（Codex 边干边问）怎么显示、算不算答过。主进程和窗口用同一份判法。
 
 /** 主进程点选项成功后补的记号：`答了题 #序号`。 */
 const ANSWER = /^答了题 #(\d+)$/
+/** Crewdeck 自己记的送达记号：靠原字认这句送没送到，记的时候不打码。 */
+export const RECEIPT = /^(?:(?:答了题|答题没确认|重试已送达) #\d+|你停下了（还没发给大脑）)$/
 /** 这一句还没真发给大脑的记号：不算答过。 */
-const NOT_SENT = /^(大脑没接上：|你停下了（还没发给大脑）)/
+export const NOT_SENT = /^(大脑没接上：|你停下了（还没发给大脑）)/
 
 export function deliveryReceipt(entry: LogEntry): string {
   return entry.答题 === undefined ? `重试已送达 #${entry.序号}` : `答了题 #${entry.答题}`
@@ -65,29 +67,4 @@ export function choiceState(entries: LogEntry[]): ChoiceState {
     if (hit) answered.add(hit.序号)
   })
   return { answered, stale, unanswered: asked.filter((q) => !answered.has(q) && !stale.has(q)) }
-}
-
-/** 选项行的样子：`- 白色`、`1. 白色`、`（2）白色`。 */
-const ITEM = /^\s*(?:[-*+•]|\d+[.)、]|[（(]\d+[)）])\s+(.*\S)\s*$/
-
-/**
- * 原话里和按钮重复的选项行不重复显示：只删和某个选项一模一样的列表行，别的字、别的列表不动。
- * 删空了（原话只有选项）就照原样显示。
- */
-export function withoutChoiceLines(text: string, choices: MessageChoice[]): string {
-  const labels = new Set(choices.flatMap((c) => c.选项).map((s) => s.trim()).filter(Boolean))
-  if (!labels.size) return text
-  const lines = text.split('\n')
-  // 只收最后那一段连续的选项行：前面的交付清单、代码示例里出现同样的词也不动
-  let end = lines.length
-  while (end > 0 && !lines[end - 1]!.trim()) end--
-  let start = end
-  while (start > 0) {
-    const m = ITEM.exec(lines[start - 1]!)
-    if (!m || !labels.has(m[1]!.trim())) break
-    start--
-  }
-  if (start === end) return text
-  const out = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trimEnd()
-  return out.trim() ? out : text
 }

@@ -30,7 +30,7 @@ export function profileContext(place: Place, relay: Relay, id: string): ProfileC
     return { 文件: f.slice('方法/'.length), 字 }
   })
   let 另附 = 0
-  try { 另附 = peekRosterForTurn(place.state, ownerDir, text => relay.scrubFor(owner, relay.scrubFor(id, text))).length } catch { /* 名单读不出照不附 */ }
+  try { 另附 = peekRosterForTurn(place.state, ownerDir, text => relay.scrubFor(owner, relay.scrubFor(id, text, '原话'), '原话')).length } catch { /* 名单读不出照不附 */ }
   const memory = peekOpeningMemory(ownerDir, place.state)
   if ('读不到' in memory) return { 读不到: memory.读不到, 另附, 方法 }
   let 日报: string

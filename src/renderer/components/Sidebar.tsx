@@ -124,7 +124,7 @@ export function Sidebar(props: {
   // 指针落在员工列表的哪两行之间，提示线画在列表内容里的哪个高度（上下都限制在看得见的范围里）。
   // 指针到了列表顶上/底下（包括总管身上）就按「看得见的第一行前 / 最后一行后」算，不能拿看不见的行当前后，
   // 否则提示线卡在边缘不动，松手却插到视口外面去了。
-  const spotAt = (y: number): { over: number; top: number } => {
+  const spotAt = (y: number): { over: number; top: number; only?: boolean } => {
     const el = list.current
     if (!el) return { over: 0, top: 0 }
     const group = press.current?.el.closest('section')
@@ -158,7 +158,7 @@ export function Sidebar(props: {
           ? boxes[boxes.length - 1]!.bottom
           : lr.top
     const shown = Math.max(lr.top + 1, Math.min(edge, lr.bottom - 3))
-    return { over, top: shown - lr.top + el.scrollTop }
+    return { over, top: shown - lr.top + el.scrollTop, only: rows.length < 2 }
   }
   // 这会儿松手算什么：换部门、排先后，还是不算（预览和松手都问它）
   const meaning = (x: number, y: number) => {
@@ -178,6 +178,7 @@ export function Sidebar(props: {
     if (!what) return setDrop(undefined)
     if ('部门' in what) return setDrop((cur) => (cur && 'dept' in cur && cur.dept === what.部门 ? cur : { dept: what.部门 }))
     const next = spotAt(last.current.y)
+    if (next.only) return setDrop(undefined) // 就他一个，没有先后可排，不画线
     setDrop((cur) => (cur && 'over' in cur && cur.over === next.over && cur.top === next.top ? cur : next))
   }
   const onDown = (e: ReactPointerEvent<HTMLElement>, id: string) => {
@@ -190,6 +191,7 @@ export function Sidebar(props: {
   const onMove = (e: ReactPointerEvent<HTMLElement>) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
+    if (!e.buttons) return letGo() // 键早松了，那一下没传进来
     last.current = { x: e.clientX, y: e.clientY }
     if (!p.moved) {
       // 有部门那条时横着也能拖出去
@@ -221,23 +223,32 @@ export function Sidebar(props: {
     // 拖完松手浏览器可能还会补一个 click：吞掉；没有补也没关系，下一次按下会清掉
     swallow.current = p.id
   }
+  /** 不拖了，什么都不改：按 Esc、切去别的软件、松手那一下没传进来，都走这里。 */
+  const letGo = () => {
+    const p = press.current
+    if (!p) return
+    press.current = undefined
+    if (p.el.hasPointerCapture(p.pid)) p.el.releasePointerCapture(p.pid)
+    setDrag(undefined)
+    setDrop(undefined)
+    setAt(undefined)
+    if (p.moved) swallow.current = p.id
+  }
   // 拖动中按 Esc：当场取消，松手也不保存；松手补的 click 也不许选中它
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const p = press.current
-      if (e.key !== 'Escape' || !p) return
+      if (e.key !== 'Escape' || !press.current) return
       e.preventDefault()
       // 这次 Esc 只用来取消拖动：别传下去让主窗口顺手把文件卡关了
       e.stopPropagation()
-      press.current = undefined
-      if (p.el.hasPointerCapture(p.pid)) p.el.releasePointerCapture(p.pid)
-      setDrag(undefined)
-      setDrop(undefined)
-      setAt(undefined)
-      if (p.moved) swallow.current = p.id
+      letGo()
     }
     window.addEventListener('keydown', onKey, { capture: true })
-    return () => window.removeEventListener('keydown', onKey, { capture: true })
+    window.addEventListener('blur', letGo)
+    return () => {
+      window.removeEventListener('keydown', onKey, { capture: true })
+      window.removeEventListener('blur', letGo)
+    }
   }, [])
   // 名单长的时候拖到上下边：按住不动也自己滚；滚轮滚了也每一帧重算落点
   const dragging = drag !== undefined
@@ -262,12 +273,7 @@ export function Sidebar(props: {
   }, [dragging])
   // 分组变化会卸载原来的按钮，指针捕获随之失效，不能再提交旧落点。
   useEffect(() => {
-    if (press.current && !press.current.el.isConnected) {
-      press.current = undefined
-      setDrag(undefined)
-      setDrop(undefined)
-      setAt(undefined)
-    }
+    if (press.current && !press.current.el.isConnected) letGo()
   })
   // 从折叠钮按下的这一次：哪怕在钮外面松手，浏览器把点击发给员工行，也不算选人
   const fromFold = useRef(false)
@@ -374,10 +380,20 @@ export function Sidebar(props: {
           onPointerMove={onMove}
           onPointerUp={(ev) => endDrag(ev, true)}
           onPointerCancel={(ev) => endDrag(ev, false)}
+          onLostPointerCapture={letGo}
           onDragStart={(ev) => ev.preventDefault()}
           data-emp={e.id}
         >
           {contents(e, fold)}
+          {tab === NONE && (
+            <button type="button" className="put" aria-haspopup="menu" aria-label={`把${e.名字}放到部门里`}
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => {
+                ev.stopPropagation()
+                const r = ev.currentTarget.getBoundingClientRect()
+                askDept({ preventDefault: () => ev.preventDefault(), clientX: r.left, clientY: r.bottom + 4 }, e)
+              }}>放到</button>
+          )}
         </div>
         {!!clones.length && !collapsed && (
           <div className="clone-rows">
@@ -421,7 +437,7 @@ export function Sidebar(props: {
       )}
       <div className="side-cols">
       {desk.rail && (
-        <DeptRail desk={desk} onMenu={setMenu} target={drop && 'dept' in drop ? drop.dept : undefined} onSettings={props.onSettings}
+        <DeptRail desk={desk} onMenu={setMenu} target={drop && 'dept' in drop ? drop.dept : undefined} from={at && drag ? deptOf(desk.view.state, drag.id) : undefined} onSettings={props.onSettings}
           chief={chief ? (
             <button type="button" className={`rail-chief emp${chief.id === sel ? ' on' : ''}`} data-emp={chief.id} aria-label={chief.名字} title={chief.名字} onClick={() => props.onSelect(chief.id)}>
               <Avatar e={chief} state={rowStatus(chief).av} />{chiefBadge}

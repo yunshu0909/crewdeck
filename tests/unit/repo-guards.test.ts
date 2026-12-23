@@ -30,9 +30,9 @@ import { goodConfig, tempPlace, writeEmployee } from './helpers'
 const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
-  'src/main/relay.ts': 3173,
+  'src/main/relay.ts': 3143,
   'src/main/index.ts': 1588,
-  'src/renderer/App.tsx': 1238,
+  'src/renderer/App.tsx': 1201,
   'src/main/brains/dsh.ts': 1011
 }
 

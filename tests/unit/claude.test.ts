@@ -136,6 +136,17 @@ describe('Claude Code 接头（假程序）', () => {
     expect(events.filter((e) => e.t === 'say').map((e) => (e as { text: string }).text)).toContain('你选了蓝色')
   })
 
+  it('C6b 能选几个的照实说，题面不掺操作说明；没答的题告诉它跳过了', async () => {
+    const { f, events } = await boot()
+    await brain!.send('多选')
+    await until(() => asks(events).length > 0)
+    const a = asks(events)[0]!
+    expect(a.ask.问题![0]).toMatchObject({ 问题: '要哪种颜色？', 多选: true })
+    brain!.answer(a.key, { 回答: {} })
+    await until(() => ends(events).length > 0)
+    expect(JSON.stringify(f.read().find((l) => l.类 === '回卡')!.回答)).toContain('（跳过，没答）')
+  })
+
   it('C7 认不出的工具：看不到要做什么，点允许也按拒绝回', async () => {
     const { f, events } = await boot()
     await brain!.send('怪工具')

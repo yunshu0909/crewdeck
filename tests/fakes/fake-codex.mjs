@@ -340,7 +340,8 @@ function runTurn(turnId, text) {
   }
   if (text.includes('保密')) {
     ask('item/tool/requestUserInput', { threadId, turnId, itemId: 'q2', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'pin', header: '口令', question: '输入口令', isOther: true, isSecret: true, options: [{ label: '用旧的', description: '沿用上次那个' }] }] }, (r) => {
-      say(turnId, `收到 ${Object.keys(r?.answers ?? {}).join(',')}`)
+      const told = String(Object.values(r?.answers ?? {})[0]?.answers?.[0] ?? '').split('补充：').pop()
+      say(turnId, process.env.FAKE_CODEX_ECHO === '1' ? `好，口令是 ${told} ，记住了` : `收到 ${Object.keys(r?.answers ?? {}).join(',')}`)
       endTurn(turnId)
     })
     return
@@ -403,20 +404,30 @@ function runTurn(turnId, text) {
     const body = '船帆选猫还是狗？\n- 猫\n- 狗'
     note('item/started', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: 'npm test', cwd: '/演练项目', status: 'inProgress' } })
     note('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: cmdItem, command: 'npm test', cwd: '/演练项目', status: 'completed', exitCode: 0, aggregatedOutput: '3 passed' } })
-    const askId = `msg-ask-${turnId}`
-    note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: '', phase: 'final_answer' } })
-    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
-    current.waitingSteer = true
-    current.afterSteerDelay = 2000
+    const put = () => {
+      const askId = `msg-ask-${turnId}`
+      note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: '', phase: 'final_answer' } })
+      note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: askId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+      current.waitingSteer = true
+      current.afterSteerDelay = 2000
+    }
+    const wait = Number(process.env.FAKE_CODEX_ASK_DELAY ?? 0)
+    if (wait) setTimeout(put, wait)
+    else put()
     return
   }
   if (text.includes('异步等答')) {
     // 边干边问，而且这一轮不结束：等老板点选项，用 turn/steer 插进来
     const itemId = `msg-ask-${turnId}`
-    const body = '船帆选猫还是狗？\n- 猫\n- 狗'
+    const long = process.env.FAKE_CODEX_LONG_ASK === '1'
+    const title = long ? '我在本机找到很多个可能在后台走流量的程序，哪一个是你平时不会主动用、可以先查它的？'.repeat(4) : '船帆选猫还是狗？'
+    const options = long ? Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 个：开机自动启动、名字很长的后台程序`) : ['猫', '狗']
+    const body = [title, ...options.map((o) => `- ${o}`)].join('\n')
     note('item/started', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: '', phase: 'final_answer' } })
-    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title: '船帆选猫还是狗？', options: ['猫', '狗'] }] } })
+    note('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: itemId, text: body, phase: 'final_answer', delivery: 'async', questions: [{ title, options }] } })
     current.waitingSteer = true
+    const ends = process.env.FAKE_CODEX_ASK_ENDS // 问完过一会儿这一轮自己先做完
+    if (ends) setTimeout(() => endTurn(turnId), Number(ends))
     return
   }
   if (text.includes('异步空')) {
@@ -665,7 +676,7 @@ rl.on('line', (line) => {
     }
     case 'turn/steer': {
       const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
-      log({ 类: '插入', 内容: text, 线程: m.params.threadId, 轮: m.params.expectedTurnId })
+      log({ 类: '插入', 内容: text, 图: (m.params.input ?? []).filter((i) => i.type === 'localImage').map((i) => i.path), 线程: m.params.threadId, 轮: m.params.expectedTurnId })
       reply(m.id, { turnId: m.params.expectedTurnId })
       if (current?.waitingSteer) {
         const turnId = current.turnId

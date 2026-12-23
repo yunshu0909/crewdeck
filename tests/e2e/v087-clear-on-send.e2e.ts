@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, FAKE_CLAUDE, launch, tmp, type Launched } from './helpers'
+import { acceptGuard } from '../../src/main/employees/guard'
+import { config, confirmBrainSwitch, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 点发送就清空输入框和等着发的附件；未保存或主动停下才放回，已记录的失败从对话重试
 
@@ -160,12 +161,89 @@ test('首句和叫醒提示一起出现，接通后回到在想，第二句不�
   if (process.env.BW_EVIDENCE) await page.screenshot({ path: path.join(process.env.BW_EVIDENCE, 'codex-warm-thinking.png') })
   expect(fake.read().some(row => row.类 === '一轮')).toBe(false)
   await expect(page.locator('.me')).toHaveCount(1)
+  await expect.poll(() => fake.read().some(row => row.类 === '一轮')).toBe(true) // 真接上了再停；没接上就停的，下一句要重新接，由下面「没起好时点停下」那条守
   await page.getByRole('button', { name: '停下' }).click()
   await expect(page.locator('.typing')).toHaveCount(0)
   fs.unlinkSync(gate)
   expect(await firstStatus(page, '第二句慢慢说')).toBe('在想')
   await expect(page.locator('.me')).toHaveCount(2)
   await page.getByRole('button', { name: '停下' }).click()
+})
+
+test('Claude 一直没起好时点停下：1 秒内停住，字回到输入框，起好后再发只送一次', async () => {
+  const root = tmp('root'), state = tmp('state'), dir = tmp('claude-stuck')
+  const gate = path.join(dir, '卡住'), launcher = path.join(dir, 'claude')
+  fs.writeFileSync(gate, '')
+  fs.writeFileSync(launcher, `#!/bin/sh\ncase "$1" in --version|auth) while [ -e '${gate}' ]; do sleep 0.05; done;; esac\nexec '${FAKE_CLAUDE}' "$@"\n`, { mode: 0o755 })
+  seedEmployee(root, '巡查员', config({ 名字: '巡查员', 头衔: '看流量', 主脑: 'claude' }), '我是巡查员。')
+  acceptGuard({ root, state }, '巡查员')
+  L = await launch({ root, state, env: { CREWDECK_BRAIN_CLAUDE: launcher } })
+  const { page, fake } = L
+  await page.locator('.row[data-emp="巡查员"]').click()
+  const stop = page.getByRole('button', { name: '停下' })
+  const shoot = async (name: string) => { if (process.env.STOP_SHOTS) await page.screenshot({ path: path.join(process.env.STOP_SHOTS, `${name}.png`) }) }
+  for (const round of [1, 2]) { // 停下以后再发，还能再停
+    await box(page).fill('我电脑流量最近消耗这么多')
+    await box(page).press('Enter')
+    await expect(stop).toBeVisible()
+    await page.waitForTimeout(600)
+    await shoot(`${round}-还在接`)
+    const t = Date.now()
+    await stop.click()
+    await expect(stop).toHaveCount(0, { timeout: 1000 })
+    await expect(box(page)).toHaveValue('我电脑流量最近消耗这么多', { timeout: 1000 })
+    await expect(page.locator('.typing')).toHaveCount(0, { timeout: 1000 }) // 「在想」也得一起收掉
+    await expect(page.locator('.input-note.bad')).toHaveText('你停下了，这句没发出去；字和附件还在框里')
+    console.log(`第 ${round} 次停下用了 ${Date.now() - t} 毫秒`)
+    await shoot(`${round}-停住了`)
+  }
+  fs.rmSync(gate)
+  await box(page).press('Enter')
+  await expect(page.locator('.say').last()).toContainText('收到：')
+  await expect(stop).toHaveCount(0)
+  await shoot('3-再发接上了')
+  expect(fake.read().filter(row => row.类 === '一轮')).toHaveLength(1)
+})
+
+test('还没接上时已经在写下一句，按快捷键停下：上一句连附件留在对话里能重试，框里只有新写的', async () => {
+  const root = tmp('root'), state = tmp('state'), dir = tmp('claude-stuck')
+  const gate = path.join(dir, '卡住'), launcher = path.join(dir, 'claude')
+  fs.writeFileSync(gate, '')
+  fs.writeFileSync(launcher, `#!/bin/sh\ncase "$1" in --version|auth) while [ -e '${gate}' ]; do sleep 0.05; done;; esac\nexec '${FAKE_CLAUDE}' "$@"\n`, { mode: 0o755 })
+  seedEmployee(root, '巡查员', config({ 名字: '巡查员', 头衔: '看流量', 主脑: 'claude' }), '我是巡查员。')
+  acceptGuard({ root, state }, '巡查员')
+  L = await launch({ root, state, env: { CREWDECK_BRAIN_CLAUDE: launcher } })
+  const { page, fake } = L
+  await page.locator('.row[data-emp="巡查员"]').click()
+  await attach(page, file('流量.txt'))
+  await box(page).fill('慢慢说第一句')
+  await box(page).press('Enter')
+  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
+  await box(page).fill('第二句')
+  await page.keyboard.press('Meta+.')
+  await expect(page.locator('.typing')).toHaveCount(0, { timeout: 1000 })
+  await expect(box(page)).toHaveValue('第二句')
+  await expect(chips(page).locator('.att-chip')).toHaveCount(0) // 上一句的附件不混进新稿
+  await expect(page.locator('.me').last()).toContainText('第一句')
+  await expect(page.locator('.me').last()).toContainText('流量.txt')
+  await expect(page.locator('.input-note.bad')).toHaveText('你停下了，上一句没发出去，留在对话里，点「重试」再发；框里是你新写的')
+  if (process.env.STOP_SHOTS) await page.screenshot({ path: path.join(process.env.STOP_SHOTS, '4-写下一句时停下.png') })
+  fs.rmSync(gate)
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.locator('.say').last()).toContainText('第1句')
+  // 重试已经送到、说到一半再停：那句发过了，不能再给「重试」
+  await page.keyboard.press('Meta+.')
+  await expect(page.locator('.typing')).toHaveCount(0)
+  await expect(page.locator('.marker').last()).toContainText('你让它停下了')
+  await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
+  await expect(box(page)).toHaveValue('第二句')
+  await box(page).press('Enter')
+  await expect(page.locator('.say').last()).toContainText('第二句')
+  const sent = fake.read().filter((row) => row.类 === '一轮').map((row) => String(row.内容))
+  expect(sent).toHaveLength(2)
+  expect(sent[0]).toContain('流量.txt')
+  expect(sent[1]).not.toContain('流量.txt')
+  expect(sent[1]).not.toContain('慢慢说第一句')
 })
 
 test('Claude 默认模型只写入原话还没回应时，停在「准备对话」这一步', async () => {

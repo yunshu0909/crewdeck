@@ -85,7 +85,8 @@ export function appendEntry(
   const safeChoices = extra.选择?.length
     ? extra.选择.map((c) => ({
         标题: redactLike(c.标题, secrets),
-        选项: c.选项.map((o) => redactLike(o, secrets))
+        选项: c.选项.map((o) => redactLike(o, secrets)),
+        ...(c.说明?.some(Boolean) ? { 说明: c.说明.map((o) => redactLike(o, secrets)) } : {})
       }))
     : undefined
   const entry: LogEntry = {

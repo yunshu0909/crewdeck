@@ -108,7 +108,7 @@ interface Hooks {
   mark: (target: TaskTarget, text: string) => void
   changed?: (target: TaskTarget) => void
   /** 用这位员工认得的保密值再打一遍码（问话题面要进台账）。 */
-  scrub?: (employee: string, text: string, mode?: 'reference') => string
+  scrub?: (employee: string, text: string, mode?: 'reference' | '原话') => string
 }
 
 export class TaskScheduler {
@@ -371,8 +371,8 @@ export class TaskScheduler {
       // 投稿在兜底汇报之前读：这轮有同件的「做完」稿时，好知道哪些已交代要跟着它一起判
       const { dir, methodDir, ownerId, employee } = ref.target
       const posts = outcome.normal && turn.writable ? readPosts(dir, methodDir, text => {
-        const safe = this.hooks.scrub?.(employee, text) ?? text
-        return ownerId ? this.hooks.scrub?.(ownerId, safe) ?? safe : safe
+        const safe = this.hooks.scrub?.(employee, text, '原话') ?? text
+        return ownerId ? this.hooks.scrub?.(ownerId, safe, '原话') ?? safe : safe
       }) : []
       const pendingBefore = new Set(ref.book.活.filter((task) => task.未交代).map((task) => task.编号))
       const deliveredNow = this.deliver(turn, outcome)
@@ -796,7 +796,8 @@ export class TaskScheduler {
     const 目录 = draft.目录 ?? work
     if (!目录) throw new Error('找不到员工的工作目录，请写上目录')
     const scrub = (s: string) => this.hooks.scrub?.(employee, s) ?? maskKeys(s)
-    if (scrub(draft.命令) !== draft.命令 || scrub(目录) !== 目录) {
+    const same = (s: string) => (this.hooks.scrub?.(employee, s, '原话') ?? maskKeys(s)) === s
+    if (!same(draft.命令) || !same(目录)) {
       throw new Error('命令或目录含保密值，请改用 $变量名')
     }
     const env = () => {
@@ -892,8 +893,7 @@ export class TaskScheduler {
       const methodDir = target.methodDir ?? target.dir
       let brief = readFixedBrief(methodDir)
       if (brief && this.hooks.scrub) {
-        brief = this.hooks.scrub(target.employee, brief)
-        if (target.ownerId) brief = this.hooks.scrub(target.ownerId, brief)
+        for (const who of [target.employee, target.ownerId]) if (who) brief = this.hooks.scrub(who, brief, '原话')
       }
       update((t) => {
         started(t)

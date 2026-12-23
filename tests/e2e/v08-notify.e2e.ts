@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { answerAsk, askCard, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 4 件：通知、没看的点、程序坞（计划 v08-notify 的 N1～N6）
 // 测试模式不弹真的系统通知：主进程把要弹的、程序坞数字、退出前问的那一句写进 CREWDECK_NOTIFY_LOG
@@ -164,13 +164,29 @@ test('N9 异步两件待答：打字回一句只扣最新的一件，点另一�
   await sayThenLeave(s.page, '异步两问')
   await expect.poll(() => badge(s)).toBe(2)
   await s.page.locator('.row[data-emp="甲"]').click()
-  await expect(s.page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(askCard(s.page)).toContainText('第一题：猫还是狗？')
+  await s.page.getByLabel('输入框').press('Escape') // 收起卡，这句就是平常发话
   await s.page.getByLabel('输入框').fill('颜色都不要，选绿色')
   await s.page.getByLabel('输入框').press('Enter')
   await expect(s.page.locator('.say').last()).toHaveText('收到：颜色都不要，选绿色')
   await expect.poll(() => badge(s)).toBe(1)
-  await s.page.getByRole('button', { name: '猫', exact: true }).click()
+  await s.page.getByRole('button', { name: /展开/ }).click()
+  await expect(askCard(s.page)).toContainText('第一题：猫还是狗？')
+  await answerAsk(s.page, '猫')
   await expect.poll(() => badge(s)).toBe(0)
+})
+
+test('N9b 卡开着直接打字：答的是眼前这一题，带上题面，另一题还留着', async () => {
+  const s = await setup()
+  await sayThenLeave(s.page, '异步两问')
+  await expect.poll(() => badge(s)).toBe(2)
+  await s.page.locator('.row[data-emp="甲"]').click()
+  await expect(askCard(s.page)).toContainText('第一题：猫还是狗？')
+  await s.page.getByLabel('输入框').fill('都不要，养鱼')
+  await s.page.getByLabel('输入框').press('Enter')
+  await expect(s.page.locator('.say').last()).toHaveText('收到：第一题：猫还是狗？：都不要，养鱼')
+  await expect.poll(() => badge(s)).toBe(1)
+  await expect(askCard(s.page)).toContainText('第二题：红色还是蓝色？')
 })
 
 test('N10 同一次停住反复重试不叠加，真正发出去才清掉', async () => {
@@ -194,7 +210,7 @@ test('N11 先出选择题再停住，答案带着员工继续做完后两件都�
   await sayThenLeave(s.page, '异步问后停住')
   await expect.poll(() => badge(s)).toBe(2)
   await s.page.locator('.row[data-emp="甲"]').click()
-  await s.page.getByRole('button', { name: '狗', exact: true }).click()
+  await answerAsk(s.page, '狗')
   await expect(s.page.locator('.say').last()).toContainText('收到：狗')
   await expect.poll(() => badge(s)).toBe(0)
 })

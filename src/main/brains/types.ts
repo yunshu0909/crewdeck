@@ -39,6 +39,8 @@ export interface AskQuestion {
   /** 每个选项的说明（和选项一一对应，没有就是空字）。 */
   说明?: string[]
   可自填: boolean
+  /** 能选几个（Claude Code 会这样问）。 */
+  多选?: boolean
   /** 它标了「保密」：输入框不显示字，记录里只写「答了（保密）」。 */
   保密?: boolean
 }
@@ -162,7 +164,7 @@ export interface Brain {
   draftHandoff?(prompt: string, request: HandoffRequest): Promise<string | undefined>
   interrupt(): Promise<void>
   /** 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。 */
-  steer?(text: string): Promise<void>
+  steer?(text: string, files?: AttachFile[]): Promise<void>
   answer(key: string, a: AskAnswer): void
   close(): void
   onEvent(cb: (e: BrainEvent) => void): void

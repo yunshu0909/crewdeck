@@ -221,6 +221,42 @@ it('日-04 原话被限制后重试，送达回执所在的轮次也不导出', 
   expect(prompt).not.toMatch(/这份讨论|重试详情|限用回复/)
 })
 
+it('没发给大脑的话不进日报素材；重试送达后，写在送达的那一轮', async () => {
+  const s = setup()
+  s.toggle()
+  appendEntry(s.dir, '你', '普通需求', at(18, 10))
+  const drop = (text: string, hour: number, mark: string) => {
+    const said = appendEntry(s.dir, '你', text, at(18, hour))
+    for (const m of ['开始', mark, '结束']) appendEntry(s.dir, '标记', m, at(18, hour))
+    return said
+  }
+  drop('取消的需求', 11, '你停下了（还没发给大脑）')
+  const said = drop('没接上的需求', 12, '大脑没接上：没登录')
+  for (const m of ['开始', '重试已送达 #' + said.序号]) appendEntry(s.dir, '标记', m, at(18, 13))
+  appendEntry(s.dir, '员工', '收到', at(18, 13))
+  appendEntry(s.dir, '标记', '结束', at(18, 13))
+  await s.tick(19)
+  const prompt = s.draft.mock.calls[0]![0]
+  expect(prompt).toContain('普通需求')
+  expect(prompt).not.toContain('取消的需求')
+  expect(prompt.split('没接上的需求')).toHaveLength(2)
+})
+
+it.each([['换了个选项', '浅蓝'], ['还选原来那个', '大红']])('同一道题第一次没答成，%s再答：日报里只有答成的那一句', async (_how, next) => {
+  const s = setup()
+  s.toggle()
+  const asked = appendEntry(s.dir, '员工', '船帆用什么颜色', at(18, 10), { 选择: [{ 标题: '船帆用什么颜色', 选项: ['大红', '浅蓝'] }] })
+  const pick = (text: string, hour: number, ...marks: string[]) => {
+    appendEntry(s.dir, '你', text, at(18, hour), { 答题: asked.序号 })
+    for (const m of ['开始', ...marks, '结束']) appendEntry(s.dir, '标记', m, at(18, hour))
+  }
+  pick('大红', 11, '你停下了（还没发给大脑）')
+  pick(next, 12, '答了题 #' + asked.序号)
+  await s.tick(19)
+  const said = s.draft.mock.calls[0]![0].split('\n').filter((l) => / 老板] /.test(l))
+  expect(said).toEqual([expect.stringContaining('12:00 老板] ' + next)])
+})
+
 it('日-01/02 两人开关互不干扰，资料列表按日期展开，关闭后拒绝旧请求', async () => {
   const s = setup()
   const other = writeEmployee(s.place.root, '乙', goodConfig())

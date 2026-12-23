@@ -39,7 +39,7 @@ function post(target: TaskTarget, name: string, input: unknown) {
   fs.writeFileSync(path.join(dir, name), JSON.stringify(input))
 }
 
-function setup(scrub?: (employee: string, text: string, mode?: 'reference') => string, gateRecovery = false) {
+function setup(scrub?: (employee: string, text: string, mode?: 'reference' | '原话') => string, gateRecovery = false) {
   const { root } = tempPlace()
   const dir = writeEmployee(root, '甲', goodConfig({ 主脑: 'claude' }))
   const target: TaskTarget = { employee: '甲', dir, brain: 'claude' }
@@ -399,7 +399,7 @@ it('重启记录存不下时，老板发话也不把没落盘的状态交给员�
 })
 it('做完稿里的验收页保留同名目录，结果里的短值仍打码', () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
-  const { root, dir, target, scheduler } = setup((_, text, mode) => maskKeys(text, mode))
+  const { root, dir, target, scheduler } = setup((_, text, mode) => maskKeys(text, mode === 'reference' ? mode : undefined))
   const folder = 'code'
   protect(folder)
   seed(dir, [task(1, { 状态: '卡住' })])

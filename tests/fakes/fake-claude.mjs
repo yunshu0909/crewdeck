@@ -411,8 +411,8 @@ function runTurn(text) {
     })
     return
   }
-  if (text.includes('选择')) {
-    const q = { question: '要哪种颜色？', header: '颜色', options: [{ label: '红色', description: '热烈' }, { label: '蓝色', description: '安静' }], multiSelect: false }
+  if (text.includes('选择') || text.includes('多选')) {
+    const q = { question: '要哪种颜色？', header: '颜色', options: [{ label: '红色', description: '热烈' }, { label: '蓝色', description: '安静' }], multiSelect: text.includes('多选') }
     ask('AskUserQuestion', { questions: [q] }, (r, tid) => {
       const picked = r.behavior === 'allow' ? r.updatedInput?.answers?.[q.question] : undefined
       toolResult(tid, picked ? `用户选了 ${picked}` : 'denied', !picked)

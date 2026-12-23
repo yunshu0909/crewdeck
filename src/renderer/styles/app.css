@@ -596,10 +596,6 @@ button.line:disabled:hover { background: transparent; }
 .err { align-self: flex-start; max-width: min(78%, 640px); padding: 10px 14px; border-radius: 14px; background: var(--bad-soft); white-space: pre-wrap; animation: rise var(--mid) var(--ease); }
 .err b { color: var(--bad); font-weight: 600; margin-right: 4px; }
 .opts { align-self: flex-start; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; animation: rise var(--mid) var(--ease); }
-.msg-choice { align-self: flex-start; display: flex; flex-direction: column; gap: 8px; max-width: min(78%, 640px); animation: rise var(--mid) var(--ease); }
-.msg-choice .choice-q { display: flex; flex-direction: column; gap: 6px; }
-.msg-choice .choice-t { font-size: 13px; color: var(--text2); }
-.msg-choice .note { font-size: 12.5px; color: var(--text3); }
 .typing { align-self: flex-start; display: flex; align-items: center; gap: 10px; color: var(--text2); font-size: 12.5px; animation: rise var(--mid) var(--ease); max-width: 100%; }
 .typing .dots { background: var(--bubble); border-radius: 18px; padding: 12px 14px; display: flex; gap: 4px; flex: none; }
 .typing .what { min-width: 0; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

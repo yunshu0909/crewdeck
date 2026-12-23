@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
+import { answerAsk, askCard, demoBadge, confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
 
 // 0.1 第二件：接上大脑以后的一票否决，都在窗口里点、看、强行关掉再开。大脑是照 Codex 格式说话的假程序。
 
@@ -166,12 +166,13 @@ test('V5 改文件的卡有文件和改法；看不清的卡只有拒绝；选�
   expect((answers(L).at(-1)!.内容 as Record<string, unknown>).permissions).toEqual({})
 
   await say(page, '选择题')
-  const q = page.locator('.card-ask')
-  await expect(page.locator('.log')).toContainText('船帆用什么颜色？')
-  await expect(q).toHaveCSS('flex-direction', 'row')
+  const q = page.locator('.ask-card')
+  await expect(q).toContainText('船帆用什么颜色？')
+  await expect(q).toContainText('答了才往下做')
+  await expect(page.locator('.plus')).toBeDisabled()
   await page.waitForTimeout(800)
   expect(answers(L)).toHaveLength(2)
-  await q.getByRole('button', { name: '红色' }).click()
+  await answerAsk(page, '红色')
   await expect(page.locator('.say').last()).toContainText('红色')
   await expect(page.locator('.me').last()).toHaveText('红色')
 })
@@ -181,25 +182,31 @@ test('V6 Codex 在回话里问的选择题能点：正文不重复列选项，�
   const { page } = L
   await demo(page)
   await say(page, '异步选择')
-  const pick = page.locator('.msg-choice')
+  const pick = page.locator('.ask-card')
   await expect(pick).toBeVisible()
-  await expect(page.locator('.say').last()).toContainText('船帆用哪种颜色')
-  await expect(page.locator('.say').last()).not.toContainText('- 白色')
-  await expect(pick.getByRole('button', { name: '白色' })).toBeVisible()
-  await pick.getByRole('button', { name: '红色' }).click()
+  await expect(pick).toContainText('船帆用哪种颜色')
+  await expect(page.locator('.log')).not.toContainText('船帆用哪种颜色') // 题只在卡上出现一次
+  await expect(page.locator('.ask-go')).toBeDisabled()
+  await pick.getByRole('radio', { name: '白色' }).click()
+  await page.waitForTimeout(400)
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(1) // 点选项只是选中，不发
+  await expect(pick.getByRole('radio', { name: '白色' })).toBeVisible()
+  await answerAsk(page, '红色')
   await expect(page.locator('.me').last()).toHaveText('红色')
   await expect(page.locator('.say').last()).toHaveText('收到：红色')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.locator('.ask-card')).toHaveCount(0)
   await expect(page.getByText(/答了题 #/)).toHaveCount(0)
   const turns = L.fake.read().filter((x) => x.类 === '一轮').map((x) => x.内容)
   expect(turns).toEqual(['异步选择', '红色'])
 
-  // 问完自己打字回答：按钮收起，只发打的那句
+  await expect(page.locator('.log')).toContainText('船帆用哪种颜色') // 答完题面回到原来的位置
+
+  // 不选、直接打字回答：卡收起，只发打的那句
   await say(page, '异步选择')
-  await expect(page.locator('.msg-choice')).toBeVisible()
+  await expect(page.locator('.ask-card')).toBeVisible()
   await say(page, '红色')
   await expect(page.locator('.say').last()).toHaveText('收到：红色')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.locator('.ask-card')).toHaveCount(0)
 })
 
 test('V6b 异步提问重开还能点，点完再重开不再出按钮', async () => {
@@ -208,43 +215,200 @@ test('V6b 异步提问重开还能点，点完再重开不再出按钮', async (
   L = await launch({ root, state })
   await demo(L.page)
   await say(L.page, '异步选择')
-  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  await expect(L.page.locator('.ask-card')).toBeVisible()
   L.app.process().kill('SIGKILL')
   L = undefined
   L = await launch({ root, state })
   const { page } = L
-  const pick = page.locator('.msg-choice')
+  const pick = page.locator('.ask-card')
   await expect(pick).toBeVisible()
-  await pick.getByRole('button', { name: '白色' }).click()
+  await answerAsk(page, '白色')
   // 重开后还没接上原会话：回答带题面，免得发到新会话里不知道在答什么
   await expect(page.locator('.me').last()).toContainText('白色')
   await expect(page.locator('.say').last()).toContainText('收到：')
   await expect(page.locator('.say').last()).toContainText('船帆用哪种颜色？：白色')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.locator('.ask-card')).toHaveCount(0)
 
   L.app.process().kill('SIGKILL')
   L = undefined
   L = await launch({ root, state })
-  await expect(L.page.locator('.msg-choice')).toHaveCount(0)
+  await expect(L.page.locator('.ask-card')).toHaveCount(0)
   await expect(L.page.locator('.me').last()).toContainText('白色')
 })
 
-test('V6c 异步提问多题：选全再发，按「题面：选项」逐行发回', async () => {
+test('V6c 一次问两题：一题一页能翻回去改，能补充、能跳过，按「题面：回答」逐行发回', async () => {
   L = await launch()
   const { page } = L
   await demo(page)
   await say(page, '异步多选')
-  const pick = page.locator('.msg-choice')
-  await expect(pick).toBeVisible()
-  await expect(pick).toContainText('颜色')
-  await expect(pick).toContainText('大小')
-  await pick.getByRole('button', { name: '红色', exact: true }).click()
-  await expect(pick.getByRole('button', { name: '发送回答' })).toBeDisabled()
-  await pick.getByRole('button', { name: '大', exact: true }).click()
-  await pick.getByRole('button', { name: '发送回答' }).click()
-  await expect(page.locator('.me').last()).toHaveText('颜色：红色\n大小：大')
-  await expect(page.locator('.say').last()).toHaveText('收到：颜色：红色\n大小：大')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  const pick = page.locator('.ask-card'), go = page.locator('.ask-go'), box = page.getByLabel('输入框')
+  await expect(pick).toContainText('1 / 2')
+  await expect(page.locator('.ask-mark')).toHaveText('问了你 2 个问题，在下面等你')
+  await expect(page.locator('.log')).not.toContainText('- 红色')
+  await expect(go).toHaveText('跳过')
+  await box.press('ArrowDown') // 框空着时上下键换选项
+  await box.press('ArrowDown')
+  await expect(pick.getByRole('radio', { name: '红色' })).toBeChecked()
+  await box.pressSequentially('要暗一点的')
+  await expect(go).toHaveText('下一题')
+  await box.press('Enter')
+  await expect(pick).toContainText('2 / 2')
+  await expect(box).toHaveValue('')
+  await expect(go).toHaveText('跳过并发送')
+  await pick.getByRole('button', { name: '上一题' }).click()
+  await expect(pick.getByRole('radio', { name: '红色' })).toBeChecked()
+  await expect(box).toHaveValue('要暗一点的')
+  await pick.getByRole('radio', { name: '白色' }).click() // 发出去之前能改
+  await go.click()
+  await go.click()
+  await expect(page.locator('.say').last()).toHaveText('收到：颜色：白色\n补充：要暗一点的\n大小：（跳过，没答）')
+  await expect(page.locator('.me.qa .q')).toHaveText(['颜色', '大小'])
+  await expect(page.locator('.me.qa .a')).toHaveText(['白色\n补充：要暗一点的', '跳过了'])
+  await expect(page.locator('.ask-card')).toHaveCount(0)
+})
+
+test('V6i 正打着字来了题：先只出一条，不抢字；收起时照常发话，题还在；展开答完，写了一半的话还给我', async () => {
+  L = await launch({ env: { FAKE_CODEX_ASK_DELAY: '1500' } })
+  const { page } = L
+  await demo(page)
+  const box = page.getByLabel('输入框')
+  await say(page, '异步等答')
+  await expect(askCard(page)).toBeVisible()
+  await box.press('Escape')
+  await expect(page.locator('.ask-card.min')).toContainText('问你 1 个问题，还没答')
+  await expect(page.locator('.pill')).toHaveAttribute('aria-pressed', 'false')
+  await page.locator('.ask-open').click()
+  await answerAsk(page, '狗')
+  await expect(page.locator('.say').last()).toHaveText('你选了：狗')
+
+  await say(page, '先做再问')
+  await box.fill('顺便看看昨天')
+  await expect(page.locator('.ask-card.min')).toBeVisible()
+  await expect(box).toHaveValue('顺便看看昨天')
+  await page.locator('.ask-open').click()
+  await expect(box).toHaveValue('')
+  await box.fill('都不要，要鸟')
+  await box.press('Enter')
+  await expect(page.locator('.me').last()).toHaveText('都不要，要鸟')
+  await expect(box).toHaveValue('顺便看看昨天')
+  await expect(page.locator('.say').last()).toHaveText('你选了：都不要，要鸟', { timeout: 10000 })
+  expect(L.fake.read().filter((x) => x.类 === '插入').map((x) => x.内容)).toEqual(['狗', '都不要，要鸟'])
+})
+
+test('V6j 回答能带图：图和字一起插进这一轮，对话里看得到', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步等答')
+  await expect(askCard(page)).toBeVisible()
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.getByLabel('选择文件').setInputFiles({ name: '后台.png', mimeType: 'image/png', buffer: png })
+  await expect(page.locator('.comp .att-chip')).toHaveCount(1)
+  await answerAsk(page, '狗')
+  await expect(page.locator('.me.qa').last().locator('.att-sent')).toBeVisible()
+  await expect(page.locator('.comp .att-chip')).toHaveCount(0)
+  const sent = L.fake.read().filter((x) => x.类 === '插入')
+  expect(sent).toHaveLength(1)
+  expect(String(sent[0]!.内容)).toContain('狗')
+  expect(sent[0]!.图).toHaveLength(1)
+})
+
+test('V6m 几题各放各的图：只放了图也算答了，员工和回看都知道是哪题的', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步多选')
+  await askCard(page).getByRole('radio', { name: '红色' }).click()
+  await page.locator('.ask-go').click()
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.getByLabel('选择文件').setInputFiles({ name: '大小.png', mimeType: 'image/png', buffer: png })
+  await expect(page.locator('.ask-go')).toHaveText('发送')
+  await page.locator('.ask-go').click()
+  await expect(page.locator('.say').last()).toContainText('大小：（附件第 1 份）')
+  await expect(page.locator('.me.qa .a')).toHaveText(['红色'])
+  await expect(page.locator('.me.qa > div').nth(0).locator('.att-sent')).toHaveCount(0)
+  await expect(page.locator('.me.qa > div').nth(1).locator('.att-sent')).toBeVisible()
+})
+
+test('V6n 带图的回答还在读图，这时点停下：读完也不发，选的和图都还在', async () => {
+  L = await launch()
+  const { page } = L
+  await demo(page)
+  await say(page, '异步等答')
+  await expect(askCard(page)).toBeVisible()
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL
+    FileReader.prototype.readAsDataURL = function (b: Blob) { setTimeout(() => read.call(this, b), 1200) }
+  })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.getByLabel('选择文件').setInputFiles({ name: '后台.png', mimeType: 'image/png', buffer: png })
+  await answerAsk(page, '狗')
+  await expect(page.locator('.ask-go')).toHaveText('在发…')
+  await page.keyboard.press('Meta+.')
+  await expect(page.locator('.ask-err')).toContainText('你停下了，这个回答没发出去')
+  await page.waitForTimeout(600)
+  expect(L.fake.read().filter((x) => x.类 === '插入')).toHaveLength(0)
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(1)
+  await expect(askCard(page).getByRole('radio', { name: '狗' })).toBeChecked()
+  await expect(page.locator('.comp .att-chip')).toHaveCount(1)
+})
+
+for (const at of ['一开始就空闲', '读图时那一轮先做完'] as const) test(`V6o 带图的回答还在读图，员工${at}：停下按钮和 ⌘. 都还能取消，不另起一轮`, async () => {
+  L = await launch({ env: { FAKE_CODEX_ASK_ENDS: at === '一开始就空闲' ? '0' : '1500' } })
+  const { page } = L
+  await demo(page)
+  await say(page, '异步等答')
+  await expect(askCard(page)).toBeVisible()
+  const stop = page.getByRole('button', { name: '停下' })
+  if (at === '一开始就空闲') await expect(stop).toHaveCount(0)
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL
+    FileReader.prototype.readAsDataURL = function (b: Blob) { setTimeout(() => read.call(this, b), 3000) }
+  })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.getByLabel('选择文件').setInputFiles({ name: '后台.png', mimeType: 'image/png', buffer: png })
+  await answerAsk(page, '狗')
+  await expect(page.locator('.ask-go')).toHaveText('在发…')
+  await expect(page.locator('.row[data-emp="演练员工"] .av')).not.toHaveClass(/working/, { timeout: 2500 })
+  await expect(page.locator('.ask-go')).toHaveText('在发…')
+  await expect(stop).toBeVisible()
+  if (at === '一开始就空闲') await stop.click()
+  else await page.keyboard.press('Meta+.')
+  await expect(page.locator('.ask-err')).toContainText('你停下了，这个回答没发出去')
+  await expect(stop).toHaveCount(0)
+  expect(L.fake.read().filter((x) => x.类 === '插入')).toHaveLength(0)
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(1)
+  await expect(askCard(page).getByRole('radio', { name: '狗' })).toBeChecked()
+  await expect(page.locator('.comp .att-chip')).toHaveCount(1)
+  await page.locator('.ask-go').click() // 再点一次照常发，只发一次
+  await expect(page.locator('.ask-card')).toHaveCount(0, { timeout: 8000 })
+  expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(2)
+})
+
+test('V6k 题长、选项多、补充写得长，最小窗口里按钮和对话都还看得见', async () => {
+  L = await launch({ env: { FAKE_CODEX_LONG_ASK: '1' } })
+  const { page, app } = L
+  await demo(page)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(904, 560))
+  await say(page, '异步等答')
+  const card = askCard(page)
+  await expect(card.getByRole('radio')).toHaveCount(12)
+  await page.getByLabel('输入框').fill(Array(12).fill('补充一行').join('\n'))
+  const fits = async () => {
+    const h = await page.evaluate(() => innerHeight)
+    for (const at of [page.locator('.ask-go'), page.getByRole('button', { name: '停下' }), page.locator('.plus')]) {
+      const b = (await at.boundingBox())!
+      expect(b.y + b.height).toBeLessThanOrEqual(h - 8)
+    }
+    expect((await page.locator('.log').boundingBox())!.height).toBeGreaterThanOrEqual(90)
+    expect((await card.boundingBox())!.height).toBeGreaterThan(90)
+  }
+  await fits()
+  await page.getByLabel('输入框').fill('')
+  for (let i = 0; i < 12; i++) await page.getByLabel('输入框').press('ArrowDown')
+  await expect(card.getByRole('radio').nth(11)).toBeChecked()
+  await expect(card.getByRole('radio').nth(11)).toBeInViewport({ ratio: 0.9 }) // 上下键换到底，跟着滚过去
+  if (process.env.ASK_SHOTS) await page.screenshot({ path: path.join(process.env.ASK_SHOTS, '长题-最小窗口.png') })
 })
 
 test('V6d 点选项那句没发出去：按钮还在，再点能成', async () => {
@@ -252,14 +416,14 @@ test('V6d 点选项那句没发出去：按钮还在，再点能成', async () =
   const { page } = L
   await demo(page)
   await say(page, '异步选择')
-  const pick = page.locator('.msg-choice')
+  const pick = page.locator('.ask-card')
   await expect(pick).toBeVisible()
-  await pick.getByRole('button', { name: '红色', exact: true }).click()
-  await expect(pick.locator('.bad-text')).toContainText('假 Codex：这一句没接上')
-  await expect(page.locator('.msg-choice')).toBeVisible()
-  await page.locator('.msg-choice').getByRole('button', { name: '红色', exact: true }).click()
+  await answerAsk(page, '红色')
+  await expect(pick.locator('.ask-err')).toContainText('假 Codex：这一句没接上')
+  await expect(pick.getByRole('radio', { name: '红色' })).toBeChecked() // 选的还在，直接再发
+  await page.locator('.ask-go').click()
   await expect(page.locator('.say').last()).toHaveText('收到：红色')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.locator('.ask-card')).toHaveCount(0)
 })
 
 test('V6e 它边干边问、这一轮还没结束：点选项直接插进这一轮', async () => {
@@ -267,14 +431,14 @@ test('V6e 它边干边问、这一轮还没结束：点选项直接插进这一�
   const { page } = L
   await demo(page)
   await say(page, '异步等答')
-  const pick = page.locator('.msg-choice')
+  const pick = page.locator('.ask-card')
   await expect(pick).toBeVisible()
   // 这一轮还在跑：没有「发送」，有「停下」；按钮照样能点
   await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
-  await pick.getByRole('button', { name: '狗', exact: true }).click()
+  await answerAsk(page, '狗')
   await expect(page.locator('.me').last()).toHaveText('狗')
   await expect(page.locator('.say').last()).toHaveText('你选了：狗')
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await expect(page.locator('.ask-card')).toHaveCount(0)
   const inserted = L.fake.read().filter((x) => x.类 === '插入')
   expect(inserted.map((x) => x.内容)).toEqual(['狗'])
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
@@ -285,15 +449,16 @@ test('V6f 两条没答的提问：点一条只收一条，另一条还能点', a
   const { page } = L
   await demo(page)
   await say(page, '异步两问')
-  await expect(page.locator('.msg-choice')).toHaveCount(2)
-  await page.locator('.msg-choice').nth(0).getByRole('button', { name: '猫', exact: true }).click()
+  await expect(page.locator('.ask-card')).toContainText('后面还有 1 个')
+  await expect(page.locator('.ask-mark')).toHaveCount(2)
+  await answerAsk(page, '猫')
   await expect(page.locator('.me').last()).toContainText('猫')
-  await expect(page.locator('.msg-choice')).toHaveCount(1)
-  await expect(page.locator('.msg-choice').getByRole('button', { name: '蓝色', exact: true })).toBeVisible()
+  await expect(page.locator('.ask-card').getByRole('radio', { name: '蓝色', exact: true })).toBeVisible()
+  await expect(page.locator('.ask-mark')).toHaveCount(1)
   // 内部记号不单独占一行
   await expect(page.getByText(/答了题 #/)).toHaveCount(0)
-  await page.locator('.msg-choice').getByRole('button', { name: '蓝色', exact: true }).click()
-  await expect(page.locator('.msg-choice')).toHaveCount(0)
+  await answerAsk(page, '蓝色')
+  await expect(page.locator('.ask-card')).toHaveCount(0)
   expect(L.fake.read().filter((x) => x.类 === '一轮').map((x) => x.内容)).toEqual(['异步两问', '第一题：猫还是狗？：猫', '蓝色'])
 })
 
@@ -303,14 +468,40 @@ test('V6g 点完还没被接受就强退：重开后这题还在', async () => {
   L = await launch({ root, state, env: { FAKE_CODEX_HOLD_CHOICE: '1' } })
   await demo(L.page)
   await say(L.page, '异步选择')
-  await expect(L.page.locator('.msg-choice')).toBeVisible()
-  await L.page.locator('.msg-choice').getByRole('button', { name: '红色', exact: true }).click()
+  await expect(L.page.locator('.ask-card')).toBeVisible()
+  await answerAsk(L.page, '红色')
   await expect(L.page.locator('.me').last()).toHaveText('红色')
   L.app.process().kill('SIGKILL')
   L = undefined
   L = await launch({ root, state })
-  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  await expect(L.page.locator('.ask-card')).toBeVisible()
   await expect(L.page.getByText(/答了题 #/)).toHaveCount(0)
+})
+
+test('V6l 回答正在发：选项和字都锁住；这时点停下，不发，选的和写的还在', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  L = await launch({ root, state })
+  await demo(L.page)
+  await say(L.page, '异步选择')
+  await expect(L.page.locator('.ask-card')).toBeVisible()
+  L.app.process().kill('SIGKILL')
+  L = undefined
+  L = await launch({ root, state, env: { FAKE_CODEX_START_DELAY: '3000' } }) // 重开后接原来的会话很慢：回答还没交出去
+  const { page } = L
+  const card = askCard(page), box = page.getByLabel('输入框')
+  await card.getByRole('radio', { name: '红色' }).click()
+  await box.pressSequentially('暗一点')
+  await page.locator('.ask-go').click()
+  await expect(page.locator('.ask-go')).toHaveText('在发…')
+  await card.getByRole('radio', { name: '白色' }).click({ force: true })
+  await expect(card.getByRole('radio', { name: '红色' })).toBeChecked()
+  await expect(box).toHaveAttribute('readonly', '')
+  await page.getByRole('button', { name: '停下' }).click()
+  await expect(page.locator('.ask-err')).toContainText('你停下了，这个回答没发出去')
+  await expect(card.getByRole('radio', { name: '红色' })).toBeChecked()
+  await expect(box).toHaveValue('暗一点')
+  await expect(page.locator('.ask-go')).toBeEnabled()
 })
 
 test('V6h 原来的会话接不上：点选项不发到新会话，题还在', async () => {
@@ -319,14 +510,14 @@ test('V6h 原来的会话接不上：点选项不发到新会话，题还在', a
   L = await launch({ root, state })
   await demo(L.page)
   await say(L.page, '异步选择')
-  await expect(L.page.locator('.msg-choice')).toBeVisible()
+  await expect(L.page.locator('.ask-card')).toBeVisible()
   L.app.process().kill('SIGKILL')
   L = undefined
   L = await launch({ root, state, env: { FAKE_CODEX_LOSE_THREAD: '1' } })
-  const pick = L.page.locator('.msg-choice')
+  const pick = L.page.locator('.ask-card')
   await expect(pick).toBeVisible()
-  await pick.getByRole('button', { name: '白色', exact: true }).click()
-  await expect(pick.locator('.bad-text')).toContainText('原来的会话接不上了')
+  await answerAsk(L.page, '白色')
+  await expect(pick.locator('.ask-err')).toContainText('原来的会话接不上了')
   await expect(pick).toBeVisible()
   expect(L.fake.read().filter((x) => x.类 === '一轮')).toHaveLength(0)
   expect(L.fake.read().filter((x) => x.类 === '开会话')).toHaveLength(0)
@@ -378,18 +569,35 @@ test('R16 联网的卡写出地址、它没给「只这一次」就只有拒绝�
   await expect(page.locator('.say').last()).toContainText('decline')
 
   await say(page, '保密')
-  const q = page.locator('.card-ask')
-  await expect(q.getByLabel('自己打字回答')).toHaveAttribute('type', 'password')
+  const q = page.locator('.ask-card'), secret = page.getByLabel('输入框')
+  await expect(secret).toHaveAttribute('type', 'password')
   await expect(q).toContainText('沿用上次那个')
-  await q.getByLabel('自己打字回答').fill('SyntheticPin99')
-  await q.getByRole('button', { name: '回答' }).click()
-  await expect(page.locator('.card-done').last()).toContainText('保密，没记下')
+  await secret.fill('SyntheticPin99')
+  await secret.press('Enter')
+  await expect(page.locator('.me').last()).toHaveText('已填，不显示')
+  await expect(page.locator('textarea[aria-label="输入框"]')).toHaveValue('')
   const raw = fs.readFileSync(path.join(root, '员工', '演练员工', '对话', '0001.jsonl'), 'utf8')
   expect(raw).not.toContain('SyntheticPin99')
 
   await say(page, '改名')
   await expect(page.locator('.card-ask')).toContainText('改名到 /演练项目/new.txt')
   await expect(page.locator('.card-ask')).toContainText('只显示了开头一段')
+})
+
+test('R16b 保密题的回答，员工照念一遍也不进对话：短口令、选了再补充的都算', async () => {
+  L = await launch({ env: { FAKE_CODEX_ECHO: '1' } })
+  const { page, root } = L
+  await demo(page)
+  for (const [pin, old] of [['739', false], ['Kx82', true]] as const) {
+    await say(page, '保密')
+    await expect(page.getByLabel('输入框')).toHaveAttribute('type', 'password')
+    if (old) await askCard(page).getByRole('radio', { name: /用旧的/ }).click()
+    await page.getByLabel('输入框').pressSequentially(pin)
+    await page.getByLabel('输入框').press('Enter')
+    await expect(page.locator('.say').last()).toHaveText('好，口令是 ［已打码］ ，记住了')
+  }
+  const raw = fs.readFileSync(path.join(root, '员工', '演练员工', '对话', '0001.jsonl'), 'utf8')
+  expect(raw).not.toMatch(/739(?!\d)|Kx82/)
 })
 
 test('R17 正常关掉时已经看到的半截话也记下', async () => {

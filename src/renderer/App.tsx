@@ -7,25 +7,27 @@ import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
 import { CloneCloseSheet, HandoffSheet, Sheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
+import { KEPT_IN_LOG, useSendBox } from './useSendBox'
 import { Composer } from './components/Composer'
-import { readBase64, dropPreview, toPending, type PendingFile } from './components/Attachments'
+import { dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
 import { DraftCard, GuardCard, RawSteps } from './components/Cards'
 import { useShownPastCard } from './components/WhatsNew'
-import type { CardContent } from './components/ApprovalCard'
-import type { SendFile } from '../shared/types'
+import { toSendFiles, useAsk } from './useAsk'
+import type { CardAnswer } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
 import { SidebarSearch } from './components/SidebarSearch'
 import { actionsFor, useSidebarInfo } from './components/sidebarModel'
 import { DeptPage } from './components/departments/DeptPage'
 import { moveEmployee, useDepartments } from './components/departments/useDepartments'
 import { ProgressPanel, ProgressTray, useTaskTray } from './components/ProgressTray'
-import { isChoice, keepEarlier, Timeline, type LiveView } from './components/Timeline'
+import { keepEarlier, Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
+import { latestStatus } from './latestStatus'
 import { linkKind } from '../shared/markdown'
 
-const api = window.crewdeck
+const statuses = latestStatus(window.crewdeck.runtime), api = { ...window.crewdeck, runtime: statuses.runtime }
 
 /** 一块出错不拖垮整个窗口。 */
 export class Boundary extends Component<{ children: ReactNode; label: string }, { err?: string }> {
@@ -150,35 +152,11 @@ export function App() {
       if (gone) dropPreview(gone)
       return { ...m, [id]: (m[id] ?? []).filter((p) => p.key !== key) }
     })
-  // 每个员工「框的代数」：点发送那一刻记下；中途换人、故意清框时 +1，迟到的失败不能再把旧字/旧附件放回新人的框里
-  const boxSeq = useRef(new Map<string, number>())
-  const bumpBox = useCallback((id: string) => {
-    boxSeq.current.set(id, (boxSeq.current.get(id) ?? 0) + 1)
-  }, [])
-  // 点发送那一刻先把框收走：草稿还是刚发的那句才清；附件只从列表里拿掉，预览留到失败放回、成功再收
-  const clearBoxNow = useCallback((id: string, text: string, files: PendingFile[]) => {
-    setDrafts((m) => (m[id] === text ? { ...m, [id]: '' } : m))
-    if (!files.length) return
-    const keys = new Set(files.map((f) => f.key))
-    setAttach((m) => {
-      const cur = m[id] ?? []
-      const left = cur.filter((x) => !keys.has(x.key))
-      return left.length === cur.length ? m : { ...m, [id]: left }
-    })
-  }, [])
-  // 没发出去再放回：只放回还空着的框，发送途中新写的、新加的不盖掉；附件按原顺序放回最前面
-  const restoreBox = useCallback((id: string, text: string, files: PendingFile[], seq: number) => {
-    if ((boxSeq.current.get(id) ?? 0) !== seq) return
-    setDrafts((m) => (m[id] ? m : { ...m, [id]: text }))
-    if (!files.length) return
-    setAttach((m) => {
-      const cur = m[id] ?? []
-      const have = new Set(cur.map((x) => x.key))
-      const back = files.filter((f) => !have.has(f.key))
-      return back.length ? { ...m, [id]: [...back, ...cur] } : m
-    })
-  }, [])
+  const { boxSeq, bumpBox, clearBoxNow, restoreBox, keepInLog, keptUnsent, typing } = useSendBox(drafts, attach, setDrafts, setAttach)
   const [error, setError] = useState<string>()
+  const stops = useRef<Record<string, number>>({})
+  const busyNow = (id: string) => (runtimes[id]?.状态 ?? emps.find((x) => x.id === id)?.状态 ?? '空闲') !== '空闲'
+  const stopNow = (id: string) => { stops.current[id] = (stops.current[id] ?? 0) + 1; if (busyNow(id)) void api.stop(id, typing(id)) } // 员工闲着：只取消还在读图的回答
 
   const refreshList = useCallback(async (keep?: string) => {
     const list = await api.list()
@@ -311,16 +289,15 @@ export function App() {
         setLives((m) => ({ ...m, [id]: { ...m[id], text: m[id]?.text ?? '', steps: (m[id]?.steps ?? []).map((s) => (s.itemId === l.itemId && lastLine ? { ...s, 最后一行: lastLine.slice(0, 120) } : s)) } }))
       } else if (l.t === 'status') {
         setEmps((list) => list.map((e) => (e.id === id ? { ...e, 状态: l.状态, 在想: l.在想 } : e)))
+        statuses.pushed(id, l.状态) // 下面再问一次后台要等大脑接好才回，干没干活先照这条改（「等你确认」跟着卡一起出）
+        if (l.状态 !== '等你确认') setRuntimes((m) => (m[id] ? { ...m, [id]: { ...m[id], 状态: l.状态 } } : m))
         if (l.发送预览 || l.连接供应商 || l.状态 === '空闲') setLives(m => ({ ...m, [id]: { text: '', steps: [], 发送预览: l.发送预览, 唤醒中: l.唤醒中, 连接供应商: l.连接供应商, 等待: l.等待 } }))
         else if (l.唤醒中) setLives(m => ({ ...m, [id]: { ...(m[id] ?? { text: '', steps: [] }), 唤醒中: true, 连接供应商: undefined, 等待: l.等待 } }))
         else setLives(m => m[id]?.连接供应商 || m[id]?.唤醒中 || m[id]?.等待 ? { ...m, [id]: { ...m[id], 唤醒中: undefined, 连接供应商: undefined, 等待: undefined } } : m)
         if (l.状态 === '空闲') {
           rereadCard.current(id) // 一轮干完：它手上的文件可能改了，卡里的重读一遍
-          if (id === chiefId.current) {
-            // 只有总管自己停手才动草稿卡：别的员工干完不能打断你正在点的「入职」
-            setDraftFresh(false) // 先别拿缓存里的上一版；这次重读回来再出卡
-            loadDrafts() // 总管停手了：马上重读一次草稿，草稿卡当场出来，不等下一个 5 秒
-          }
+          // 只有总管自己停手才动草稿卡（别的员工干完不能打断你正在点的「入职」）：缓存里的上一版先不算，马上重读一次再出卡
+          if (id === chiefId.current) { setDraftFresh(false); loadDrafts() }
         }
         api.runtime(id).then((r) => setRuntimes((m) => ({ ...m, [id]: r })), () => undefined)
       } else if (l.t === 'queue') {
@@ -368,6 +345,12 @@ export function App() {
 
   const onSent = (id: string, entry: LogEntry) => {
     setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === entry.序号) ? { ...d, 对话: [...d.对话, entry] } : d))
+  }
+  const answerCard = async (id: string, card: string, a: CardAnswer) => {
+    jump(id)
+    await api.answer(id, card, a)
+    const r = await api.runtime(id)
+    setRuntimes((m) => ({ ...m, [id]: r }))
   }
   // 选一位员工：侧栏点、⌘1～⌘9、找员工回车都走这一条（重读名册：设定在外面被改了马上看得到）
   const selectEmp = (id: string, see?: boolean) => {
@@ -612,7 +595,7 @@ export function App() {
       } else if (panel) {
         e.preventDefault()
         setPanel(false)
-      }
+      } else ask?.fold(true)
       return
     }
     if (!e.metaKey || e.ctrlKey || e.altKey) return
@@ -641,8 +624,7 @@ export function App() {
       void api.openSettings()
     } else if (k === '.' || e.code === 'Period') {
       e.preventDefault()
-      // 在干活、挂着卡等你回答时都能停（和输入框右边的停下钮一样）
-      if (sel && !desk.page && (runtimes[sel]?.状态 ?? emps.find((x) => x.id === sel)?.状态 ?? '空闲') !== '空闲') void api.stop(sel)
+      if (sel && !desk.page && (busyNow(sel) || ask?.读)) stopNow(sel) // 在干活、挂着卡等你回答、回答还在读图时都能停（和输入框右边的停下钮一样）
     }
   }
   useEffect(() => {
@@ -701,16 +683,13 @@ export function App() {
     }
   }
   const rt = sel ? runtimes[sel] : undefined
-  // 还挂着、只有一道题的正式提问（打字回车就答回它）
-  const choiceCard = (() => {
-    if (!detail || detail.概要.id !== sel || !rt?.待答.length) return undefined
-    for (const e of [...detail.对话].reverse()) {
-      if (e.类 !== '确认') continue
-      const c = e.内容 as CardContent & { 状态?: string }
-      if (c.状态 === '等你' && rt.待答.includes(c.卡) && isChoice(c) && c.问题![0]!.可自填) return c
-    }
-    return undefined
-  })()
+  const ask = useAsk({
+    stops: (id) => stops.current[id] ?? 0,
+    id: sel, entries: detail?.概要.id === sel ? detail?.对话 : undefined, rt, attach, addFiles, removeFile, errText,
+    busyTyping: !!sel && (!!drafts[sel]?.trim() || !!attach[sel]?.length),
+    onCard: (id, card, 回答) => answerCard(id, card, { 回答 }),
+    onPick: async (id, seq, answers, files) => { jump(id); onSent(id, await api.pickChoice(id, seq, answers, files)) }
+  })
   // 大脑没登录：不能发，说清怎么办
   const HOW_LOGIN: Record<string, string> = { codex: '在终端里跑一次 codex login', claude: '在终端里跑一次 claude，照它说的登录', dsh: '在 DeepSeek Harness 里填好 DeepSeek 钥匙', agy: '在终端里运行一次 agy，用 Google 账号登录' }
   const thirdPartyPick = rt?.现在 === 'claude' && typeof rt?.选的?.模型 === 'string' && rt.选的.模型.includes('/')
@@ -809,17 +788,7 @@ export function App() {
                     {...(sel && lives[sel] ? { live: lives[sel] } : {})}
                     jump={jumps[summary.id] ?? 0}
                     notice={notice?.id === summary.id ? notice : undefined}
-                    onAnswer={async (card, a) => {
-                      jump(summary.id)
-                      await api.answer(summary.id, card, a)
-                      const r = await api.runtime(summary.id)
-                      setRuntimes((m) => ({ ...m, [summary.id]: r }))
-                    }}
-                    onPick={async (序号, answers) => {
-                      const id = summary.id
-                      jump(id)
-                      onSent(id, await api.pickChoice(id, 序号, answers))
-                    }}
+                    onAnswer={(card, a) => answerCard(summary.id, card, a)}
                     working={work === '在干活' || work === '在看后台的活'}
                     {...(work === '在看后台的活' ? { busyText: trays[summary.id]?.自己 ?? work } : {})}
                     onOpen={(href) => void openLinkOrCard(href, summary.id)}
@@ -837,6 +806,7 @@ export function App() {
                       setError(undefined)
                       if (!entry.未发出) setHintResets((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))
                     }}
+                    keptUnsent={keptUnsent[summary.id]}
                     onSwitchBrain={() => setOverlay('brain')}
                     onOlder={async () => {
                       const id = summary.id
@@ -953,7 +923,9 @@ export function App() {
                   hintReset={hintResets[summary.id] ?? 0}
                   sending={!!sending[summary.id]}
                   working={work !== '空闲'}
-                  onStop={() => void api.stop(summary.id)}
+                  busy={work === '在干活'}
+                  {...(ask ? { ask } : {})}
+                  onStop={() => stopNow(summary.id)}
                   files={attach[summary.id] ?? []}
                   onAddFiles={(fs) => addFiles(summary.id, fs)}
                   onRemoveFile={(k) => removeFile(summary.id, k)}
@@ -965,19 +937,9 @@ export function App() {
                     const seq = boxSeq.current.get(id) ?? 0
                     clearBoxNow(id, text, pending)
                     jump(id)
-                    let submitted = false
+                    let submitted = false, kept = false
                     try {
-                      // 它正式问了一道题、卡还挂着：打的字就是回答这张卡，不当新的一句发
-                      const ask = choiceCard
-                      if (ask) {
-                        if (pending.length) throw new Error('它在问你问题：回答时不能带附件，先去掉附件')
-                        await api.answer(id, ask.卡, { 回答: { [ask.问题![0]!.id]: text.trim() } })
-                        const r = await api.runtime(id)
-                        setRuntimes((m) => ({ ...m, [id]: r }))
-                        return
-                      }
-                      const sendFiles: SendFile[] = []
-                      for (const p of pending) sendFiles.push(p.路径 ? { 路径: p.路径 } : { 名字: p.名字, 数据: await readBase64(p.file) })
+                      const sendFiles = await toSendFiles(pending)
                       await pendingBrainSettings.current.get(id)
                       const submittedMessage = api.submit(id, text, sendFiles)
                       submitted = true
@@ -985,14 +947,15 @@ export function App() {
                       const result = await submittedMessage
                       if ('已送' in result) {
                         onSent(id, result.已送)
-                        if (result.已送.未发出) throw new Error('你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
+                        if (result.已送.未发出) throw new Error((kept = keepInLog(id, result.已送.序号)) ? KEPT_IN_LOG : '你在它还没接上时点了停下，这句没发出去；字和附件还在框里')
                       }
                       pending.forEach(dropPreview)
                       // 失败原因留给输入框提示，已记下的原话和附件只从对话重试。
                       if ('已记下' in result) return result.失败
                     } catch (e) {
                       // 没存下或主动停下才还原，发送途中新写的草稿不盖掉。
-                      restoreBox(id, text, pending, seq)
+                      if (kept) pending.forEach(dropPreview) // 留在对话里等「重试」，不往新稿里塞
+                      else restoreBox(id, text, pending, seq)
                       await refreshList()
                       throw e
                     } finally {

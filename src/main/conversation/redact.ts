@@ -152,8 +152,44 @@ export function redactOutput(out: string, keep = 40): string {
 
 export function scrubText(t: string, secrets: Set<string>): string {
   let out = t
-  for (const s of secrets) out = out.split(s).join('［已打码］')
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) out = out.split(s).join(MASK) // 长的先打，免得只遮掉中间一截
   return out
+}
+
+/**
+ * 你答过的保密值。4 个字起的到处都打；2、3 个字的（短口令）只在给人看、记进对话的字里打：
+ * 太短，拿去改你要发给大脑的话或文件位置会误伤。只有 1 个字的认不出来，不打。
+ */
+export class Secrets extends Set<string> {
+  readonly 短 = new Set<string>()
+  /** 选项是卡上明写的，不算保密；选了再补充的，拼起来的整句和你写的那段都要认。 */
+  learn(answer: string, options: string[] = []): void {
+    const open = new Set(options.map((o) => o.trim()))
+    for (const line of [answer, ...answer.split('\n')]) for (const part of [line, line.replace(/^补充：/, '')]) {
+      const t = part.trim()
+      if (open.has(t)) continue
+      if (t.length >= 4) this.add(t)
+      else if (t.length >= 2) this.短.add(t)
+    }
+  }
+}
+
+/** 给人看的字：长短保密值都打。短的是字母数字时，前后还连着字母数字的不算。 */
+export function hideText(t: string, secrets: Set<string>): string {
+  let out = scrubText(t, secrets)
+  for (const s of [...((secrets as Secrets).短 ?? [])].sort((a, b) => b.length - a.length)) {
+    const word = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    out = out.replace(new RegExp(`${/^[A-Za-z0-9]/.test(s) ? '(?<![A-Za-z0-9])' : ''}${word}${/[A-Za-z0-9]$/.test(s) ? '(?![A-Za-z0-9])' : ''}`, 'g'), MASK)
+  }
+  return out
+}
+
+/** 一个字一个字往外冒时：先遮说全了的，末尾要是还剩保密值的前半截，先不给看，等下一段再定。 */
+export function hideStream(t: string, secrets: Set<string>): string {
+  const safe = hideText(t, secrets)
+  let end = safe.length
+  for (const s of [...secrets, ...((secrets as Secrets).短 ?? [])]) for (let n = Math.min(s.length - 1, safe.length); n > 0; n--) if (safe.endsWith(s.slice(0, n))) { end = Math.min(end, safe.length - n); break }
+  return safe.slice(0, end)
 }
 
 /** 把你答过的保密值从要记的内容里打掉（字、结构里的每一层）。 */
@@ -163,5 +199,16 @@ export function scrub(v: unknown, secrets: Set<string>): unknown {
   if (typeof v === 'string') return scrubText(v, secrets)
   if (Array.isArray(v)) return v.map((x) => scrub(x, secrets))
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, INTERNAL_KEYS.has(k) ? x : scrub(x, secrets)])) // 卡编号、步骤号是内部的，不打
+  return v
+}
+
+/** 编号、位置这类不是给人念的字段：短口令不碰，免得改坏。 */
+const PLACE_KEYS = new Set(['路径', '目录', '文件', 't', 'itemId', 'turnId', 'key', '种类', '状态', '结果'])
+
+/** 要显示、要记进对话的内容：和 scrub 一样逐层打，短口令也打。 */
+export function hide(v: unknown, secrets: Set<string>): unknown {
+  if (typeof v === 'string') return hideText(v, secrets)
+  if (Array.isArray(v)) return v.map((x) => hide(x, secrets))
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, INTERNAL_KEYS.has(k) ? x : PLACE_KEYS.has(k) ? scrub(x, secrets) : hide(x, secrets)]))
   return v
 }

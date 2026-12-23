@@ -117,7 +117,8 @@ export function dropAt(x: number, y: number, at: { side: Box; column: Box; rail?
   { 部门: string } | { 排: true } | undefined {
   if (!within(x, y, at.side)) return undefined
   if (at.rail && x < at.column.left) {
-    const hit = within(x, y, at.rail) ? at.tabs.find(t => within(x, y, t.box)) : undefined
+    // 两格中间的缝一边算一半，划过去不会一闪一闪
+    const hit = within(x, y, at.rail) ? at.tabs.find(t => within(x, y, { left: t.box.left, right: t.box.right, top: t.box.top - 3, bottom: t.box.bottom + 3 })) : undefined
     return hit && hit.id !== NONE && hit.id !== at.now ? { 部门: hit.id } : undefined
   }
   return { 排: true }

@@ -350,3 +350,20 @@ test('规-05 在部门里排先后：别人的位置一个不动，分身跟着�
   expect(reordered(emps, '甲', 1, ['甲', '丙', '丁'])).toBeUndefined()
   expect(twoLines('电脑和杂事')).toEqual(['电脑和', '杂事'])
 })
+
+test('部门换先后：松手马上是新顺序，不等存完；没存上退回原来的顺序并说一声', async () => {
+  const [a, b, c] = [await build('写作', '甲'), await build('设计', '乙'), await build('钱', '丙')]
+  const order = () => desk.view.state.部门.map(d => d.id)
+  const saving = desk.sort(c, a)
+  expect(order()).toEqual([c, a, b])
+  await saving
+  expect(order()).toEqual([c, a, b])
+  expect(D.read().部门.map(d => d.id)).toEqual([c, a, b])
+  const act = vi.spyOn(D, 'act').mockImplementation(() => { throw new Error('盘满了') })
+  const failing = desk.sort(c, null)
+  expect(order()).toEqual([a, b, c])
+  await failing
+  expect(order()).toEqual([c, a, b])
+  expect(desk.view.tips.话?.话).toContain('没存上')
+  act.mockRestore()
+})

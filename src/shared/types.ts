@@ -313,7 +313,8 @@ export interface TrayView {
   任务: TrayTask[]
 }
 
-export type CardAnswer = { 允许: boolean } | { 回答: Record<string, string> }
+/** 选择题：选了第几个（从 0 数）、写了什么。 */
+export type CardAnswer = { 允许: boolean } | { 回答: Record<string, string | { 选: number[]; 写: string }> }
 
 /** 文件卡读到的一份文本。 */
 export type TextResult =
@@ -385,6 +386,7 @@ export type SendFile = { 路径: string } | { 名字: string; 数据: string }
 export interface MessageChoice {
   标题: string
   选项: string[]
+  说明?: string[]
 }
 
 export interface QueuedMessage {
@@ -600,9 +602,10 @@ export interface CrewdeckApi {
   progress(id: string): Promise<TrayView>
   sidebar(id: string): Promise<SidebarInfo>
   answer(id: string, 卡: string, a: CardAnswer): Promise<void>
-  /** 点回话里的选择题：answers 是每道题选的那个选项；答案发回提问的那个 Codex 会话。 */
-  pickChoice(id: string, 序号: number, answers: string[]): Promise<LogEntry>
-  stop(id: string): Promise<void>
+  /** 答回话里带的提问：answers 是每道题选的和写的（空着算跳过）；答案发回提问的那个 Codex 会话。 */
+  pickChoice(id: string, 序号: number, answers: import('./ask').AskReply[], files?: SendFile[]): Promise<LogEntry>
+  /** 留：框里已经有新写的，没发出去的那句留在对话里，不放回框。 */
+  stop(id: string, 留?: boolean): Promise<void>
   switchPreview(id: string, to: BrainId): Promise<SwitchOptions>
   switchOptions(id: string, to: BrainId, model?: string): Promise<SwitchOptions>
   switchBrain(id: string, to: BrainId, setting?: SwitchOptions['setting'], request?: string): Promise<'cancelled' | void>

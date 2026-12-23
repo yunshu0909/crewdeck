@@ -115,6 +115,28 @@ describe('Codex 接头（假 Codex）', () => {
     expect(events.some((e) => e.t === 'ask')).toBe(false)
   })
 
+  it('K14 跳过的题也回一份空答案，不让它干等', async () => {
+    const { events } = await boot()
+    await brain!.send('选择')
+    await until(() => events.some((e) => e.t === 'ask'))
+    const a = events.find((e) => e.t === 'ask') as Extract<BrainEvent, { t: 'ask' }>
+    brain!.answer(a.key, { 回答: {} })
+    await until(() => events.some((e) => e.t === 'turn-end'))
+    expect(JSON.stringify(events)).toContain('你选了：{\\"color\\":{\\"answers\\":[]}}')
+  })
+
+  it('K15 边干边问的题：图跟着字一起插进这一轮', async () => {
+    const { f, events } = await boot()
+    const png = path.join(f.mark, '图.png')
+    fs.writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+    await brain!.send('异步等答')
+    await until(() => events.some((e) => e.t === 'say'))
+    await brain!.steer('要这样的', [{ 名字: '图.png', 路径: png, 种类: '图片' }])
+    const put = f.read().find((l) => l.类 === '插入')!
+    expect(put.图).toEqual([png])
+    expect(put.内容).toContain('要这样的')
+  })
+
   it('K13 异步提问正文为空：拿题面当原话', async () => {
     const { events } = await boot()
     await brain!.send('异步空')

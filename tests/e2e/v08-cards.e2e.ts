@@ -3,7 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, REPO, seedEmployee, tmp, type Launched } from './helpers'
+import { answerAsk, config, launch, REPO, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 3 件：对话里的东西（计划 v08-cards 的 K1～K8）
 
@@ -218,18 +218,18 @@ test('K6 设定被改了：对话里一张卡，看改了什么、用新的之�
   await expect(s.page.getByLabel('输入框')).toBeEnabled()
 })
 
-test('K7 它问你：选项按钮点一下答回去、变成我说的话；再问一次，在输入框里打字回车也答回这张卡', async () => {
+test('K7 它问你：选一个再点发送，变成我说的话；再问一次，不选、直接打字回车也答回这张卡', async () => {
   const { page, fake } = await setup()
   await page.getByLabel('输入框').fill('选择')
   await page.getByLabel('输入框').press('Enter')
-  await expect(page.locator('.choice')).toBeVisible()
-  await expect(page.locator('.log')).toContainText('船帆用什么颜色？')
-  await page.locator('.choice').getByRole('button', { name: '红色' }).click()
+  await expect(page.locator('.ask-card')).toBeVisible()
+  await expect(page.locator('.ask-card')).toContainText('船帆用什么颜色？')
+  await answerAsk(page, '红色')
   await expect(page.locator('.me').last()).toHaveText('红色')
   await expect(page.locator('.say').last()).toContainText('红色')
   await page.getByLabel('输入框').fill('选择')
   await page.getByLabel('输入框').press('Enter')
-  await expect(page.locator('.choice')).toBeVisible()
+  await expect(page.locator('.ask-card')).toBeVisible()
   await page.getByLabel('输入框').fill('蓝色带白边')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say').last()).toContainText('蓝色带白边')

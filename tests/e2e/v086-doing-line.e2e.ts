@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { answerAsk, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.6：干活那一行说清在干什么——长 heredoc 只露摘要；两步之间写刚做完的一步和过了多久
 
@@ -78,7 +78,7 @@ test('E3 同轮点选项不算开新的一轮：答题后仍写着刚跑完的�
   await say(page, '先做再问')
   const typing = page.locator('.typing')
   await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
-  await page.locator('.msg-choice').getByRole('button', { name: '狗', exact: true }).click()
+  await answerAsk(page, '狗')
   await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
   await expect(page.locator('.say').last()).toHaveText('你选了：狗', { timeout: 10000 })
 })

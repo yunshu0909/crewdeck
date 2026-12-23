@@ -34,13 +34,15 @@ test('W11 演练员工换成 Claude Code：标签写订阅；说话；越界弹�
   await expect(page.locator('.say').last()).toHaveText('没建。')
   expect(fs.readdirSync(L.fake.mark)).toEqual([])
   await say('选择')
-  const q = page.locator('.card-ask').last()
-  await expect(page.locator('.log')).toContainText('要哪种颜色？')
-  await q.getByRole('button', { name: /蓝色/ }).click()
+  const q = page.locator('.ask-card')
+  await expect(q).toContainText('要哪种颜色？')
+  await expect(q).toContainText('安静') // 选项的说明在下面一行
+  await q.getByRole('radio', { name: /蓝色/ }).click()
+  await page.locator('.ask-go').click()
   await expect(page.locator('.say').last()).toHaveText('你选了蓝色')
 })
 
-test('W14 选择题自己打字：打到和某个选项同名也不会被清空（多选题要打「红色, 蓝色」这种）', async () => {
+test('W14 能选几个的题：选两个一起发；自己打字打到和选项同名也不会被清空', async () => {
   L = await launch()
   const { page } = L
   await page.getByRole('button', { name: '建演练员工' }).click()
@@ -51,13 +53,18 @@ test('W14 选择题自己打字：打到和某个选项同名也不会被清空�
   await expect(page.getByRole('button', { name: '大脑' })).toHaveAttribute('data-bill', '订阅')
   await page.getByLabel('输入框').fill('选择')
   await page.getByLabel('输入框').press('Enter')
-  // 0.8：可以自己写的，直接在输入框里打字回车就答回这张卡
-  await expect(page.locator('.card-ask').last()).toBeVisible()
+  await expect(page.locator('.ask-card')).toBeVisible()
   const box = page.getByLabel('输入框')
   await box.pressSequentially('红色, 蓝色')
   await expect(box).toHaveValue('红色, 蓝色')
   await box.press('Enter')
   await expect(page.locator('.say').last()).toHaveText('你选了红色, 蓝色')
+  await box.fill('多选一下')
+  await box.press('Enter')
+  await page.locator('.ask-card').getByRole('checkbox', { name: /蓝色/ }).click()
+  await page.locator('.ask-card').getByRole('checkbox', { name: /红色/ }).click()
+  await page.locator('.ask-go').click()
+  await expect(page.locator('.say').last()).toHaveText('你选了红色、蓝色')
 })
 
 test('W15 员工.json 只给 Codex 写了 SHIPWRIGHT_HOME：从设了它的环境打开 Crewdeck，起 Claude Code 时不带它', async () => {

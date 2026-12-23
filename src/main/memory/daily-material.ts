@@ -1,7 +1,7 @@
 import { MATERIAL_LIMIT, shorten } from './daily-limits'
 import fs from 'node:fs'
 import path from 'node:path'
-import { deliveryReceipt } from '../../shared/choice'
+import { deliveryReceipt, NOT_SENT } from '../../shared/choice'
 import { SharingScope } from '../continuity/sharing'
 import { forEachLogEntry } from '../conversation/log'
 import { redact } from '../conversation/redact'
@@ -36,6 +36,7 @@ export async function material(dir: string, from: string, through: string, signa
     let receipt: string | undefined
     const limited = new Set<string>()
     const routines = new Set<string>()
+    const unsent = new Map<string, Line[]>() // 没发给大脑的原话：不算老板交代过，重试送达了再放回那一轮
     let routine = false
     function finish() {
       if (!scope.limited) for (const row of turn) {
@@ -61,12 +62,19 @@ export async function material(dir: string, from: string, through: string, signa
           receipt = e.内容
           if (limited.has(receipt)) scope.limited = true
           routine = routines.has(receipt)
+          turn.unshift(...(unsent.get(receipt) ?? []))
+          unsent.delete(receipt)
+        }
+        if (receipt && typeof e.内容 === 'string' && NOT_SENT.test(e.内容)) {
+          const at = turn.findLastIndex(row => row.role === '老板' || row.role === '例行任务')
+          if (at >= 0) unsent.set(receipt, turn.splice(at, 1))
         }
         if (e.内容 === '结束' || e.内容 === '被打断') finish()
         return
       }
       if (e.类 === '你') {
         receipt = deliveryReceipt(e)
+        unsent.delete(receipt) // 同一道题重新答了：上次没发出的那句作废
         if (limited.has(receipt)) scope.limited = true
         routine = !!e.例行任务
         if (routine) routines.add(receipt)

@@ -49,6 +49,19 @@ describe('交接要点', () => {
     expect(text).toContain('红色')
   })
 
+  it.each(['你停下了（还没发给大脑）', '大脑没接上：没登录'])('没发给大脑的普通话不进交接（%s），重试送达后才算说过', (mark) => {
+    const dir = writeEmployee(tempRoot(), '演练员工', goodConfig())
+    appendEntry(dir, '你', '早先聊过的')
+    appendEntry(dir, '员工', '好')
+    const held = appendEntry(dir, '你', '先取消的这句', undefined, { 附件: [{ 名字: '粘贴图片.png', 路径: '附件/粘贴图片.png', 种类: '图片' }] })
+    for (const m of ['开始', mark, '结束']) appendEntry(dir, '标记', m)
+    const make = () => buildHandoff({ dir, 名字: '演练员工', 到: 'codex', now: new Date('2026-11-29T03:10:00Z'), 原因: '新开会话' })
+    expect(make()).toContain('早先聊过的')
+    expect(make()).not.toMatch(/先取消的这句|粘贴图片/)
+    for (const m of ['开始', `重试已送达 #${held.序号}`, '结束']) appendEntry(dir, '标记', m)
+    expect(make()).toContain('先取消的这句')
+  })
+
   it('X1 换大脑的简版保留近期原话与中断，去掉早年的原话、整段记忆和命令输出', () => {
     const dir = convo()
     const text = buildHandoff({ dir, 名字: '演练员工', 从: 'codex', 到: 'dsh', now: new Date('2026-11-28T03:10:00Z'), 原因: '换大脑' })

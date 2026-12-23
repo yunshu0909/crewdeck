@@ -66,8 +66,11 @@ export function buildHandoff(o: HandoffOptions): string {
   }
   const all = readLog(o.dir).entries
   const entries = (o.upTo === undefined ? all : all.slice(0, o.upTo)).filter((e) => !e.外部模型)
-  // 点选项但还没被确认收下的那句不算老板说过的话：别让下一段会话把它当指令。
-  const delivered = (i: number) => entries[i]!.答题 === undefined || deliveryStatus(entries, i) === '已确认'
+  // 没发给大脑的话（停下了、没接上）和没被确认收下的选项不算老板说过：别让下一段会话把它当指令。重试送达后才算。
+  const delivered = (i: number) => {
+    const status = entries[i]!.类 === '你' ? deliveryStatus(entries, i) : undefined
+    return status === '已确认' || (status === undefined && entries[i]!.答题 === undefined)
+  }
   const talk = entries.filter((e, i) => (e.类 === '你' || e.类 === '员工') && delivered(i))
   const mine = entries.filter((e, i) => e.类 === '你' && !e.例行任务 && delivered(i)) // 到点自动发的不算老板早先说的
   const early = mine.slice(0, EARLY)

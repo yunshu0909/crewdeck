@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, launch, tmp, type Launched } from './helpers'
+import { answerAsk, demoBadge, launch, tmp, type Launched } from './helpers'
 
 let launched: Launched | undefined
 
@@ -70,12 +70,12 @@ test('Codex 改模型、改等级、恢复工作目录默认值时一直用原�
 test('Codex 等确认时改思考等级，当前轮完成，下一轮才用新等级', async () => {
   const { page, fake } = await demo()
   await say(page, '选择题', false)
-  const card = page.locator('.card-ask')
+  const card = page.locator('.ask-card')
   await expect(card).toBeVisible()
   await choose(page, '思考等级', 'low')
   await expect(brainButton(page)).toContainText('· 低')
   await brainButton(page).click()
-  await card.getByRole('button', { name: '红色' }).click()
+  await answerAsk(page, '红色')
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
   await say(page, '下一句')
   const logs = fake.read()

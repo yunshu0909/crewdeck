@@ -36,7 +36,7 @@ export class CodexBrain implements Brain {
   private seq = 0
   private calls = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void; rejected: new (message: string) => Error; timer?: ReturnType<typeof setTimeout> }>()
   private listeners: Array<(e: BrainEvent) => void> = []
-  private asks = new Map<string, { id: number | string; method: string }>()
+  private asks = new Map<string, { id: number | string; method: string; questions?: string[] }>()
   private fileChanges = new Map<string, Array<{ 路径: string; 改法: string; 差异?: string; 差异截断?: boolean }>>()
   private steps = new Map<string, { 种类: StepKind; 标题: string; 输出: string }>()
   private threadId?: string
@@ -346,11 +346,8 @@ export class CodexBrain implements Brain {
     const threadId = this.threadId
     if (!threadId) throw new Error('还没开会话')
     const settings = this.turnSettings()
-    const model = settings.model ?? this.applied.model
-    const blind = !!model && this.textOnly.has(model)
-    const images = blind ? [] : (files ?? []).filter((f) => f.种类 === '图片' && isRealImage(f.路径)).map((f) => ({ type: 'localImage', path: f.路径 }))
     const revision = ++this.infoRevision
-    const r = await this.call<{ turn: { id: string } }>('turn/start', { threadId, input: [{ type: 'text', text: composeText(text, files) }, ...images], ...settings })
+    const r = await this.call<{ turn: { id: string } }>('turn/start', { threadId, input: this.inputOf(text, files, settings.model), ...settings })
     this.turnId = r.turn.id
     this.applied = { ...this.applied, ...settings }
     if (this.applied.model && this.applied.model !== this.infoCache?.模型) {
@@ -363,10 +360,16 @@ export class CodexBrain implements Brain {
     return { turnId: r.turn.id }
   }
 
+  private inputOf(text: string, files?: AttachFile[], model = this.applied.model): Json[] {
+    const blind = !!model && this.textOnly.has(model)
+    const images = blind ? [] : (files ?? []).filter((f) => f.种类 === '图片' && isRealImage(f.路径)).map((f) => ({ type: 'localImage', path: f.路径 }))
+    return [{ type: 'text', text: composeText(text, files) }, ...images]
+  }
+
   /** 这一轮还在跑时把一句话插进去（异步提问的答案）。轮号对不上就让主进程转成普通的一句。 */
-  async steer(text: string): Promise<void> {
+  async steer(text: string, files?: AttachFile[]): Promise<void> {
     if (!this.threadId || !this.turnId) throw new Error('这一轮已经结束了')
-    await this.call('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: [{ type: 'text', text }] })
+    await this.call('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: this.inputOf(text, files) })
   }
 
   async interrupt(): Promise<void> {
@@ -392,7 +395,8 @@ export class CodexBrain implements Brain {
         break
       case 'item/tool/requestUserInput': {
         const answers: Record<string, { answers: string[] }> = {}
-        if ('回答' in a) for (const [k, v] of Object.entries(a.回答)) answers[k] = { answers: [v] }
+        // 跳过的题也要回一份空的，照它自己终端里的做法
+        if ('回答' in a) for (const k of new Set([...(req.questions ?? []), ...Object.keys(a.回答)])) answers[k] = { answers: a.回答[k] ? [a.回答[k]!] : [] }
         result = { answers }
         break
       }
@@ -529,7 +533,7 @@ export class CodexBrain implements Brain {
         this.write({ id, error: { code: -32601, message: 'Crewdeck 不支持这个请求' } })
         return
     }
-    this.asks.set(key, { id, method })
+    this.asks.set(key, { id, method, ...(ask.问题 ? { questions: ask.问题.map((q) => q.id) } : {}) })
     this.emit({ t: 'ask', key, ...(turnId ? { turnId } : {}), ask })
   }
 
@@ -563,8 +567,9 @@ export class CodexBrain implements Brain {
           const s = this.steps.get(String(p.itemId))
           const chunk = String(p.delta ?? '')
           if (s) s.输出 = (s.输出 + chunk).slice(-1_000_000)
-          // 窗口只用最后一行。用拼好的输出判断跨分片的密钥，不把半把密钥发出去。
-          const text = hasProtectedKeys() ? safeStream(s?.输出 ?? '').trimEnd().split('\n').at(-1) : chunk
+          // 窗口只用最后一行。用拼好的输出判断跨分片的密钥、保密回答，不把半截发出去。
+          const all = (hasProtectedKeys() ? safeStream(s?.输出 ?? '') : s?.输出 ?? chunk).trimEnd()
+          const text = all.slice(all.lastIndexOf('\n') + 1).slice(0, 4000)
           if (text) this.emit({ t: 'step-output', itemId: String(p.itemId), text })
         }
         return
@@ -639,10 +644,10 @@ function choicesOf(raw: unknown): MessageChoice[] {
   for (const q of raw) {
     const o = (q ?? {}) as Json
     const 标题 = typeof o.title === 'string' ? o.title.trim() : ''
-    const 选项 = Array.isArray(o.options)
-      ? o.options.map((x) => (typeof x === 'string' ? x.trim() : typeof (x as Json)?.label === 'string' ? String((x as Json).label).trim() : '')).filter(Boolean)
-      : []
-    if (标题 && 选项.length) out.push({ 标题, 选项 })
+    const opts = (Array.isArray(o.options) ? o.options : [])
+      .map((x) => typeof x === 'string' ? { 名: x.trim(), 注: '' } : { 名: String((x as Json)?.label ?? '').trim(), 注: String((x as Json)?.description ?? '').trim() })
+      .filter((x) => x.名)
+    if (标题 && opts.length) out.push({ 标题, 选项: opts.map((x) => x.名), ...(opts.some((x) => x.注) ? { 说明: opts.map((x) => x.注) } : {}) })
   }
   return out
 }
