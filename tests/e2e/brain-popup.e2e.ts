@@ -41,7 +41,7 @@ async function start(env: Record<string, string> = {}) {
   return { menu, pop, input, page, button, layout }
 }
 
-for (const [width, height] of [[1100, 720], [860, 560]] as const) {
+for (const [width, height] of [[1100, 720], [904, 560]] as const) {
   test('四家固定，加载、连接、取消、登录失败和重试不移动 ' + width, async () => {
     const flag = path.join(tmp('login'), 'off')
     fs.writeFileSync(flag, '1')

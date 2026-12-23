@@ -6,7 +6,7 @@ import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
 import { LinkHandler } from './components/Markdown'
-import { CloneCloseSheet, Finder, HandoffSheet, Sheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
+import { CloneCloseSheet, HandoffSheet, Sheet, closeQuestionChanged, isCloseQuestion } from './components/Overlays'
 import { Composer } from './components/Composer'
 import { readBase64, dropPreview, toPending, type PendingFile } from './components/Attachments'
 import { DraftView } from './components/DraftView'
@@ -15,8 +15,12 @@ import { useShownPastCard } from './components/WhatsNew'
 import type { CardContent } from './components/ApprovalCard'
 import type { SendFile } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
+import { SidebarSearch } from './components/SidebarSearch'
+import { actionsFor, useSidebarInfo } from './components/sidebarModel'
+import { DeptPage } from './components/departments/DeptPage'
+import { moveEmployee, useDepartments } from './components/departments/useDepartments'
 import { ProgressPanel, ProgressTray, useTaskTray } from './components/ProgressTray'
-import { isChoice, Timeline, type LiveView } from './components/Timeline'
+import { isChoice, keepEarlier, Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
 import { linkKind } from '../shared/markdown'
@@ -37,20 +41,19 @@ export class Boundary extends Component<{ children: ReactNode; label: string }, 
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-/** 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢。 */
-function keepEarlier(old: EmployeeDetail | undefined, d: EmployeeDetail): EmployeeDetail {
-  if (!old || old.概要.id !== d.概要.id || !old.对话.length || !d.对话.length) return d
-  const first = d.对话[0]!.序号
-  const earlier = old.对话.filter((e) => e.序号 < first)
-  return earlier.length ? { ...d, 对话: [...earlier, ...d.对话], 还有更早: old.还有更早 ?? false } : d
-}
-
 export function App() {
   const [boot, setBoot] = useState<{ 根: string; 错误?: string }>()
   const [emps, setEmps] = useState<EmployeeSummary[]>([])
   const [sel, setSel] = useState<string>()
   const [notice, setNotice] = useState<{ id: string; seq: number }>()
   const chiefId = useRef<string | undefined>(undefined)
+  const desk = useDepartments(emps) // 部门（#147）：选中哪个、右边那一页
+  const sidebarInfo = useSidebarInfo(emps)
+  // 所有「去看某个人」都走这里：右边那页让开，他不在现在这个部门就回「全部」。list 是刚拿到的新名册
+  const go = useCallback((id: string | undefined, list?: EmployeeSummary[], see?: boolean) => {
+    if (id) desk.reveal(id, list, see)
+    setSel(id)
+  }, [desk])
   // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
   const [draftList, setDraftList] = useState<DraftSummary[]>([])
   const [hiredList, setHiredList] = useState<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>([])
@@ -367,39 +370,14 @@ export function App() {
     setDetail((d) => (d && d.概要.id === id && !d.对话.some((e) => e.序号 === entry.序号) ? { ...d, 对话: [...d.对话, entry] } : d))
   }
   // 选一位员工：侧栏点、⌘1～⌘9、找员工回车都走这一条（重读名册：设定在外面被改了马上看得到）
-  const selectEmp = (id: string) => {
+  const selectEmp = (id: string, see?: boolean) => {
     setNotice(undefined)
-    setSel(id)
+    go(id, undefined, see)
     void refreshList().catch(() => undefined)
   }
-  // 侧栏拖完松手：先在窗口里换顺序（松手马上看到），再交给主进程记下来；记不下就换回主进程那份
-  const moveEmployee = useCallback(
-    async (id: string, to: number, group: string[]) => {
-      const chief = emps.find((e) => e.总管)
-      const rest = emps.filter((e) => !e.总管 && !e.分身)
-      // 只重排这一组占用的位置，另一组的员工仍留在原来的位置。
-      const subset = rest.filter(e => group.includes(e.id))
-      const from = subset.findIndex(e => e.id === id)
-      if (from < 0 || to < 0 || to > subset.length || from === to || from + 1 === to) return
-      const [moved] = subset.splice(from, 1)
-      subset.splice(to > from ? to - 1 : to, 0, moved!)
-      let index = 0
-      const nextRest = rest.map(e => group.includes(e.id) ? subset[index++]! : e)
-      const ordered = nextRest.flatMap((owner) => [owner, ...emps.filter((e) => e.分身?.本人 === owner.id)])
-      const next = chief ? [chief, ...ordered] : ordered
-      setEmps(next)
-      try {
-        setEmps(await api.setEmployeeOrder(next.map((e) => e.id)))
-      } catch (e) {
-        setError(errText(e))
-        void refreshList().catch(() => undefined)
-      }
-    },
-    [emps, refreshList]
-  )
   closedClone.current = (id, owner) => {
     setEmps((list) => list.filter((e) => e.id !== id))
-    setSel((current) => current === id ? owner : current)
+    if (sel === id) { setSel(owner); desk.follow(owner) }
     if (cloneClose?.id === id) {
       setCloneClose(undefined)
       setOverlay((current) => current === 'close-clone' ? undefined : current)
@@ -414,7 +392,7 @@ export function App() {
       focusClone.current = opened.id
       setEmps(opened.员工)
       setPanel(false)
-      setSel(opened.id)
+      go(opened.id, opened.员工)
     } catch (err) {
       setError(errText(err))
     } finally {
@@ -469,7 +447,7 @@ export function App() {
       setError('请先在侧栏添加总管')
       return
     }
-    setSel(id)
+    go(id)
     setOverlay(undefined)
     setPanel(false)
     // 保留还没发出去的草稿，连点同一条请求不叠字。
@@ -479,13 +457,13 @@ export function App() {
       return { ...d, [id]: old.trim() ? old + '\n' + text : text }
     })
     setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入框"]')?.focus(), 50)
-  }, [])
+  }, [go])
   useEffect(() => api.onSkillRequest(askChief), [askChief])
   const goNew = () => {
     // 加号、⌘N：跳到总管，预填「我想要一个新员工：」
     const chief = emps.find((e) => e.总管)
     if (!chief) return
-    setSel(chief.id)
+    go(chief.id)
     setOverlay(undefined)
     prefill(chief.id, '我想要一个新员工：')
   }
@@ -500,7 +478,7 @@ export function App() {
     void api.unseen().then(setUnseen, () => undefined)
   }, [])
   // 告诉主进程在看谁、窗口在不在前面：看着的那位清掉没看的点，正看着的不弹通知
-  const shownEmployee = useShownPastCard(detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined) // 更新卡挡着时不算看
+  const shownEmployee = useShownPastCard(!desk.page && detail?.概要.id === sel && !detail?.对话出错.length ? sel : undefined) // 更新卡、部门那一页挡着时不算看
   useEffect(() => {
     const report = () => void api.viewing(shownEmployee, true).catch(() => undefined)
     report()
@@ -540,6 +518,10 @@ export function App() {
       void refreshList().catch(() => undefined)
     }
   }
+  // 窄窗口里资料盖在对话上；有部门那条时侧栏宽 44，这条线跟着挪
+  const narrow = () => window.innerWidth <= (desk.rail ? 1044 : 1000)
+  // 部门那一页一打开，挂在对话里的大脑面板收起来
+  useEffect(() => { if (desk.page) setOverlay((o) => (o === 'brain' ? undefined : o)) }, [desk.page])
   // 资料、文件预览和进度共用右侧位置。
   const togglePanel = (page?: string, daily = false) => {
     if (!panel || page) {
@@ -618,6 +600,9 @@ export function App() {
       if (overlay) {
         e.preventDefault()
         setOverlay(undefined)
+      } else if (desk.page) {
+        e.preventDefault()
+        desk.leave()
       } else if (fileCard || opening.current) {
         e.preventDefault()
         closeCard()
@@ -636,7 +621,7 @@ export function App() {
       const target = emps.filter((e) => !e.分身)[Number(k) - 1]
       if (target) {
         e.preventDefault()
-        selectEmp(target.id)
+        selectEmp(target.id, true)
         setOverlay(undefined)
       }
     } else if (k === 'k') {
@@ -647,14 +632,17 @@ export function App() {
       goNew()
     } else if (k === 'i') {
       e.preventDefault()
-      togglePanel()
+      if (desk.page) {
+        desk.leave() // 资料在那一页底下：先让开，没开着的才打开
+        if (!panel) togglePanel()
+      } else togglePanel()
     } else if (k === ',' || k === '，' || e.code === 'Comma') {
       e.preventDefault()
       void api.openSettings()
     } else if (k === '.' || e.code === 'Period') {
       e.preventDefault()
       // 在干活、挂着卡等你回答时都能停（和输入框右边的停下钮一样）
-      if (sel && (runtimes[sel]?.状态 ?? emps.find((x) => x.id === sel)?.状态 ?? '空闲') !== '空闲') void api.stop(sel)
+      if (sel && !desk.page && (runtimes[sel]?.状态 ?? emps.find((x) => x.id === sel)?.状态 ?? '空闲') !== '空闲') void api.stop(sel)
     }
   }
   useEffect(() => {
@@ -669,7 +657,7 @@ export function App() {
     try {
       const list = await api.removeEmployee(id, clones)
       setEmps(list)
-      setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
+      go(list.find((e) => e.总管)?.id ?? list[0]?.id, list)
       setPanel(false)
       setOverlay(undefined)
       bumpBox(id)
@@ -703,7 +691,7 @@ export function App() {
         })
       }
       setEmps(list)
-      setSel(list.find((e) => e.总管)?.id ?? list[0]?.id)
+      go(list.find((e) => e.总管)?.id ?? list[0]?.id, list)
       setError(undefined)
     } catch (e) {
       setError(errText(e))
@@ -746,18 +734,24 @@ export function App() {
 
   return (
     <LinkHandler.Provider value={(href, id) => void openLinkOrCard(href, id ?? sel)}>
-    <div className="app">
+    <div className={desk.rail ? 'app with-rail' : 'app'}>
       <div className="under" inert={!!overlay && overlay !== 'brain' && !(overlay === 'peek' && !draft)}>
       <Sidebar
         emps={emps}
         sel={sel}
+        desk={desk}
+        sidebarInfo={sidebarInfo}
+        onFind={() => setOverlay('finder')}
         onSelect={selectEmp}
-        onReorder={moveEmployee}
+        onReorder={(id, to, group) => void moveEmployee(emps, setEmps, id, to, group).catch((e) => {
+          setError(errText(e))
+          void refreshList().catch(() => undefined)
+        })}
         onCloseClone={(id, anchor) => void askCloseClone(id, anchor)}
         closingClone={overlay === 'close-clone' && cloneClose?.anchor.classList.contains('clone-x') ? cloneClose.id : undefined}
         onAction={(id, action) => {
           goTo.current(id, action.seq)
-          if (action.longPage) togglePanel(id); else if (window.innerWidth <= 1000) setPanel(false) // 窄窗：对话里的卡别被资料盖住
+          if (action.longPage) togglePanel(id); else if (narrow()) setPanel(false) // 窄窗：对话里的卡别被资料盖住
           if (action.page) void api.openLink(action.page, id).catch(e => setError(errText(e)))
         }}
         onSettings={() => void api.openSettings()}
@@ -766,6 +760,7 @@ export function App() {
         drafts={draftFresh && draftsOk ? draftList : []}
         unseen={unseen}
       />
+      <div className="stage" inert={!!desk.page}>
       <div className="main">
         <div className="top">
           {summary && detail?.概要.id === summary.id && (
@@ -788,7 +783,7 @@ export function App() {
                     api.createDemo().then(
                       (list) => {
                         setEmps(list)
-                        setSel(list[0]?.id)
+                        go(list[0]?.id, list)
                       },
                       (e) => setError(errText(e))
                     )
@@ -1113,7 +1108,7 @@ export function App() {
             onAskChange={(text, id = summary.id) => {
               if (id !== summary.id) selectEmp(id)
               prefill(id, text)
-              if (window.innerWidth <= 1000) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
+              if (narrow()) setPanel(false) // 窄窗口资料盖着对话：收起来，光标放进输入框
             }}
             onRoutines={list => setDetail(d => d?.概要.id === summary.id ? { ...d, 例行任务: list } : d)}
             onPeerAccess={协作 => setDetail(d => d?.概要.id === summary.id && d.配置
@@ -1121,7 +1116,7 @@ export function App() {
               : d)}
             onCreateRoutine={() => {
               prefill(summary.id, '我想要一个例行任务：每天 ')
-              if (window.innerWidth <= 1000) setPanel(false)
+              if (narrow()) setPanel(false)
             }}
             {...(!summary.总管 && !summary.分身
               ? {
@@ -1166,14 +1161,18 @@ export function App() {
         </Boundary>
       )}
       </div>
+      <DeptPage desk={desk} />
+      </div>
       {overlay === 'finder' && (
-        <Finder
+        <SidebarSearch
+          desk={desk}
           emps={emps}
+          waiting={[...unseen.名单, ...actionsFor(emps, sidebarInfo, draftFresh && draftsOk ? draftList : []).map((a) => a.employee.id)]}
           onClose={() => setOverlay(undefined)}
-          onPick={(id) => {
-            selectEmp(id)
-            setOverlay(undefined)
-          }}
+          onPick={(id) => { selectEmp(id, true); setOverlay(undefined) }}
+          onDept={(id) => { desk.pick(id); setOverlay(undefined) }}
+          onAskChief={askChief}
+          onAddChief={() => { setOverlay(undefined); void addChief() }}
         />
       )}
       {overlay === 'close-clone' && cloneClose && (

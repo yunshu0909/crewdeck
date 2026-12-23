@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeAll, expect, it } from 'vitest'
 import { actionsFor, agoText, waitingFor } from '../../src/renderer/components/sidebarModel'
+import { DeptDesk } from '../../src/renderer/components/departments/desk'
 import type { EmployeeSummary, SidebarInfo, UnseenState } from '../../src/shared/types'
 
 // #114 侧栏「等你的」：白卡在上，回了话没看的会话一行一个、最新在上；下面名单不挂红数字
@@ -32,7 +33,7 @@ beforeAll(async () => {
 const render = (props: { emps?: EmployeeSummary[]; details?: Record<string, SidebarInfo>; unseen?: UnseenState; sel?: string }) =>
   renderToStaticMarkup(createElement(Sidebar, {
     emps: props.emps ?? emps, sidebarInfo: props.details ?? details, unseen: props.unseen ?? unseen, sel: props.sel,
-    onSelect: () => undefined, onAction: () => undefined
+    desk: new DeptDesk({} as never, () => undefined), onFind: () => undefined, onSelect: () => undefined, onAction: () => undefined
   }))
 const count = (html: string, needle: string) => html.split(needle).length - 1
 const waitIds = (html: string) => [...html.matchAll(/class="wait-row"[^>]*data-wait="([^"]+)"/g)].map(m => m[1])

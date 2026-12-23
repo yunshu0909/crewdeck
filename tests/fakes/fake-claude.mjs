@@ -201,6 +201,17 @@ function pilot(text) {
     }, 50)
     return true
   }
+  if (posts && user === '先说再干') {
+    // 先说一句开场白，接着干，等「说完-放行」才给结果
+    speak('收到，我先查资料。', () => {
+      current.timer = setInterval(() => {
+        if (!fs.existsSync(path.join(process.env.FAKE_MARK_DIR, '说完-放行'))) return
+        clearInterval(current.timer)
+        speak('查完了，结果在这。', () => finish())
+      }, 50)
+    })
+    return true
+  }
   if (posts && user === '试跑命令') {
     const drafts = JSON.parse(fs.readFileSync(path.join(process.env.FAKE_MARK_DIR, '试跑.json'), 'utf8'))
     drafts.forEach((draft, i) => fs.writeFileSync(path.join(posts, i + '.json'), JSON.stringify(draft)))

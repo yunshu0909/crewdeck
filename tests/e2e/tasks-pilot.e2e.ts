@@ -105,6 +105,52 @@ test('边聊边派：派几件就同时做几件（不设上限），侧栏写�
   expect(readNotices(notices)).not.toContain('这是内部子活文字')
 })
 
+test('红数字等人干完再亮：派完活、先说一句接着干都不亮；答了你的话、后台做完来汇报、给了结果才亮', async () => {
+  const { page, a, fake } = await start()
+  const side = page.getByRole('navigation', { name: '员工' })
+  const red = side.locator('.wait-row[data-wait="甲"]')
+  const tell = (text: string) => page.evaluate((t) => window.crewdeck.send('甲', t), text)
+  const said = () => JSON.stringify(logLines(a))
+  const shot = async (name: string) => {
+    if (process.env.RED_EVIDENCE) await page.screenshot({ path: path.join(process.env.RED_EVIDENCE, name), animations: 'disabled' })
+  }
+  await page.locator('.row[data-emp="乙"]').click()
+  await expect(page.locator('.pill-name')).toHaveText('临时乙')
+  // 改-03：派出去了、后台在做：不亮
+  await tell('试派 甲写一')
+  await expect.poll(said).toContain('开始做了')
+  await expect.poll(() => states(a)).toEqual(['在做'])
+  await expect(side.getByRole('region', { name: '在忙' }).locator('.row[data-emp="甲"]')).toBeVisible()
+  await expect(side.locator('.todo-empty')).toBeVisible()
+  await shot('1-派完活还在干-不亮.png')
+  // 改-05：后台还在跑，你问一句、它答完了：亮；点开看过就清
+  await tell('进度怎么样')
+  await expect.poll(said).toContain('收到：进度怎么样')
+  await expect(red.locator('.dot')).toHaveText('1')
+  await shot('2-答了你的话-亮.png')
+  await red.click()
+  await expect(red).toHaveCount(0)
+  await page.locator('.row[data-emp="乙"]').click()
+  await expect(page.locator('.pill-name')).toHaveText('临时乙')
+  // 改-02：后台做完、它来汇报：亮
+  fs.writeFileSync(path.join(fake.mark, '放行-甲写一'), '')
+  await expect(red.locator('.dot')).toHaveText('1', BACKGROUND_DONE)
+  await expect(side.getByRole('region', { name: '在忙' })).toHaveCount(0)
+  await red.click()
+  await page.locator('.row[data-emp="乙"]').click()
+  await expect(page.locator('.pill-name')).toHaveText('临时乙')
+  // 改-01：它先说一句「收到」接着干：不亮；干完给了结果才亮，两句只算 1
+  await tell('先说再干')
+  await expect.poll(said).toContain('收到，我先查资料。')
+  await page.waitForTimeout(300)
+  await expect(side.locator('.todo-empty')).toBeVisible()
+  await expect(side.getByRole('region', { name: '在忙' }).locator('.row[data-emp="甲"]')).toBeVisible()
+  await shot('3-先说一句接着干-不亮.png')
+  fs.writeFileSync(path.join(fake.mark, '说完-放行'), '')
+  await expect(red.locator('.dot')).toHaveText('1')
+  await shot('4-干完给结果-亮.png')
+})
+
 test('员工自行接题和静默，换大脑时后台照做，拦删除和退出，重开停住', async () => {
   const f = fixture()
   let live = await start(f, true, true)

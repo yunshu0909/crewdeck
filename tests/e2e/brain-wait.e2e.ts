@@ -66,7 +66,7 @@ function office(main: 'claude' | 'codex' | 'dsh', history = 0) {
 }
 
 async function size(app: ElectronApplication, kind: 'std' | 'min') {
-  await app.evaluate(({ BrowserWindow }, k) => BrowserWindow.getAllWindows()[0]?.setSize(k === 'min' ? 860 : 1100, k === 'min' ? 560 : 720), kind)
+  await app.evaluate(({ BrowserWindow }, k) => BrowserWindow.getAllWindows()[0]?.setSize(k === 'min' ? 904 : 1100, k === 'min' ? 560 : 720), kind)
   await new Promise((r) => setTimeout(r, 300))
 }
 

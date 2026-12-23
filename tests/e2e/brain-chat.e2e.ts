@@ -26,7 +26,7 @@ for (const theme of ['light', 'dark'] as const) {
       FAKE_CODEX_RATE: JSON.stringify({ primary: { usedPercent: 86, windowDurationMins: 300 } }),
       FAKE_AGY_LEFT: '0', FAKE_AGY_RESET: new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, 'Z')
     }, theme)
-    await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(860, 620))
+    await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(904, 620))
     await menu.click()
     await expect(pop.locator('.seg button')).toHaveCount(4)
     await shot(page, theme + '-面板')

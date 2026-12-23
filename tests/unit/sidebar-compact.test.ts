@@ -66,25 +66,47 @@ it('未读按员工计新来的轮数：同一轮只算一次，例行也算，�
   expect(notifier({ root: place.root, state: old.state }).n.counts()).toEqual({ 丙: 1 })
 })
 
-it('一轮里陆续说了几句再收轮：只算一轮；看着它时说的不算，切走后剩下的再算一次；轮外的回执单算', () => {
+it('改-01 改-02 留-07 红数字等干完再亮：干到一半说的话不算，收轮才算一轮；看着它时不算；轮外的回执单算', () => {
   const { n } = notifier()
   n.setViewing('乙', true)
-  n.touched('甲')
-  n.touched('甲')
+  n.touched('甲', 1)
+  n.touched('甲', 2)
+  expect(n.counts()).toEqual({})
+  expect(n.list()).toEqual([])
   n.turnEnded('甲', { 结果: '做完了' }, '好了', { seq: 2 })
   expect(n.counts()).toEqual({ 甲: 1 })
+  // 点开看了开头，切走后它才说完：收轮时算新的一轮
+  n.touched('甲', 4)
   n.setViewing('甲', true)
-  n.touched('甲')
   n.setViewing('乙', true)
-  n.touched('甲')
+  n.touched('甲', 5)
+  expect(n.counts()).toEqual({})
   n.turnEnded('甲', { 结果: '做完了' }, '又好了', { seq: 5 })
   expect(n.counts()).toEqual({ 甲: 1 })
   n.noted('甲')
   expect(n.counts()).toEqual({ 甲: 2 })
-  n.touched('甲')
-  n.noted('甲')
+  // 你自己停下的：停之前说的半截话不算
+  n.touched('甲', 7)
   n.turnEnded('甲', { 结果: '被你停下' }, undefined, { seq: 8 })
-  expect(n.counts()).toEqual({ 甲: 3 })
+  expect(n.counts()).toEqual({ 甲: 2 })
+})
+
+it('改-04 干到一半要你定（挂卡、出选择题）：立刻亮，这一轮收尾不重复加', () => {
+  const { n } = notifier()
+  n.setViewing('乙', true)
+  n.touched('甲', 1)
+  n.asked('甲', '用 A 还是 B？', 2, '卡1')
+  expect(n.counts()).toEqual({ 甲: 1 })
+  n.touched('甲', 3)
+  n.roundClosed('甲')
+  n.turnEnded('甲', { 结果: '做完了' }, '好了', { seq: 3 })
+  expect(n.counts()).toEqual({ 甲: 1 })
+  n.touched('丙', 4)
+  n.question('丙', '选哪个？', 4)
+  expect(n.counts()).toEqual({ 甲: 1, 丙: 1 })
+  n.roundClosed('丙')
+  n.turnEnded('丙', { 结果: '问了你' }, '选哪个？', { seq: 4, choice: true })
+  expect(n.counts()).toEqual({ 甲: 1, 丙: 1 })
 })
 
 it('员工请存密钥还没处理：进「要你做的」，写服务名称和变量名', () => {
@@ -102,20 +124,20 @@ it('员工请存密钥还没处理：进「要你做的」，写服务名称和�
   expect(none.actions.filter(a => a.label === '存密钥')).toEqual([])
 })
 
-it('派活后大脑静默收轮（不弹通知）：下一轮汇报照样再算一轮', () => {
+it('改-03 留-04 派活后大脑静默收轮（不弹通知）：还在干，不亮；后台做完来汇报才亮，每轮汇报各算一轮', () => {
   const { n } = notifier()
   n.setViewing('乙', true)
   n.touched('甲', 3)
   n.roundClosed('甲')
-  expect(n.counts()).toEqual({ 甲: 1 })
+  expect(n.counts()).toEqual({})
   n.touched('甲', 6)
   n.roundClosed('甲')
   n.turnEnded('甲', { 结果: '做完了' }, '员工汇报：结果-复核单', { seq: 6 })
-  expect(n.counts()).toEqual({ 甲: 2 })
+  expect(n.counts()).toEqual({ 甲: 1 })
   n.touched('甲', 8)
   n.roundClosed('甲')
   n.turnEnded('甲', { 结果: '做完了' }, '又一轮', { seq: 8 })
-  expect(n.counts()).toEqual({ 甲: 3 })
+  expect(n.counts()).toEqual({ 甲: 2 })
 })
 
 it('看过的话：切走后只来一个收轮，不算新的；切走后真有新话才算', () => {
@@ -132,11 +154,10 @@ it('看过的话：切走后只来一个收轮，不算新的；切走后真有�
   n.roundClosed('甲')
   n.turnEnded('甲', { 结果: '做完了' }, '好了', { seq: 5 })
   expect(n.counts()).toEqual({ 甲: 1 })
-  // 先没看时它说了一句（算 1），点开看了，再切走，它才收轮：看过了，清零后不再算
+  // 先没看时它说了一句，点开看了，再切走，它才收轮：看过了，不算
   const other = notifier().n
   other.setViewing('乙', true)
   other.touched('甲', 3)
-  expect(other.counts()).toEqual({ 甲: 1 })
   other.setViewing('甲', true)
   other.setViewing('乙', true)
   other.roundClosed('甲')

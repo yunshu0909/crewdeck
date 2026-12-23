@@ -19,7 +19,7 @@ function CommandActions({ task, act, pending }: { task: TrayTask; act: Action; p
     if (!confirm) return
     keep.current?.focus()
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || keep.current?.closest('[inert]')) return // 被盖住时不抢上面的 Esc
       e.preventDefault()
       e.stopPropagation()
       cancel()

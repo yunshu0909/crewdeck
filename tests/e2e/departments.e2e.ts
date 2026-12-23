@@ -1,0 +1,427 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openClone } from '../../src/main/clones/store'
+import { acceptGuard } from '../../src/main/employees/guard'
+import { readEmployee } from '../../src/main/employees/store'
+import { config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
+
+// #147 侧栏加部门和搜索。改-/规-/留- 是需求对齐页里的行号；17 个编的员工。
+
+const PEOPLE: [string, string, string][] = [
+  ['研发员工', '用 Shipwright 帮你开发', '研发'], ['托管研发', '你给目标，它自己做到装进本机', '研发'], ['GitHub 自动贡献员', '统一管 GitHub 通知', '研发'],
+  ['AI视频讲解员', '把复杂的 AI 知识点做成 B站视频', '视频内容'], ['视频剪辑师', '老板给素材，它剪成片', '视频内容'], ['视频测试bot', '临时用来试视频相关的东西', '视频内容'],
+  ['推广设计师', '给 Crewdeck 做海报', '设计'], ['海报设计师', '做活动海报和展板', '设计'], ['PPT技能进化员', '用 RSI 的办法，让做 PPT 的技能越来越好', '设计'],
+  ['机票价格研究员', '跟踪机票价格、提醒低价', '钱'], ['CodePal 价格维护员', '每周查各家模型官方价', '钱'], ['思考搭档', '陪你讨论观点', '生活'],
+  ['读书参谋', '挑书、记读书笔记', '生活'], ['阳台植物记录员', '记录浇水和施肥', '生活'], ['电脑巡检员', '发现 Mac 卡顿', '电脑'], ['硬盘空间巡检员', '盯住 Mac 剩余空间', '电脑'], ['目标官', '按月给 AI 员工定目标', '电脑']
+]
+const shots = process.env.CREWDECK_DEPT_SHOTS
+let L: Launched | undefined
+test.afterEach(async () => {
+  await L?.app.close().catch(() => undefined)
+  L = undefined
+})
+const shot = async (page: Page, name: string) => {
+  if (!shots) return
+  fs.mkdirSync(shots, { recursive: true })
+  await page.waitForTimeout(260)
+  await page.screenshot({ path: path.join(shots, `${name}.png`) })
+}
+
+function office() {
+  const place = { root: tmp('dept'), state: tmp('state') }
+  const bin = path.join(place.state, 'claude')
+  // 起草那一次单独回；平时聊天照旧走假 Claude
+  fs.writeFileSync(bin, `#!/bin/sh\ncase "$*" in *--no-session-persistence*) cat >> '${place.state}/发出去.txt'; sh '${place.state}/怎么回.sh';; *) exec '${FAKE_CLAUDE}' "$@";; esac\n`, { mode: 0o755 })
+  const people = PEOPLE
+  for (const [id, 头衔] of people) {
+    seedEmployee(place.root, id, config({ 名字: id, 头衔, 主脑: 'claude' }), `我是${id}。`)
+    acceptGuard(place, id)
+  }
+  const reply = (rows: unknown, before = '') => fs.writeFileSync(path.join(place.state, '怎么回.sh'), `${before}\ncat <<'EOF'\n${JSON.stringify({ result: JSON.stringify(rows) })}\nEOF\n`)
+  return { ...place, people, reply, env: { CREWDECK_CHIEF: '1', CREWDECK_TASKS: '1', CREWDECK_BRAIN_CLAUDE: bin } }
+}
+type Office = ReturnType<typeof office>
+/** 照部门分好的存档，直接开始用。 */
+async function splitUp(page: Page, o: Office) {
+  await page.evaluate(async (people) => {
+    const now = await window.crewdeck.departments()
+    const names = [...new Set(people.map(p => p[2]))]
+    await window.crewdeck.departmentsAct({ 做: '分好', 部门: names.map(名字 => ({ 名字, 名单: now.在册.filter(p => people.some(x => x[0] === p.员工 && x[2] === 名字)) })) })
+  }, o.people)
+  await page.reload()
+  await expect(page.locator('.rail')).toBeVisible()
+}
+const deptFile = (o: Office) => {
+  const dir = path.join(o.state, '部门')
+  const text = fs.readFileSync(path.join(dir, fs.readdirSync(dir).find(f => f.endsWith('.json'))!), 'utf8')
+  return Object.fromEntries((JSON.parse(text) as { 部门: { 名字: string; 名单: { 员工: string }[] }[] }).部门.map(d => [d.名字, d.名单.map(p => p.员工).sort()]))
+}
+const center = async (l: Locator) => { const b = (await l.boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 } }
+async function drag(page: Page, from: Locator, to: { x: number; y: number }, release = true) {
+  const a = await center(from)
+  await page.mouse.move(a.x, a.y)
+  await page.mouse.down()
+  await page.mouse.move(a.x - 8, a.y + 3, { steps: 2 })
+  await page.mouse.move(to.x, to.y, { steps: 8 })
+  if (release) await page.mouse.up()
+}
+const tab = (page: Page, name: string) => page.locator('.rail').getByRole('button', { name, exact: true })
+const names = (page: Page) => page.locator('.list .employee-family > .row').evaluateAll(rows => rows.map(r => (r as HTMLElement).dataset.emp!))
+const toast = (page: Page) => page.locator('.dept-toast')
+
+test('改-01 第一次分：总管先分，走开再回来，改名、挪人、撤销，重开还在', async () => {
+  const o = office()
+  const order = (o.people.map(p => p[0]))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await expect(page.locator('.list .row')).toHaveCount(17)
+  await expect(page.locator('.rail')).toHaveCount(0) // 规-03 没分过还是一列
+  await shot(page, '01-没分过')
+  const before = fs.readFileSync(path.join(o.root, '员工', '研发员工', '员工.json'), 'utf8')
+  const all = await page.evaluate(async () => (await window.crewdeck.departments()).在册.map(p => p.员工))
+  const no = (id: string) => all.indexOf(id) + 1
+  const groups = [...new Set(o.people.map(p => p[2]))].map(d => ({ 部门: d, 人: o.people.filter(p => p[2] === d && p[0] !== '目标官').map(p => no(p[0])) }))
+  o.reply(groups, `while [ ! -f '${o.state}/放行' ]; do sleep 0.05; done`)
+  await page.getByRole('button', { name: '分部门' }).click()
+  await expect(page.getByRole('heading', { name: '总管在给 17 个人分部门' })).toBeVisible()
+  await shot(page, '02-总管在分')
+  // 1a 等的时候去跟别人聊
+  await page.locator('.row[data-emp="读书参谋"]').click()
+  await expect(page.locator('.dept-cover')).toHaveCount(0)
+  await expect(page.locator('.pill-name')).toHaveText('读书参谋')
+  fs.writeFileSync(path.join(o.state, '放行'), '')
+  await expect(toast(page)).toContainText('总管分好部门了')
+  await shot(page, '03-分好了弹一句')
+  await toast(page).getByRole('button', { name: '接着弄' }).click()
+  await expect(page.getByRole('heading', { name: '总管分成了 6 个部门，你看看' })).toBeVisible()
+  await expect(page.locator('[data-left] .dept-who')).toHaveText(['目标官']) // 2a 漏的单列
+  await shot(page, '04-你看过改过')
+  const row = (name: string) => page.locator('.dept-plan section[data-row]').filter({ has: page.locator(`input[value="${name}"]`) })
+  await drag(page, page.locator('.dept-who[data-who="目标官"]'), await center(row('钱')), false)
+  await expect(row('钱')).toHaveClass(/tgt/)
+  await page.keyboard.press('Escape') // 拖到一半取消，页面不退
+  await page.mouse.up()
+  await expect(page.locator('[data-left] .dept-who')).toHaveText(['目标官'])
+  await drag(page, page.locator('.dept-who[data-who="目标官"]'), await center(row('钱')))
+  await expect(page.locator('[data-left]')).toHaveCount(0)
+  await page.locator('.dept-who[data-who="思考搭档"]').click()
+  await page.getByRole('menuitem', { name: '设计' }).click()
+  await row('生活').locator('input').fill('研发')
+  await page.getByRole('button', { name: '就这样分' }).click()
+  await expect(page.locator('.dept-row-err')).toHaveText('已经有「研发」了，换一个名字') // 2b
+  await expect(page.locator('.dept-plan input[aria-invalid="true"]')).toBeFocused()
+  await shot(page, '05-名字重了')
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('过日子')
+  await page.getByRole('button', { name: '就这样分' }).click()
+  await expect(page.locator('.rail')).toBeVisible()
+  await expect(toast(page)).toContainText('分成了 6 个部门')
+  await shot(page, '06-就这样分')
+  expect(deptFile(o)['钱']).toEqual(['CodePal 价格维护员', '目标官', '机票价格研究员'].sort())
+  expect(deptFile(o)['设计']).toContain('思考搭档')
+  const sent = fs.readFileSync(path.join(o.state, '发出去.txt'), 'utf8')
+  expect(sent).toContain('挑书、记读书笔记')
+  expect(sent).not.toContain('我是研发员工')
+  await toast(page).getByRole('button', { name: '撤销' }).click()
+  await expect(page.locator('.rail')).toHaveCount(0)
+  // 再分一次，关掉重开还在，先停在全部（规-06）；员工文件夹一个字没动（留-06）
+  await page.getByRole('button', { name: '分部门' }).click()
+  await page.getByRole('button', { name: '就这样分' }).click()
+  await tab(page, '钱').click()
+  await L.app.close()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  await expect(L.page.locator('.rail')).toBeVisible()
+  await expect(tab(L.page, '全部')).toHaveAttribute('aria-pressed', 'true')
+  await expect(L.page.locator('.employee-family')).toHaveCount(17)
+  expect(await names(L.page)).toHaveLength(order.length)
+  expect(fs.readFileSync(path.join(o.root, '员工', '研发员工', '员工.json'), 'utf8')).toBe(before)
+  expect(fs.readdirSync(path.join(o.root, '员工', '研发员工')).join()).not.toContain('部门')
+})
+
+test('改-01 没分成能再试、自己建；总管换成 Codex 先问；总管不在直接自己建', async () => {
+  const o = office()
+  fs.writeFileSync(path.join(o.state, '怎么回.sh'), 'exit 3')
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await page.getByRole('button', { name: '分部门' }).click()
+  await expect(page.getByRole('heading', { name: '没分成' })).toBeVisible()
+  await expect(page.locator('.dept-sub')).toHaveText('总管这次没回话，你的人都没动。')
+  await shot(page, '07-没分成')
+  await page.getByRole('button', { name: '我自己建' }).click()
+  await expect(page.getByRole('heading', { name: '新部门' })).toBeVisible()
+  await page.getByRole('button', { name: '取消' }).click()
+  await page.evaluate(() => window.crewdeck.switchBrain('总管', 'codex'))
+  await page.getByRole('button', { name: '分部门' }).click()
+  await expect(page.getByRole('button', { name: '发给 Codex，让它分' })).toBeVisible()
+  await shot(page, '08-换成 Codex 先问')
+  await page.getByRole('button', { name: '先不分' }).click()
+  expect(fs.readFileSync(path.join(o.state, '发出去.txt'), 'utf8').split('把下面这些').length).toBe(2) // 只有第一次那一遍
+  fs.renameSync(path.join(o.root, '员工', '总管'), path.join(o.root, '走了的总管'))
+  await page.reload()
+  await page.getByRole('button', { name: '分部门' }).click()
+  await expect(page.locator('.dept-note')).toHaveText('总管不在，先自己分。')
+  await expect(page.locator('.side').getByRole('button', { name: '+ 总管' })).toBeVisible()
+  await shot(page, '09-总管不在自己建')
+})
+
+test('改-02 点部门只看这个部门；去看别部门的人回全部；快捷键照整份名单', async () => {
+  const o = office()
+  openClone(o, readEmployee('视频剪辑师', path.join(o.root, '员工', '视频剪辑师')))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const order = await names(page)
+  await tab(page, '视频内容').click()
+  await expect.poll(async () => (await names(page)).sort()).toEqual(['AI视频讲解员', '视频剪辑师', '视频测试bot'].sort())
+  await expect(page.locator('.dept-head')).toContainText('视频内容3 人')
+  await expect(page.locator('.clone-row')).toHaveCount(1) // 分身跟着本人
+  await page.locator('.row[data-emp="视频剪辑师"]').click()
+  await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
+  await shot(page, '10-选了部门')
+  await page.keyboard.press('Meta+3')
+  await expect(page.locator('.pill-name')).toHaveText(order[1]!) // 第 1 个是总管（留-07）
+  const inside = o.people.find(p => p[0] === order[1])![2] === '视频内容'
+  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', String(!inside))
+  // 总管不算换人：不把部门换掉
+  await tab(page, '钱').click()
+  await page.locator('.rail-chief').click()
+  await expect(page.locator('.pill-name')).toHaveText('总管')
+  await expect(tab(page, '钱')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('改-05 拖过去换部门、右键换、部门里排先后、部门换先后；半路取消不算', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const who = page.locator('.row[data-emp="研发员工"]')
+  const order = await names(page)
+  await drag(page, who, await center(tab(page, '钱')), false)
+  await expect(tab(page, '钱')).toHaveClass(/tgt/)
+  await expect(page.locator('.dept-ghost')).toHaveText('研发员工')
+  await shot(page, '11-拖到部门上')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await drag(page, who, { x: 700, y: 300 })
+  expect(deptFile(o)['研发']).toContain('研发员工')
+  expect(await names(page)).toEqual(order)
+  await drag(page, who, await center(tab(page, '钱')))
+  await expect(toast(page)).toContainText('研发员工 放到「钱」了')
+  expect(deptFile(o)['钱']).toContain('研发员工')
+  expect(await names(page)).toEqual(order) // 换部门不改先后
+  await toast(page).getByRole('button', { name: '撤销' }).click()
+  await expect.poll(() => deptFile(o)['研发']).toContain('研发员工')
+  await who.click({ button: 'right' })
+  await expect(page.getByRole('menu')).toContainText('研发现在在这')
+  await shot(page, '12-右键换部门')
+  await page.getByRole('menuitem', { name: '设计' }).click()
+  await expect.poll(() => deptFile(o)['设计']).toContain('研发员工')
+  // 规-05 部门里排先后，别部门的人位置不动
+  await tab(page, '生活').click()
+  const life = await names(page)
+  const first = (await page.locator(`.row[data-emp="${life[0]}"]`).boundingBox())!
+  await drag(page, page.locator(`.row[data-emp="${life[2]}"]`), { x: first.x + 80, y: first.y + 3 })
+  await expect.poll(() => names(page)).toEqual([life[2], life[0], life[1]])
+  await tab(page, '全部').click()
+  const after = await names(page)
+  expect(after.filter(n => !life.includes(n))).toEqual(order.filter(n => !life.includes(n)))
+  expect(order.map((n, i) => life.includes(n) ? i : -1).filter(i => i >= 0)).toEqual(after.map((n, i) => life.includes(n) ? i : -1).filter(i => i >= 0))
+  // 部门换先后
+  const tabs = () => page.locator('.rail-mid button').evaluateAll(b => b.map(x => x.getAttribute('title')))
+  const was = await tabs()
+  const top = (await tab(page, was[0]!).boundingBox())!
+  await drag(page, tab(page, was[2]!), { x: top.x + 20, y: top.y + 4 })
+  await expect.poll(tabs).toEqual([was[2], was[0], was[1], ...was.slice(3)])
+  await tab(page, was[2]!).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '往下挪' }).click()
+  await expect.poll(tabs).toEqual([was[0], was[2], was[1], ...was.slice(3)])
+})
+
+test('改-04 加部门、改部门、删部门：像的人排前面不替你选，没弄完找得回，能撤销', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await expect(page.getByLabel('部门名字')).toBeFocused()
+  await page.keyboard.type('巡检')
+  const like = page.getByRole('region', { name: '名字或介绍像「巡检」' })
+  await expect(like.locator('.dept-person')).toHaveCount(2)
+  await expect(page.locator('.dept-person[aria-pressed="true"]')).toHaveCount(0)
+  await like.locator('.dept-person').first().click()
+  await expect(like.locator('.dept-person').first()).toContainText('从「电脑」挪过来')
+  await shot(page, '13-新部门')
+  // 3b 没弄完去点别人
+  await page.locator('.row[data-emp="读书参谋"]').click()
+  await expect(toast(page)).toContainText('新部门还没建完')
+  await expect(page.locator('.rail-add .left-dot')).toBeVisible()
+  await shot(page, '14-没弄完走开')
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await expect(page.getByLabel('部门名字')).toHaveValue('巡检')
+  await like.locator('.dept-person').nth(1).click()
+  await page.getByRole('button', { name: '建好，放进 2 人' }).click()
+  await expect(page.locator('.dept-head')).toContainText('巡检2 人')
+  await shot(page, '15-建好')
+  expect(deptFile(o)['巡检']).toEqual(['电脑巡检员', '硬盘空间巡检员'].sort())
+  await page.getByRole('button', { name: '改部门' }).click()
+  await page.getByLabel('搜人').fill('机票')
+  await page.locator('.dept-person').click()
+  await page.getByLabel('搜人').press('Escape') // 先清搜的字
+  await expect(page.locator('.dept-cover')).toBeVisible()
+  await page.getByLabel('部门名字').fill('设计')
+  await page.getByLabel('部门名字').press('Enter')
+  await expect(page.locator('.dept-err').first()).toHaveText('已经有「设计」了，换一个名字')
+  await page.getByLabel('部门名字').fill('盯着')
+  await shot(page, '16-改部门')
+  await page.getByRole('button', { name: '保存' }).click()
+  await expect.poll(() => deptFile(o)['盯着']?.length).toBe(3)
+  await page.getByRole('button', { name: '改部门' }).click()
+  await page.getByRole('button', { name: '删掉部门' }).click()
+  await expect(toast(page)).toContainText('删掉了「盯着」，3 个人在「没分部门」')
+  await expect(page.locator('.rail').getByRole('button', { name: '没分部门' })).toBeVisible()
+  await shot(page, '17-删掉部门')
+  await toast(page).getByRole('button', { name: '撤销' }).click()
+  await expect.poll(() => deptFile(o)['盯着']?.length).toBe(3)
+})
+
+test('改-03 搜索：点框或 ⌘K，部门、人、分身、在做的事；都没有带去总管，不自动发；一次 Esc 退一层', async () => {
+  const o = office()
+  openClone(o, readEmployee('视频剪辑师', path.join(o.root, '员工', '视频剪辑师')))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const box = page.getByRole('dialog', { name: '找员工' })
+  await expect(box.locator('[data-hit]')).toHaveCount(19) // 总管、17 人、1 个分身
+  await expect(box.locator('[data-hit]').first()).toContainText('总管')
+  await shot(page, '18-没打字')
+  await page.keyboard.type('视频')
+  await expect(box.locator('[data-dept]')).toHaveText('视频内容3 人')
+  await expect(box.locator('mark').first()).toHaveText('视频')
+  await shot(page, '19-搜视频')
+  await page.keyboard.press('Enter')
+  await expect(box).toHaveCount(0)
+  await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
+  // 搜到别部门的人：回全部，名单里看得见；分身搜得到，收着的也展开
+  await page.locator('.employee-family').filter({ hasText: '视频剪辑师' }).getByRole('button', { name: '收起分身' }).click()
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.type('· 2')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.clone-row.sel')).toBeVisible()
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.type('目标')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.pill-name')).toHaveText('目标官')
+  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.row[data-emp="目标官"]')).toBeInViewport()
+  // 2a 2c 找不到：接在没发的话后面
+  await page.locator('.rail-chief').click()
+  await page.getByLabel('输入框').fill('我先写了半句')
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.type('修水管')
+  await expect(box.locator('.find-none')).toHaveText('没有员工或部门对得上「修水管」。')
+  await shot(page, '20-找不到')
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('输入框')).toHaveValue('我先写了半句\n帮我找一个会「修水管」的人，没有合适的就招一个')
+  expect(L.fake.read().filter(x => JSON.stringify(x).includes('修水管'))).toEqual([])
+  // 规-12 一层一层退
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await page.keyboard.type('甲')
+  await page.locator('.row[data-emp="目标官"]').click({ button: 'right' })
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.press('Escape')
+  await expect(box).toHaveCount(0)
+  await expect(page.locator('.dept-cover')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.dept-cover')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', 'true')
+  // 2b 总管不在：叫回来
+  fs.renameSync(path.join(o.root, '员工', '总管'), path.join(o.root, '走了的总管'))
+  await page.reload()
+  await expect(page.locator('.rail').getByRole('button', { name: '+ 总管' })).toBeVisible()
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.type('修水管')
+  await box.locator('[data-ask]').click()
+  await expect(page.locator('.rail-chief')).toBeVisible()
+})
+
+test('改-06 右边那一页盖着对话：没发的字还在，底下点不到；新回复照样亮红，回去才清；⌘. 不停人', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page, fake } = L
+  await splitUp(page, o)
+  await page.locator('.row[data-emp="读书参谋"]').click()
+  await page.getByLabel('输入框').fill('没发的半句')
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await page.keyboard.type('先写着')
+  expect(await page.locator('.stage').evaluate(e => (e as HTMLElement).inert)).toBe(true)
+  // 右边最上面那一条平时能拖窗口：盖上以后点的是这一页，不是底下
+  expect(await page.evaluate(() => !!document.elementFromPoint(700, 40)?.closest('.dept-cover'))).toBe(true)
+  await page.evaluate(() => window.crewdeck.send('读书参谋', '你好')) // 正看着的就是他，只是被这一页盖着
+  await expect(page.locator('.wait-row[data-wait="读书参谋"] .badge')).toBeVisible({ timeout: 20_000 })
+  await page.locator('.wait-row[data-wait="读书参谋"]').click()
+  await expect(page.getByLabel('输入框')).toHaveValue('没发的半句')
+  await expect(page.locator('.wait-row')).toHaveCount(0)
+  await page.getByLabel('输入框').fill('进度慢')
+  await page.locator('.send').click()
+  await expect(page.locator('.row[data-emp="读书参谋"] .busy-meta')).toBeVisible()
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await page.keyboard.press('Meta+.')
+  await page.waitForTimeout(400)
+  await expect(page.locator('.row[data-emp="读书参谋"] .busy-meta')).toBeVisible()
+  expect(JSON.stringify(fake.read())).not.toContain('interrupt')
+  // ⌘I 先让开这一页，再看得到资料
+  await page.keyboard.press('Meta+i')
+  await expect(page.locator('.dept-cover')).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: '员工资料' })).toBeVisible()
+  await page.keyboard.press('Meta+.')
+  await expect(page.locator('.row[data-emp="读书参谋"] .busy-meta')).toHaveCount(0)
+})
+
+test('改-07 最小窗口 904：有部门那条时右边不比以前窄；断点跟着挪', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page, app } = L
+  const width = async (w: number, h = 560) => {
+    await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0]!.setSize(s[0]!, s[1]!), [w, h])
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(Math.max(w, 904))
+  }
+  await width(860)
+  await expect(page.locator('.side')).toHaveCSS('width', '268px')
+  await splitUp(page, o)
+  await expect(page.locator('.side')).toHaveCSS('width', '312px')
+  expect((await page.locator('.main').boundingBox())!.width).toBeGreaterThanOrEqual(860 - 268 - 8)
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await page.keyboard.type('巡检')
+  await shot(page, '21-最小窗口')
+  await page.getByRole('button', { name: '取消' }).click()
+  await page.locator('.row[data-emp="研发员工"]').click()
+  await page.locator('.pill').click()
+  const floats = () => page.locator('.panel').evaluate(e => getComputedStyle(e).position)
+  for (const [w, want] of [[1045, 'static'], [1044, 'absolute'], [1001, 'absolute']] as const) {
+    await width(w)
+    expect(await floats(), String(w)).toBe(want)
+  }
+})
+
+test('留-05 留-09 总管进了左边那条：有新回复照样挂红数字，出错的字挂在头像底下，点开就清', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const chief = page.locator('.rail-chief')
+  await page.locator('.row[data-emp="思考搭档"]').click()
+  await page.evaluate(() => window.crewdeck.send('总管', '你好'))
+  await expect(chief.locator('.badge')).toHaveText('1', { timeout: 20_000 })
+  await shot(page, '29-总管有新回复')
+  await chief.click()
+  await expect(chief.locator('.badge')).toHaveCount(0)
+  await page.locator('.row[data-emp="思考搭档"]').click()
+  await page.evaluate(() => window.crewdeck.send('总管', '登录失效'))
+  await expect(chief.locator('.row-err')).toBeVisible({ timeout: 20_000 })
+  await shot(page, '30-总管出错')
+})

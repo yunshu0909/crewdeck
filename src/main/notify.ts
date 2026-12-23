@@ -50,7 +50,7 @@ export class Notifier {
   private lastAt: Map<string, number>
   /** 同一个序号（问卡、收轮）只算一次：记每人最近算过的序号。 */
   private lastCounted = new Map<string, string>()
-  /** 这一轮已经算过数的员工：一轮里陆续说的话、挂的卡和最后收轮合起来只算一次，大脑收轮时清掉。 */
+  /** 这一轮已经算过数的员工：一轮里挂的卡、出的选择题和最后收轮合起来只算一次，大脑收轮时清掉。 */
   private counting = new Set<string>()
   /** 刚收掉的那一轮已经算过数（大脑先报收轮，通知稍后才到，两头对上）。 */
   private closedCounted = new Set<string>()
@@ -149,8 +149,13 @@ export class Notifier {
     if (!this.remove(id, (item) => item.kind === 'done') && unseen) this.changed()
   }
 
-  /** 一轮里来了新内容（员工说了话、挂了卡）：这一轮还没算过就加一。seq 给了的，同一个序号只算一次。 */
+  /** 员工在一轮里说了话：只记下说到哪，不亮红。人还在干，点进去也没事可做；等收轮（turnEnded）再算。 */
   touched(id: string, seq?: number): void {
+    this.note(id, seq)
+  }
+
+  /** 一轮里要你拿主意（挂了卡、出了选择题）：不等收轮，当场加一；这一轮只算一次。 */
+  private needsYou(id: string, seq: number): void {
     this.note(id, seq)
     if (this.watching(id) || this.already(id, seq) || this.seen(id, seq)) return
     if (this.counting.has(id)) return
@@ -240,6 +245,7 @@ export class Notifier {
   }
 
   question(id: string, what: string, seq: number): void {
+    this.needsYou(id, seq)
     if (this.add({ id, kind: 'choice', key: String(seq) })) this.pop(id, '等你定', what, seq)
   }
 
@@ -268,7 +274,7 @@ export class Notifier {
 
   /** 只有公开对话中实际出现了问询、结果，或需要用户处理的停顿，才发通知。 */
   turnEnded(id: string, outcome: TurnOutcome, last: string | undefined, ctx: TurnNotice = {}): void {
-    // 一轮收尾：这一轮前面说话、挂卡时已经算过数，就不再加
+    // 一轮收尾：这一轮前面挂卡、出选择题时已经算过数，就不再加
     const counted = this.counting.delete(id) || this.closedCounted.delete(id)
     this.note(id, ctx.seq)
     if (outcome.结果 === '被你停下' || outcome.一句 === '停不下来，关掉了大脑') return
@@ -298,7 +304,7 @@ export class Notifier {
   }
 
   asked(id: string, what: string, seq: number, card: string): void {
-    this.touched(id, seq)
+    this.needsYou(id, seq)
     if (this.add({ id, kind: 'card', key: card })) this.pop(id, '等你定', what, seq)
   }
 }

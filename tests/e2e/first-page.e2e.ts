@@ -236,3 +236,29 @@ for (const same of [false, true]) test(`整-08/09 ${same ? '本人含普通活' 
   } finally { await app.close() }
   for (const n of group) expect(() => process.kill(n, 0)).toThrow()
 })
+
+test('#147 规-12 长期页预览开着，又打开部门那一页：Esc 先关部门页，预览还在；再按才关预览', async () => {
+  const o = office()
+  o.mode('正常')
+  const { page, app } = await o.open()
+  try {
+    const { section, ready, send, review } = controls(page)
+    await page.evaluate(async () => {
+      const now = await window.crewdeck.departments()
+      await window.crewdeck.departmentsAct({ 做: '分好', 部门: [{ 名字: '研发', 名单: now.在册 }] })
+    })
+    await page.reload()
+    await page.locator('.row[data-emp="研发"]').click()
+    await send('你好')
+    await expect(ready).toHaveCount(1, { timeout: 20_000 })
+    await review()
+    const doc = page.locator('.first-doc')
+    await page.getByRole('button', { name: '＋部门' }).click()
+    await expect(page.locator('.dept-page')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.dept-page')).toHaveCount(0)
+    await expect(doc).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(doc).toHaveCount(0)
+  } finally { await app.close() }
+})

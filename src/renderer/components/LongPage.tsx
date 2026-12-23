@@ -51,7 +51,8 @@ function FirstReview({ id, card }: { id: string; card: PageCard }) {
   useLayoutEffect(() => {
     if (!open) return
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return
+      // 被上面那一页盖住（inert）时，这一下 Esc 是给上面的
+      if (e.key !== 'Escape' || e.isComposing || toggle.current?.closest('[inert]')) return
       e.stopPropagation()
       setOpen(false)
       toggle.current?.focus()

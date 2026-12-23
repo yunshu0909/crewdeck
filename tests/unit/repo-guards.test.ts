@@ -24,14 +24,15 @@ import {
   type SidebarAction,
   type SidebarInfo
 } from '../../src/shared/types'
+import { DeptDesk } from '../../src/renderer/components/departments/desk'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
   'src/main/relay.ts': 3173,
-  'src/main/index.ts': 1591,
-  'src/renderer/App.tsx': 1239,
+  'src/main/index.ts': 1588,
+  'src/renderer/App.tsx': 1238,
   'src/main/brains/dsh.ts': 1011
 }
 
@@ -441,6 +442,8 @@ describe('要老板处理的事项种类集中登记与真实生产/消退/组�
           emps: st.emps,
           drafts: st.drafts,
           sidebarInfo: st.details,
+          desk: new DeptDesk({} as never, () => undefined),
+          onFind: () => undefined,
           onSelect: () => undefined,
           onAction: () => undefined
         })

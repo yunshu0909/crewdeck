@@ -19,7 +19,7 @@ describe('0.8 通知和没看的点', () => {
   it('U1 没看的：没在看它时记下、看着它清掉；重开还在；按数据目录分开；坏文件当空', () => {
     const { n, place } = make()
     n.setViewing('乙', true)
-    n.touched('甲')
+    n.noted('甲')
     expect(n.list()).toEqual(['甲'])
     expect(make(place).n.list()).toEqual(['甲'])
     expect(make({ root: tempPlace().root, state: place.state }).n.list()).toEqual([])
@@ -57,8 +57,8 @@ describe('0.8 通知和没看的点', () => {
     const place = tempPlace()
     const badges: number[] = []
     const n = new Notifier({ place, exists: (id) => id !== '走了的', settings: () => ({ 问了你: true, 做完了: true, 程序坞: true }), nameOf: (id) => id, show: () => undefined, badge: (b) => badges.push(b), changed: () => undefined, open: () => undefined })
-    n.touched('走了的')
-    n.touched('甲')
+    n.noted('走了的')
+    n.noted('甲')
     expect(n.list()).toEqual(['甲'])
     expect(badges.at(-1)).toBe(0) // 普通未看点不算待办
   })
@@ -113,12 +113,12 @@ it('U4 「等你的」排序用的时刻：每次加一记下这一刻，随名�
     const open = () => new Notifier({ place, exists: (id) => id !== '走了的', settings: () => ({ 问了你: true, 做完了: true, 程序坞: true }), nameOf: (id) => id, show: () => undefined, badge: () => undefined, changed: (u) => sent.push(u), open: () => undefined })
     const n = open()
     n.setViewing('乙', true)
-    n.touched('甲')
+    n.noted('甲')
     vi.setSystemTime(1_060_000)
     n.roundClosed('甲')
-    n.touched('甲')
-    n.touched('丙')
-    n.touched('走了的')
+    n.noted('甲')
+    n.noted('丙')
+    n.noted('走了的')
     vi.setSystemTime(1_120_000)
     n.roundClosed('丙')
     n.noted('丙')
@@ -135,7 +135,7 @@ it('U4 「等你的」排序用的时刻：每次加一记下这一刻，随名�
     expect(sent.at(-1)).toEqual(n.snapshot())
     n.setViewing('乙', true)
     vi.setSystemTime(6_000_000)
-    n.touched('丙')
+    n.noted('丙')
     // 旧存档只有名单和数目：按读到存档的时刻算
     const file = path.join(place.state, '没看.json')
     const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>

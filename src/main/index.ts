@@ -58,6 +58,7 @@ import { TaskRunner } from './tasks/runner'
 import { commandNote } from './tasks/command-record'
 import { commandHandler } from './tasks/command-action'
 import { TaskScheduler, type TaskTarget } from './tasks/scheduler'
+import { sidebarIpc } from './departments-ipc'
 import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
 import { ModelCatalog } from './tasks/models'
@@ -722,7 +723,7 @@ function start(keys: ApiKeys): void {
     clearInterval(versionTimer)
     clearInterval(stuckReminderTimer)
     const commandsStopped = tasks.stopTaking()
-    const brainsStopped = relay.shutdown()
+    const brainsStopped = Promise.allSettled([stopDepartments(), relay.shutdown()])
     usage.stop()
     usagePage.stop()
     stopQuotaChildren()
@@ -823,12 +824,8 @@ function start(keys: ApiKeys): void {
     return { id, 员工: withTaskCounts(service.list(place)) }
   })
   handle('crewdeck:close-clone', (id, mode) => relay.closeClone(String(id), mode))
-  // 侧栏拖出来的先后：记在现有的 员工顺序.json 里；返回那份名册（带状态，跟 list 一样）
-  handle('crewdeck:reorder', (ids) => {
-    const list = withTaskCounts(service.reorder(place, Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : []))
-    syncChief(list)
-    return list
-  })
+  const stopDepartments = sidebarIpc(handle, place, (id, b) => makeBrain(id, b, undefined, undefined, undefined, true),
+    list => { const now = withTaskCounts(list); syncChief(now); return now }, { packaged: app.isPackaged, test: TEST })
   handle('crewdeck:send', (id, text, files) => relay.send(String(id), text, files))
   handle('crewdeck:submit', (id, text, files) => relay.submit(String(id), text, files))
   handle('crewdeck:queue-action', (id, key, action) => relay.queueAction(String(id), key, action))
@@ -1539,7 +1536,7 @@ function start(keys: ApiKeys): void {
     mainWindow = new BrowserWindow({
       width: 1100,
       height: 720,
-      minWidth: 860,
+      minWidth: 904,
       minHeight: 560,
       show: false,
       title: 'Crewdeck',

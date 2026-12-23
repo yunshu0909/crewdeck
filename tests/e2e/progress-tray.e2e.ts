@@ -145,8 +145,8 @@ test('对话页输入框上方显示手上的活：等你回答/卡住/做完、
   await expect.poll(opened).toEqual([pageFile, pageFile])
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
   // 最矮的窗口展开一长串进度、再写多行回复：发送按钮不能被裁掉
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(860, 560))
-  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(860)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(904, 560))
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(904)
   await page.getByLabel('输入框').fill(Array.from({ length: 9 }, (_, i) => `第 ${i + 1} 行回复`).join('\n'))
   await page.locator('.send').click({ trial: true })
   await expect(panel).toBeVisible()

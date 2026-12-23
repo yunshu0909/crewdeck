@@ -382,6 +382,14 @@ function linesOf(turn: Turn, entries: LogEntry[], visible: Set<number>, opts: { 
   return shown.map((s, i) => ({ steps: s.steps, after: s.after, ...(i === shown.length - 1 && Number.isFinite(ms) ? { 用时: ms } : {}) }))
 }
 
+/** 重读详情（只有最后 200 条）：已经往上翻出来的更早内容接在前面，不丢。 */
+export function keepEarlier(old: EmployeeDetail | undefined, d: EmployeeDetail): EmployeeDetail {
+  if (!old || old.概要.id !== d.概要.id || !old.对话.length || !d.对话.length) return d
+  const first = d.对话[0]!.序号
+  const earlier = old.对话.filter((e) => e.序号 < first)
+  return earlier.length ? { ...d, 对话: [...earlier, ...d.对话], 还有更早: old.还有更早 ?? false } : d
+}
+
 /** 大脑正式问、只有一道题、给了选项、不保密的：出成一句话 + 一排选项按钮（设计规范 7.2「它问我」）。 */
 export function isChoice(c: CardContent): boolean {
   const qs = c.问题 ?? []

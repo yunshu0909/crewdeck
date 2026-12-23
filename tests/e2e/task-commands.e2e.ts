@@ -53,12 +53,12 @@ async function open(label: string) {
 async function capture(state: string) {
   if (!evidence && !['long', 'cut'].includes(state)) return
   const { page, app } = run
-  for (const width of [1100, 860]) {
+  for (const width of [1100, 904]) {
     await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0]!.setSize(w, 700), width)
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
-      const name = [state, colorScheme === 'dark' ? '深色' : '浅色', width === 860 ? '最小窗' : '标准窗'].join('-')
+      const name = [state, colorScheme === 'dark' ? '深色' : '浅色', width === 904 ? '最小窗' : '标准窗'].join('-')
       if (evidence) await page.screenshot({ path: path.join(evidence, name + '.png'), animations: 'disabled' })
       const metrics = await page.evaluate(() => {
         const selectors = ['.tray','.t-head','.st-tag','.t-name','.t-kind','.t-meta','.progress-panel','.progress-head','.tl-box','.tl-item','.command-meter','.command-actions button','.command-confirm','.command-output','.command-note','.command-note b']
@@ -84,8 +84,8 @@ async function capture(state: string) {
         expect(metrics['.st-tag']).toMatchObject({ size: '11.5px', weight: '600', pad: '1.5px 8px' })
         expect(await page.locator('.t-name').evaluate(el => el.scrollWidth > el.clientWidth && el.clientWidth >= 81)).toBe(true)
         await expect(page.locator('.t-meta')).toHaveCSS('font-variant-numeric', 'tabular-nums')
-        if (width === 860) await expect(page.locator('.t-meta')).toHaveText(/1277 \/ 1702 项/)
-        if (width === 860) await expect(page.locator('.t-time')).toBeHidden()
+        if (width === 904) await expect(page.locator('.t-meta')).toHaveText(/1277 \/ 1702 项/)
+        if (width === 904) await expect(page.locator('.t-time')).toBeHidden()
       }
     }
   }

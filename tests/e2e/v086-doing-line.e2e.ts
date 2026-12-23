@@ -30,7 +30,7 @@ async function say(page: Page, text: string) {
 
 test('E1 窄窗口 + 几十行 heredoc 写长文件名：那一行最多两行、不露脚本正文，原始记录里是全文', async () => {
   const { page, app } = await setup()
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(860, 640))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(904, 640))
   await say(page, '写脚本')
   const typing = page.locator('.typing')
   await expect(typing).toContainText('写 空间')
@@ -53,7 +53,7 @@ test('E1 窄窗口 + 几十行 heredoc 写长文件名：那一行最多两行�
 
 test('E2 一步做完停一会儿再开下一步：对话写「刚跑完…（已经 N 秒）」，侧栏只留件数和耗时', async () => {
   const { page, app } = await setup()
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(860, 640))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(904, 640))
   await say(page, '两步')
   const typing = page.locator('.typing')
   await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')

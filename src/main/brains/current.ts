@@ -56,6 +56,36 @@ export function employeeIdentity(dir: string): string {
   return employeeIdentityOf(dir)
 }
 
+/** 部门记的身份（#147）：不带卷号，重启后卷号变了也还是同一个文件夹。读不出就是 undefined，不猜。 */
+export function folderMark(dir: string): string | undefined {
+  try {
+    const stat = fs.lstatSync(dir, { bigint: true })
+    return stat.isDirectory() ? `${stat.ino}:${stat.birthtimeNs}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 只看不动：往外发之前认准现在用的是谁。下面的 currentBrain 碰到旧记录、没补完的会顺手改写，问一句不该有这种动静。
+ * 说不准（读不出、认不得、不是这个文件夹的、换到一半）返回 undefined；「自动」是 Crewdeck 替他回落的，不是老板点的。
+ */
+export function peekBrain(state: string, dir: string, cfg: EmployeeConfig): { 脑: BrainId; 自动: boolean } | undefined {
+  const file = fileOf(state, dir)
+  let o: SavedBrain | undefined
+  try {
+    o = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedBrain
+  } catch (err) {
+    const never = (err as NodeJS.ErrnoException).code === 'ENOENT' && !(cfg.旧ZCode ?? []).includes('主脑')
+    return never ? { 脑: cfg.主脑, 自动: false } : undefined
+  }
+  const saved = BRAIN_IDS.find(b => b === o?.脑)
+  if (!o || !saved || o.切换设置) return undefined
+  const his = typeof o.默认入口员工 === 'string' ? o.默认入口员工 === employeeIdentityOf(dir) : !olderThanFolder(file, dir)
+  const 自动 = o.自动回落 === true
+  return his && !(自动 && cfg.主脑 !== saved) ? { 脑: saved, 自动 } : undefined
+}
+
 /** 旧版兼容用：以前只有不在名单里的 DeepSeek 选择才记身份。 */
 export function defaultDeepSeekIdentity(dir: string, _cfg: EmployeeConfig): string | undefined {
   return employeeIdentityOf(dir)
@@ -82,11 +112,8 @@ export function currentBrainInfo(state: string, dir: string, cfg: EmployeeConfig
     // 没换过，或者读不出来
   }
   if (!o || typeof o !== 'object') return legacyMain ? fallback(true) : { 脑: cfg.主脑, 说明ZCode: false }
-  // 记的是别的不在名单里的旧值：照旧删状态，回落到员工.json 的主脑。
-  if (o.脑 !== 'zcode' && !BRAIN_IDS.some((b) => b === o.脑)) {
-    fs.rmSync(file, { force: true })
-    return legacyMain ? fallback(true) : { 脑: cfg.主脑, 说明ZCode: false }
-  }
+  // 记的是别的不在名单里的旧值：回落到员工.json 的主脑，记下是自动回落的（往外发之前要认得出不是老板点的）。
+  if (o.脑 !== 'zcode' && !BRAIN_IDS.some((b) => b === o.脑)) return fallback(legacyMain)
   // 新记录都带员工文件夹身份：同一个文件夹才认，同名换人不继承；旧记录比文件夹还早就是前任的。
   const hasIdentity = typeof o.默认入口员工 === 'string'
   if (hasIdentity ? o.默认入口员工 !== identity : olderThanFolder(file, dir)) {

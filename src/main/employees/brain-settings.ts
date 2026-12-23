@@ -101,6 +101,26 @@ export function readBrainSettings(dir: string): BrainSettings {
   return out
 }
 
+/** 往外发之前用的严格核对：这个大脑选了什么说不准（读不出、是个链接、写了认不得的项）就算坏了。
+ *  平时说话不用它：那边认不得的项照旧当没选，不能因为这个让员工发不了话。 */
+export function brainChoiceUnclear(dir: string, brain: BrainId): boolean {
+  const file = path.join(dir, SETTINGS_FILE)
+  try {
+    if (!fs.lstatSync(file).isFile()) return true
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return true
+    const mine = (raw as Record<string, unknown>)[brain]
+    if (mine === undefined) return false
+    if (!mine || typeof mine !== 'object' || Array.isArray(mine)) return true
+    return (['模型', '思考'] as const).some(key => {
+      const v = (mine as Record<string, unknown>)[key]
+      return v !== undefined && (typeof v !== 'string' || !ok(brain, key, v))
+    })
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
 /** 设置文件本身读不出/形状不对：返回给人看的原因；没有就是好的。
  *  读坏时不能当成「没写、照官方默认」——那会把第三方选择悄悄抹掉。 */
 export function brainSettingsProblem(dir: string): string | undefined {

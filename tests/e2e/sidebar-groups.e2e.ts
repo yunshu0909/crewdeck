@@ -69,7 +69,8 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await say(page, '研发员工', '进度慢')
   await expect(page.locator('.typing')).toBeVisible()
   const side = page.locator('.side')
-  await expect(side.locator('.side-top button, .pv')).toHaveCount(0)
+  await expect(side.locator('.pv')).toHaveCount(0)
+  await expect(side.locator('.side-top button')).toHaveText('搜索⌘K') // #147：顶上只多这一个搜索框
   await expect(side.locator('.chief')).toHaveText('总管')
   await expect(side.locator('.side-foot')).not.toContainText('Crewdeck')
   await expect(side.locator('h2')).toHaveText(['等你的2', '在忙1', '待命2'])
@@ -174,7 +175,7 @@ test('窄窗口与长名单，长名字和长事名不会挤掉标签，深色�
   deliveries(place.root, name, ['核对新版本的安装步骤和更新记录'.repeat(6)])
   run = await launch({ ...place, theme: 'dark' })
   const { page, app } = run
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(860, 640))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(904, 640))
   await page.emulateMedia({ colorScheme: 'dark' })
   await expect(page.locator('.row')).toHaveCount(32)
   await capture(page, '深色窄窗口')

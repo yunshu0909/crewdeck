@@ -1,6 +1,7 @@
 import type { KeyAction, KeyRow, KeyRequest } from './api-keys'
 // 主进程和页面共用的约定。只放数据的样子，不放逻辑。
 
+import type { DeptAction, DeptAsk, DeptDraft, DeptReply, DeptState } from './departments'
 import type { TurnOutcome } from './outcome'
 import type { 名册结果, 关于信息, 用量查询, 用量页 } from './usage'
 import type { 额度卡, 额度预览, 额度脑 } from './quota'
@@ -537,6 +538,12 @@ export interface CrewdeckApi {
   list(): Promise<EmployeeSummary[]>
   /** 侧栏拖出来的员工先后：ids 是拖完后的整份名册（总管在最前）；返回照新顺序排好的名册。 */
   setEmployeeOrder(ids: string[]): Promise<EmployeeSummary[]>
+  /** 部门（#147）：读、做一个动作、让总管先分（问清发给谁 → 发 → 停）。 */
+  departments(): Promise<DeptState>
+  departmentsAct(action: DeptAction): Promise<DeptReply>
+  departmentsAsk(): Promise<DeptAsk>
+  departmentsDraft(token: string): Promise<DeptDraft>
+  departmentsStop(): Promise<void>
   profileHelpers(id: string): Promise<HelperProfile>
   profileContext(id: string): Promise<ProfileContext>
   detail(id: string, seq?: number): Promise<EmployeeDetail>

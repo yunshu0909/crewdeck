@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import type { CloneCloseResult, EmployeeSummary } from '../../shared/types'
-import { Avatar } from './Avatar'
+import type { CloneCloseResult } from '../../shared/types'
 
 type CloseQuestion = Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
 
@@ -17,49 +16,13 @@ export function closeQuestionChanged(fresh: CloseQuestion, seen: CloseQuestion):
   return (freshBusy && (!seenBusy || fresh.状态 !== seen.状态)) || stuckCount(fresh) !== stuckCount(seen)
 }
 
-// 盖上来的几样：找员工（7.6）、看交接要点。点外面、按 Esc 关上。
+// 盖上来的几样：看交接要点、关分身。点外面、按 Esc 关上。
 
 export function Sheet(props: { label: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
       <div className={`sheet${props.wide ? ' wide' : ''}`} role="dialog" aria-label={props.label}>
         {props.children}
-      </div>
-    </div>
-  )
-}
-
-export function Finder(props: { emps: EmployeeSummary[]; onPick: (id: string) => void; onClose: () => void }) {
-  const [q, setQ] = useState('')
-  const box = useRef<HTMLInputElement>(null)
-  useEffect(() => box.current?.focus(), [])
-  const hits = props.emps.filter((e) => e.名字.toLowerCase().includes(q.trim().toLowerCase()))
-  return (
-    <div className="scrim clear" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
-      <div className="search" role="dialog" aria-label="找员工">
-        <input
-          ref={box}
-          aria-label="找员工"
-          placeholder="找员工…"
-          autoComplete="off"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && hits[0]) props.onPick(hits[0].id)
-          }}
-        />
-        <div className="hits">
-          {hits.map((e) => (
-            <button type="button" key={e.id} className={`row${e.分身 ? ' clone-hit' : ''}`} onClick={() => props.onPick(e.id)} data-hit={e.id}>
-              <Avatar e={e} size={e.分身 ? 'sm' : 'md'} />
-              <span className="txt">
-                <span className="name">{e.名字}</span>
-                <span className="pv">{e.头衔}</span>
-              </span>
-            </button>
-          ))}
-          {!hits.length && <div className="note pad">没有叫这个的员工</div>}
-        </div>
       </div>
     </div>
   )

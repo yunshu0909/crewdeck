@@ -316,7 +316,7 @@ function useProfileSheet(props: Parameters<typeof useAnchoredSheet>[0]) {
   useLayoutEffect(() => {
     // 点过说明文字或两个按钮都禁用时，键盘焦点可能已经回到窗口。
     const key = (e: KeyboardEvent) => {
-      if (e.isComposing) return
+      if (e.isComposing || sheet.current?.closest('[inert]')) return // 被盖住时不抢上面的按键
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()

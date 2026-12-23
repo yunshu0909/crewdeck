@@ -2,7 +2,14 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { bossTodoClassName, type DraftSummary, type EmployeeSummary, type SidebarAction, type SidebarInfo, type UnseenState } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
-import { actionsFor, agoText, doingLine, rowStatus, shortDuration, useSidebarInfo, waitingFor, workload } from './sidebarModel'
+import type { DeptDesk } from './departments/desk'
+import { DeptMenu, type MenuAt } from './departments/DeptMenu'
+import { Ghost } from './departments/DeptPage'
+import { DeptRail, DeptToast, Left } from './departments/DeptRail'
+import { Lens } from './departments/icons'
+import type { DeptMove } from '../../shared/departments'
+import { deptOf, dropAt, NONE, ownerOf, type Box } from './departments/model'
+import { actionsFor, agoText, doingLine, rowStatus, shortDuration, waitingFor, workload } from './sidebarModel'
 
 /** 在忙的时长：只到分钟（刚开始 / N 分 / N 小时 / N 天），满 2 小时变橙；半分钟刷新一次就够。 */
 function BusyTime({ work }: { work: ReturnType<typeof workload> }) {
@@ -59,16 +66,21 @@ export function Sidebar(props: {
   drafts?: DraftSummary[]
   /** 没看的会话（谁、新来几轮、最后一条新回复几时）：进「等你的」，总管的挂在顶上总管行；点开就消失。 */
   unseen?: UnseenState
-  /** 测试注入侧栏明细快照（未传时走实时 IPC 订阅）。 */
-  sidebarInfo?: Record<string, SidebarInfo>
+  /** 侧栏明细快照：主界面取一份，侧栏和搜索共用。 */
+  sidebarInfo: Record<string, SidebarInfo>
+  desk: DeptDesk
+  onFind: () => void
   /** 拖完一行：把它插到第 to 位（to 是拖之前在列表里的落点，0 是第一个员工上面）再松手。 */
   onReorder?: (id: string, to: number, group: string[]) => void
 }) {
   const drafts = props.drafts ?? []
   const chief = props.emps.find((e) => e.总管)
   const rest = props.emps.filter((e) => !e.总管 && !e.分身)
-  const liveInfo = useSidebarInfo(props.emps)
-  const info = props.sidebarInfo ?? liveInfo
+  const info = props.sidebarInfo
+  const { desk } = props
+  const { tab, see } = desk.view
+  // 右边开着部门那一页：名单里不亮谁，免得以为还在跟他说话
+  const sel = desk.page ? undefined : props.sel
   const actions = actionsFor(props.emps, info, drafts)
   const waiting = waitingFor(props.emps, props.unseen, actions)
   const [folded, setFolded] = useState<string[]>([])
@@ -78,8 +90,10 @@ export function Sidebar(props: {
   const owner = props.emps.find(c => c.id === props.sel)?.分身?.本人
   useEffect(() => {
     if (owner) setFolded(ids => ids.includes(owner) ? ids.filter(id => id !== owner) : ids)
-  }, [props.sel, owner])
-  const families = rest.map(e => {
+  }, [props.sel, owner, see.n])
+  // 选了部门，在忙和待命只留这个部门的人；「等你的」不跟着变
+  const shown = rest.filter(e => desk.shows(e.id))
+  const families = shown.map(e => {
     const clones = props.emps.filter(c => c.分身?.本人 === e.id)
     const busy = [e, ...clones].some(c => workload(c).count > 0)
     return { e, clones, busy }
@@ -89,11 +103,20 @@ export function Sidebar(props: {
   // 提示线是列表里的一条绝对定位细线，跟着滚动；松手永远按最后一帧同一个落点算，不按松手时的旧坐标重算。
   const side = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const press = useRef<{ id: string; pid: number; y: number; moved: boolean; el: HTMLElement } | undefined>(undefined)
+  const column = useRef<HTMLDivElement>(null)
+  // 换了部门从头看起；搜到的、按数字键去的人要在名单里看得见
+  useEffect(() => { if (list.current) list.current.scrollTop = 0 }, [tab])
+  useEffect(() => {
+    if (see.id) list.current?.querySelector(`.row[data-emp="${CSS.escape(see.id)}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [see.n, see.id])
+  const [menu, setMenu] = useState<MenuAt>()
+  const press = useRef<{ id: string; who?: DeptMove; pid: number; x: number; y: number; moved: boolean; el: HTMLElement } | undefined>(undefined)
   const last = useRef({ x: 0, y: 0 })
   const swallow = useRef<string | undefined>(undefined)
   const [drag, setDrag] = useState<{ id: string }>()
-  const [drop, setDrop] = useState<{ over: number; top: number }>()
+  const [drop, setDrop] = useState<{ over: number; top: number } | { dept: string }>()
+  // 跟着指针走的那个人：只有分了部门、能拖到别处时才画
+  const [at, setAt] = useState<{ x: number; y: number }>()
   const inside = (x: number, y: number): boolean => {
     const r = side.current?.getBoundingClientRect()
     return !!r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
@@ -137,17 +160,31 @@ export function Sidebar(props: {
     const shown = Math.max(lr.top + 1, Math.min(edge, lr.bottom - 3))
     return { over, top: shown - lr.top + el.scrollTop }
   }
+  // 这会儿松手算什么：换部门、排先后，还是不算（预览和松手都问它）
+  const meaning = (x: number, y: number) => {
+    const p = press.current
+    if (!p || !side.current || !column.current) return undefined
+    const rail = side.current.querySelector<HTMLElement>('.rail-mid')
+    const box = (el: Element): Box => el.getBoundingClientRect()
+    return dropAt(x, y, {
+      side: box(side.current), column: box(column.current), now: deptOf(desk.view.state, p.id),
+      ...(rail ? { rail: box(rail) } : {}),
+      tabs: rail ? [...rail.querySelectorAll<HTMLElement>('[data-tab]')].map(el => ({ id: el.dataset.tab!, box: box(el) })) : []
+    })
+  }
   // 每一帧照指针现在的纵坐标、现在的滚动位置重算一次；滚轮滚动、按住不动也会跟上
   const refreshDrop = () => {
-    if (!inside(last.current.x, last.current.y)) return setDrop(undefined)
+    const what = meaning(last.current.x, last.current.y)
+    if (!what) return setDrop(undefined)
+    if ('部门' in what) return setDrop((cur) => (cur && 'dept' in cur && cur.dept === what.部门 ? cur : { dept: what.部门 }))
     const next = spotAt(last.current.y)
-    setDrop((cur) => (cur && cur.over === next.over && cur.top === next.top ? cur : next))
+    setDrop((cur) => (cur && 'over' in cur && cur.over === next.over && cur.top === next.top ? cur : next))
   }
   const onDown = (e: ReactPointerEvent<HTMLElement>, id: string) => {
     if (e.button !== 0 || !props.onReorder) return
     swallow.current = undefined // 新的一次按下：上一次拖动留下的「吞一次点击」不再算数
     last.current = { x: e.clientX, y: e.clientY }
-    press.current = { id, pid: e.pointerId, y: e.clientY, moved: false, el: e.currentTarget }
+    press.current = { id, who: desk.who(id), pid: e.pointerId, x: e.clientX, y: e.clientY, moved: false, el: e.currentTarget }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const onMove = (e: ReactPointerEvent<HTMLElement>) => {
@@ -155,24 +192,29 @@ export function Sidebar(props: {
     if (!p || p.pid !== e.pointerId) return
     last.current = { x: e.clientX, y: e.clientY }
     if (!p.moved) {
-      if (Math.abs(e.clientY - p.y) < 4) return
+      // 有部门那条时横着也能拖出去
+      if ((desk.rail ? Math.hypot(e.clientX - p.x, e.clientY - p.y) : Math.abs(e.clientY - p.y)) < 4) return
       p.moved = true
       setDrag({ id: p.id })
     }
+    if (desk.rail) setAt(last.current)
     refreshDrop()
   }
   const endDrag = (e: ReactPointerEvent<HTMLElement>, commit: boolean) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
+    const what = meaning(e.clientX, e.clientY)
     const over = spotAt(e.clientY).over
     const group = p.el.closest('section')
     press.current = undefined
     if (p.el.hasPointerCapture(e.pointerId)) p.el.releasePointerCapture(e.pointerId)
     setDrag(undefined)
     setDrop(undefined)
+    setAt(undefined)
     if (!p.moved) return
     // 拖到侧栏外面（右边对话区、窗口外）松手算取消；拖到总管身上算插到列表最上面，总管还是第一
-    if (commit && group && inside(e.clientX, e.clientY)) {
+    if (commit && what && '部门' in what) void desk.move(p.who, what.部门)
+    else if (commit && group && what) {
       const ids = Array.from(group.querySelectorAll<HTMLElement>('.employee-family > .row'), row => row.dataset.emp!)
       props.onReorder?.(p.id, over, ids)
     }
@@ -191,6 +233,7 @@ export function Sidebar(props: {
       if (p.el.hasPointerCapture(p.pid)) p.el.releasePointerCapture(p.pid)
       setDrag(undefined)
       setDrop(undefined)
+      setAt(undefined)
       if (p.moved) swallow.current = p.id
     }
     window.addEventListener('keydown', onKey, { capture: true })
@@ -202,11 +245,13 @@ export function Sidebar(props: {
     if (!dragging) return
     let raf = 0
     const tick = () => {
-      const el = list.current
-      // 指针已经横着移出侧栏（要取消）：别再自动滚名单
-      if (el && inside(last.current.x, last.current.y)) {
+      // 指针在哪一块就只滚哪一块；已经横着移出侧栏（要取消）就都不滚
+      const { x, y } = last.current
+      const rail = side.current?.querySelector<HTMLElement>('.rail-mid')
+      const el = rail && column.current && x < column.current.getBoundingClientRect().left ? rail : list.current
+      if (el && inside(x, y)) {
         const r = el.getBoundingClientRect()
-        const d = last.current.y < r.top + 24 ? -8 : last.current.y > r.bottom - 24 ? 8 : 0
+        const d = y < r.top + 24 ? -8 : y > r.bottom - 24 ? 8 : 0
         if (d) el.scrollTop += d
       }
       refreshDrop()
@@ -221,12 +266,13 @@ export function Sidebar(props: {
       press.current = undefined
       setDrag(undefined)
       setDrop(undefined)
+      setAt(undefined)
     }
   })
   // 从折叠钮按下的这一次：哪怕在钮外面松手，浏览器把点击发给员工行，也不算选人
   const fromFold = useRef(false)
   const rowCls = (e: EmployeeSummary) =>
-    `row emp${e.id === props.sel ? ' sel' : ''}${drag?.id === e.id ? ' dragging' : ''}`
+    `row emp${e.id === sel ? ' sel' : ''}${drag?.id === e.id ? ' dragging' : ''}`
   // 出错停住、设置有问题：名字后面浅红底的字。下面名单不挂未读红数字（#114：红数字只在「等你的」和顶上总管行）。
   const errTag = (e: EmployeeSummary) => {
     const status = rowStatus(e)
@@ -260,6 +306,18 @@ export function Sidebar(props: {
         </span>
       </>
     )
+  }
+
+  // 在人身上点右键：换到哪个部门。分身换的是本人
+  const askDept = (ev: { preventDefault: () => void; clientX: number; clientY: number }, who: EmployeeSummary) => {
+    const e = rest.find(x => x.id === ownerOf(who))
+    if (!desk.rail || !e) return
+    ev.preventDefault()
+    const now = deptOf(desk.view.state, e.id)
+    const person = desk.who(e.id)
+    setMenu({ x: ev.clientX, y: ev.clientY, title: `${e.名字} 换到`, items: desk.tabs.filter(t => t.id !== NONE).map(t => ({
+      label: t.名字, ...(t.id === now ? { note: '现在在这' } : {}), run: () => void desk.move(person, t.id)
+    })) })
   }
 
   function renderFamily({ e, clones }: typeof families[number]) {
@@ -296,7 +354,7 @@ export function Sidebar(props: {
     ) : undefined
     const two = !!(doingLine(e) || e.头衔?.trim())
     return (
-      <div className="employee-family" key={e.id}>
+      <div className="employee-family" key={e.id} onContextMenu={(ev) => askDept(ev, e)}>
         <div
           role="button"
           tabIndex={0}
@@ -339,22 +397,40 @@ export function Sidebar(props: {
     )
   }
 
+  const chiefBadge = chief && (errTag(chief) ?? (props.unseen?.名单.includes(chief.id) && <Badge n={props.unseen.数目[chief.id] ?? 1} />))
+  const addChief = !chief && props.onAddChief && (
+    <button type="button" className={desk.rail ? undefined : 'textbtn'} onClick={props.onAddChief} disabled={props.addingChief} title="把总管叫回来">
+      + 总管
+    </button>
+  )
   return (
     <nav className="side" aria-label="员工" ref={side}>
-      <div className="side-top" />
-      {chief && (
+      <div className="side-top">
+        <button type="button" className="find-btn" aria-label="搜索" title="搜员工、部门、在做的事  ⌘K" onClick={props.onFind}><Lens />搜索<em>⌘K</em></button>
+      </div>
+      {chief && !desk.rail && (
         <div className="chief-bar">
-          <button type="button" className={`chief one emp${chief.id === props.sel ? ' sel' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
+          <button type="button" className={`chief one emp${chief.id === sel ? ' sel' : ''}`} onClick={() => props.onSelect(chief.id)} data-emp={chief.id}>
             <Avatar e={chief} state={rowStatus(chief).av} />
             <span className="row-text"><span className="row-l1"><span className="name">{chief.名字}</span>
-              {errTag(chief) ?? (props.unseen?.名单.includes(chief.id) && <Badge n={props.unseen.数目[chief.id] ?? 1} />)}
+              {chiefBadge}
             </span></span>
           </button>
           <div className="chief-sep" />
         </div>
       )}
+      <div className="side-cols">
+      {desk.rail && (
+        <DeptRail desk={desk} onMenu={setMenu} target={drop && 'dept' in drop ? drop.dept : undefined} onSettings={props.onSettings}
+          chief={chief ? (
+            <button type="button" className={`rail-chief emp${chief.id === sel ? ' on' : ''}`} data-emp={chief.id} aria-label={chief.名字} title={chief.名字} onClick={() => props.onSelect(chief.id)}>
+              <Avatar e={chief} state={rowStatus(chief).av} />{chiefBadge}
+            </button>
+          ) : addChief} />
+      )}
+      <div className="side-main" ref={column}>
       <div className="list" ref={list}>
-        {drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
+        {drop && 'top' in drop && <div className="drop-line" style={{ top: drop.top }} aria-hidden="true" />}
         {/* 等你的（#114）：上面要你拍板的白卡，细线下面回了话没看的会话（最新在上）。都不出选中底，选中只亮下面名单 */}
         <section aria-label="等你的">
           {actions.length + waiting.length ? (
@@ -362,7 +438,7 @@ export function Sidebar(props: {
               <h2>等你的<span>{actions.length + waiting.length}</span></h2>
               {actions.map((a, i) => (
                 <button type="button" className="todo-row" data-long-page={a.longPage || undefined}
-                  key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onClick={() => props.onAction(a.employee.id, a)}>
+                  key={`${a.employee.id}:${a.label}:${i}`} title={a.text} onContextMenu={(ev) => askDept(ev, a.employee)} onClick={() => props.onAction(a.employee.id, a)}>
                   <Avatar e={a.employee} />
                   <span className="todo-main">
                     <span className="todo-top">
@@ -375,7 +451,7 @@ export function Sidebar(props: {
               ))}
               {actions.length > 0 && waiting.length > 0 && <div className="wait-sep" />}
               {(moreWaiting ? waiting : waiting.slice(0, WAIT_SHOWN)).map(w => (
-                <button type="button" className="wait-row" data-wait={w.employee.id} key={w.employee.id} title={w.employee.名字}
+                <button type="button" className="wait-row" data-wait={w.employee.id} key={w.employee.id} title={w.employee.名字} onContextMenu={(ev) => askDept(ev, w.employee)}
                   onClick={() => props.onSelect(w.employee.id)}>
                   <Avatar e={w.employee} />
                   <Name e={w.employee} />
@@ -396,6 +472,12 @@ export function Sidebar(props: {
             <div className="todo-empty">等你的<span>没有</span></div>
           )}
         </section>
+        {tab && (
+          <div className="dept-head">{desk.nameOf(tab)}<span>{shown.length} 人</span>
+            {tab !== NONE && <button type="button" onClick={() => desk.openEdit(tab)}>改部门{desk.kept(tab) && <Left />}</button>}
+          </div>
+        )}
+        {tab && !families.length && <div className="nobody">这个部门还没有人。</div>}
         {['在忙', '待命'].map(label => {
           const group = families.filter(f => f.busy === (label === '在忙'))
           return group.length > 0 && (
@@ -406,21 +488,29 @@ export function Sidebar(props: {
           )
         })}
       </div>
+      <DeptToast desk={desk} />
       <SidebarReleaseUpdate />
-      <div className="side-foot">
-        <span className="foot-left">
-          {!chief && props.onAddChief && (
-            <button type="button" className="textbtn" onClick={props.onAddChief} disabled={props.addingChief} title="把总管叫回来">
-              + 总管
-            </button>
-          )}
-          {props.onSettings && (
-            <button type="button" className="textbtn" onClick={props.onSettings}>
-              设置
-            </button>
-          )}
-        </span>
       </div>
+      </div>
+      {!desk.rail && (
+        <div className="side-foot">
+          <span className="foot-left">
+            {addChief}
+            {props.onSettings && (
+              <button type="button" className="textbtn" onClick={props.onSettings}>
+                设置
+              </button>
+            )}
+          </span>
+          {rest.length > 0 && (
+            <button type="button" className="textbtn" onClick={() => void desk.first()}>
+              分部门{(desk.kept('plan') || desk.kept('new')) && <Left />}
+            </button>
+          )}
+        </div>
+      )}
+      {at && drag && rest.filter(e => e.id === drag.id).map(e => <Ghost key={e.id} e={e} x={at.x} y={at.y} />)}
+      {menu && <DeptMenu at={menu} onClose={() => setMenu(undefined)} />}
     </nav>
   )
 }
