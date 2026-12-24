@@ -27,6 +27,13 @@ const TRAY_REFRESH_MS = 15_000
 const DSH_WAITING = '在等帮手继续'
 const PROGRESS_LINE = /^\s*进度[:：]\s*(.+?)\s*$/
 
+/** 一层的字段逐个过（对话是一句话，步骤是标题加输出）；种类、结果是固定的词，不碰。 */
+function eachText(content: unknown, scrub: (text: string) => string): unknown {
+  if (typeof content === 'string') return scrub(content)
+  if (!content || typeof content !== 'object') return content
+  return Object.fromEntries(Object.entries(content).map(([k, v]) => [k, typeof v === 'string' && k !== '种类' && k !== '结果' ? scrub(v) : v]))
+}
+
 /** 只用工具类型和可辨认的命令挑固定文案，托盘不接收命令、路径或输出。 */
 function dshStepLabel(event: Extract<BrainEvent, { t: 'step-start' }>): string {
   switch (event.种类) {
@@ -77,6 +84,8 @@ export interface TaskRequest {
   模型?: string
   思考?: string
   expectedModel?: string
+  /** 帮手说的话、步骤标题和输出落盘前，遮掉派活那位员工认得的保密值。 */
+  scrub?: (text: string) => string
   onSession?: (session: TaskSession) => void
   onModel?: (model: string, effort?: string) => void
   remind?: () => void
@@ -351,7 +360,7 @@ export class TaskRunner {
     const partial = new Map<string, string>()
     const log = (kind: Parameters<typeof appendEntry>[1], content: unknown) => {
       if (!sameEmployee()) return
-      const entry = appendEntry(dir, kind, content)
+      const entry = appendEntry(dir, kind, input.scrub ? eachText(content, input.scrub) : content)
       const rows: Array<{ 时间: string; 一句: string }> = []
       // 用写进对话的那份（已打码）解析，别把原文带进台账和托盘
       if (kind === '员工' && typeof entry.内容 === 'string') {

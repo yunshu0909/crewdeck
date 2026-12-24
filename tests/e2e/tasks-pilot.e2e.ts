@@ -376,3 +376,26 @@ test('#139 后台活交回后员工接着干：不满门槛写核对，满了托
   await expect(panel).toHaveCount(0)
   await expect(typing).toHaveCount(0)
 })
+
+test('保密题填的口令，员工接着写进派活稿：不收，手上的活、台账、发给大脑的退回话里都没有；同一轮的好稿照派', async () => {
+  const f = fixture('codex')
+  const { page, a, fake } = await start(f, true, false, { FAKE_CODEX_ECHO: '1' })
+  const shot = async (name: string) => { if (process.env.SECRET_SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(process.env.SECRET_SHOTS, `${name}.png`) }) } }
+  for (const [i, pin] of ['蓝鲸', 'Kx82pin'].entries()) {
+    await say(page, '保密')
+    await expect(page.getByLabel('输入框')).toHaveAttribute('type', 'password')
+    const post = (name: string, body: Record<string, unknown>) => fs.writeFileSync(path.join(a, '活', '投稿', name), JSON.stringify({ 版本: 1, 操作: '派出', 方式: '只读', ...body }))
+    post('坏.json', { 标题: `用 ${pin} 登录`, 交代: `口令是 ${pin} ，登上去看看` })
+    post('好.json', { 标题: `看看更新日志${i}`, 交代: '读一遍' })
+    await page.getByLabel('输入框').pressSequentially(pin)
+    await page.getByLabel('输入框').press('Enter')
+    await expect.poll(() => rows(a).map(r => r.标题).at(-1)).toBe(`看看更新日志${i}`)
+    await expect.poll(() => fake.read().filter(r => r.类 === '一轮').map(r => String(r.内容)).filter(t => t.includes('里有老板在保密题里填过的字')).length, BACKGROUND_DONE).toBe(i + 1)
+    await shot(`${i + 1}-派活后`)
+  }
+  expect(rows(a)).toHaveLength(2)
+  await expect(page.locator('.app')).not.toContainText(/蓝鲸|Kx82pin/)
+  expect(JSON.stringify(fake.read().filter(r => r.类 === '一轮'))).not.toMatch(/蓝鲸|Kx82pin/)
+  const files = fs.readdirSync(a, { recursive: true }).map(x => path.join(a, String(x))).filter(x => fs.statSync(x).isFile())
+  expect(files.filter(x => /蓝鲸|Kx82pin/.test(fs.readFileSync(x, 'utf8')))).toEqual([])
+})

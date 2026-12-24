@@ -72,6 +72,11 @@ export class ModelCatalog {
     return this.entries[brain]?.模型
   }
 
+  /** 哪家报过这个模型名或思考等级。 */
+  has(name: string): boolean {
+    return Object.values(this.entries).some((e) => e.模型.some((m) => m.id === name || m.思考.includes(name)))
+  }
+
   /** 大脑报的信息：DeepSeek 目录还没加载完的不算。 */
   noteInfo(info: BrainInfo): void {
     if (!info.供应商) noteLoginStatus(info.脑, info.登录)

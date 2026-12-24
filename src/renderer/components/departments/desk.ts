@@ -1,6 +1,6 @@
 import { deptNameProblem, samePerson, type DeptAction, type DeptMove, type DeptPerson, type DeptReply, type DeptState } from '../../../shared/departments'
 import type { CrewdeckApi, EmployeeSummary } from '../../../shared/types'
-import { deptOf, deptTabs, NONE, ownerOf } from './model'
+import { deptOf, deptTabs, NONE } from './model'
 
 // 部门这一块的窗口端（#147）：选中了哪个部门、右边那一页填到哪、底下那句提示。不依赖 React，能直接测。
 // 没弄完的每样各留一份，只在这次打开窗口里；记的是「改了什么」，不是整份名单，名册变了照最新的画。
@@ -136,17 +136,10 @@ export class DeptDesk {
     this.set({ tab })
   }
 
-  /** 要去看某个人：右边那页让开；他不在现在这个部门就回「全部」。分身按本人，总管不算。 */
-  reveal(id: string, list = this.emps, see = false) {
+  /** 要去看某个人：右边那页让开。部门不跟着换，只有老板自己换才换，不然回一圈话得一次次点回来。 */
+  reveal(id: string, see = false) {
     this.leave()
-    const e = list.find(x => x.id === id)
-    if (e && !e.总管) this.follow(ownerOf(e))
     this.set({ see: { id: see ? id : '', n: this.view.see.n + 1 } })
-  }
-
-  /** 右边换成了这个人（比如他的分身做完关了）：名单里没有他就回「全部」，填着的那页不动。 */
-  follow(owner: string) {
-    if (!this.shows(owner)) this.set({ tab: '' })
   }
 
   /* ── 右边那一页 ── */

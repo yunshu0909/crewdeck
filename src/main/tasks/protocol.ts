@@ -1,11 +1,14 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { maskKeys } from '../api-keys/mask'
 import { redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { BrainId } from '../../shared/types'
 import { pickName } from './pick-name'
 import { resolveHelper } from '../helpers/roster'
 import { viewablePage } from './pages'
+import { leakedField, type DraftGuard } from './leaks'
 
 const BRAINS: readonly BrainId[] = ['claude', 'codex', 'dsh', 'agy']
 
@@ -144,8 +147,49 @@ export function clearPosts(dir: string): void {
   }
 }
 
+/** 收过的稿里还留着老板答过的保密值：当场删，不等下一轮清。不带的照旧留着。 */
+export function dropLeaks(dir: string, guard: DraftGuard): void {
+  let names: string[] = []
+  try { names = postNames(dir) } catch { /* 收件夹打不开，没东西可删 */ }
+  for (const name of names) {
+    try {
+      const p = safePath(dir, `${POSTS}/${name}`)
+      const found = fs.lstatSync(p).isFile() && leaking(name, fs.readFileSync(p, 'utf8'), guard)
+      if (found) fs.rmSync(p, { force: true })
+    } catch { /* 读不了：下一轮照旧清 */ }
+  }
+}
+
+/** 帮手的结案里带着的，换成遮过的那份，不删：台账没写进去时，结果只剩这里有。 */
+export function maskVerdict(dir: string, guard: DraftGuard, uuid: string): void {
+  try {
+    const p = safePath(dir, verdictFile(uuid))
+    if (!fs.lstatSync(p).isFile()) return
+    const raw = fs.readFileSync(p, 'utf8')
+    if (!leaking('', raw, guard)) return
+    let safe: string
+    try { safe = JSON.stringify(JSON.parse(raw, (_key, v: unknown) => typeof v === 'string' ? guard.clean(v) : v), null, 2) } catch { safe = guard.clean(raw) }
+    const tmp = safePath(dir, `活/${uuid}/.结案-${crypto.randomUUID()}.tmp`)
+    try {
+      fs.writeFileSync(tmp, safe, { mode: 0o600, flag: 'wx' })
+      fs.renameSync(tmp, p)
+    } finally {
+      fs.rmSync(tmp, { force: true })
+    }
+  } catch { /* 没写结案，或这会儿写不进去：留着原样，不弄丢结果 */ }
+}
+
+/** 口令可能是转义着写的，解开再看一遍；写坏了解不开就只看原文。 */
+function leaking(name: string, raw: string, guard: DraftGuard): boolean {
+  const said = [name, raw]
+  try { JSON.parse(raw, (_key, v: unknown) => { if (typeof v === 'string') said.push(v); return v }) } catch { /* 只看原文 */ }
+  // 稿和结案这时都用完了，遮掉、删掉不耽误干活，所以提到工作目录的也算
+  const text = said.join('\n')
+  return guard.clean(text) !== maskKeys(text)
+}
+
 /** 一轮的稿件不设份数上限（老板 2026-12-07 定）：每份都限 32 KiB、单份校验、同轮重复只收一份，下轮清掉；老板不在时自己派几次由台账那道管。 */
-export function readPosts(dir: string, ownerDir = dir, scrub?: (s: string) => string): Submission[] {
+export function readPosts(dir: string, ownerDir = dir, scrub?: (s: string) => string, guard?: DraftGuard): Submission[] {
   const files = postNames(dir)
   const out: Submission[] = []
   const seen = new Set<string>()
@@ -154,12 +198,17 @@ export function readPosts(dir: string, ownerDir = dir, scrub?: (s: string) => st
     let intent: { 操作: '做完'; 编号: number } | undefined
     try {
       const value = readDraft(dir, path.join(POSTS, file), false)
-      if (typeof value.标题 === 'string' && value.标题.trim()) title = redact(value.标题.trim().slice(0, 80))
+      if (typeof value.标题 === 'string' && value.标题.trim()) title = redact((guard?.clean(value.标题.trim()) ?? value.标题.trim()).slice(0, 80))
       // 做完稿本身没校验过时，也记下它想收哪件：同轮跟着的「已交代」要靠它配套
       if (value.操作 === '做完' && Number.isSafeInteger(value.编号) && (value.编号 as number) > 0) {
         intent = { 操作: '做完', 编号: value.编号 as number }
       }
       if (value.版本 !== 1) throw new Error('稿件版本须为 1')
+      const leaked = guard && leakedField(value, guard)
+      if (leaked) {
+        if (value.操作 === '接着说') title = `给编号 ${Number(value.编号)} 的「接着说」`
+        throw new Error(`「${leaked}」里有老板在保密题里填过的字，这份没接，稿件已删。换个说法重投；真要用到它，请老板存成密钥，写 $变量名`)
+      }
       const draft = draftOf(value, ownerDir, scrub)
       const fingerprint = JSON.stringify(draft)
       if (seen.has(fingerprint)) continue

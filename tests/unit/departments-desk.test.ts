@@ -65,21 +65,19 @@ test('规-01 规-04 分身跟本人；都归好了「没分部门」消失，正
   expect(desk.view.tab).toBe('')
 })
 
-test('动-02 去看别的部门的人回全部；本部门的、总管、自己换部门不回', async () => {
+test('去看谁都不换部门：别的部门的人、分身、总管、刚开的分身；自己点左边才换', async () => {
   const id = await build('写作', '甲')
+  for (const who of ['甲', '甲-2', '总管', '乙', '乙-2']) {
+    desk.reveal(who)
+    expect(desk.view.tab, who).toBe(id)
+  }
+  expect(desk.shows('乙')).toBe(false)
+  desk.pick('')
   desk.reveal('甲')
-  expect(desk.view.tab).toBe(id)
-  desk.reveal('甲-2')
-  expect(desk.view.tab).toBe(id)
-  desk.reveal('总管')
-  expect(desk.view.tab).toBe(id)
-  desk.reveal('乙')
   expect(desk.view.tab).toBe('')
-  desk.pick(id)
-  expect(desk.view.tab).toBe(id)
-  // 刚开的分身、刚招的人：照刚拿到的名册认
-  desk.reveal('乙-2', [...desk.emps, emp('乙-2', { 分身: { 本人: '乙', 编号: 2 } })])
-  expect(desk.view.tab).toBe('')
+  desk.pick(NONE)
+  desk.reveal('甲')
+  expect(desk.view.tab).toBe(NONE)
 })
 
 test('动-04 没弄完走开：填的都在，提示和小点都能找回；没填东西的不留', async () => {
@@ -227,7 +225,7 @@ test('改名撤销了，开着的那页跟着变回去；自己正改着名的�
   expect(desk.rail).toBe(false)
 })
 
-test('按下以后这个文件夹换了人：松手不落到新人身上；分身关了回到本人，看得见他', async () => {
+test('按下以后这个文件夹换了人：松手不落到新人身上', async () => {
   const a = await build('写作', '甲')
   const held = desk.who('丁')
   fs.renameSync(path.join(place.root, '员工', '丁'), path.join(place.root, '旧丁'))
@@ -236,13 +234,6 @@ test('按下以后这个文件夹换了人：松手不落到新人身上；分�
   await desk.move(held, a)
   expect(home('丁')).toBe(NONE)
   expect(desk.view.tips.话).toMatchObject({ 话: expect.stringContaining('丁') })
-  desk.openNew()
-  desk.editPage({ 名字: '填着' })
-  desk.follow('甲')
-  expect(desk.view.tab).toBe(a)
-  desk.follow('乙')
-  expect(desk.view.tab).toBe('')
-  expect(desk.page).toMatchObject({ 名字: '填着' })
 })
 
 test('动-01 总管先分：改名、挪人、漏的单列；没放人的那行不建；能撤销', async () => {

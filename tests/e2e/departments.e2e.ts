@@ -165,7 +165,7 @@ test('改-01 没分成能再试、自己建；总管换成 Codex 先问；总管
   await shot(page, '09-总管不在自己建')
 })
 
-test('改-02 点部门只看这个部门；去看别部门的人回全部；快捷键照整份名单', async () => {
+test('改-02 点部门只看这个部门；按 ⌘ 数字去看别部门的人，部门不动；快捷键照整份名单', async () => {
   const o = office()
   openClone(o, readEmployee('视频剪辑师', path.join(o.root, '员工', '视频剪辑师')))
   L = await launch({ root: o.root, state: o.state, env: o.env })
@@ -181,13 +181,68 @@ test('改-02 点部门只看这个部门；去看别部门的人回全部；快�
   await shot(page, '10-选了部门')
   await page.keyboard.press('Meta+3')
   await expect(page.locator('.pill-name')).toHaveText(order[1]!) // 第 1 个是总管（留-07）
-  const inside = o.people.find(p => p[0] === order[1])![2] === '视频内容'
-  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', String(!inside))
+  // 停在他不在的部门按，部门不跟着换
+  const away = o.people.find(p => p[0] === order[1])![2] === '设计' ? '钱' : '设计'
+  await tab(page, away).click()
+  await page.keyboard.press('Meta+2')
+  await page.keyboard.press('Meta+3')
+  await expect(page.locator('.pill-name')).toHaveText(order[1]!)
+  await expect(tab(page, away)).toHaveAttribute('aria-pressed', 'true')
   // 总管不算换人：不把部门换掉
   await tab(page, '钱').click()
   await page.locator('.rail-chief').click()
   await expect(page.locator('.pill-name')).toHaveText('总管')
   await expect(tab(page, '钱')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('停在一个部门里转一圈回话：点「等你的」里别部门的人，部门和名单都不动', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await tab(page, '视频内容').click()
+  await page.locator('.row[data-emp="视频剪辑师"]').click()
+  const mine = await names(page)
+  expect(mine).toHaveLength(3)
+  const others = ['读书参谋', '机票价格研究员']
+  await page.evaluate(async who => { for (const id of who) await window.crewdeck.send(id, '你好') }, others)
+  const waits = page.locator('.wait-row')
+  await expect(waits).toHaveCount(2, { timeout: 20_000 }) // 「等你的」照旧列所有部门的人
+  await shot(page, '01-停在视频内容-两个别部门的人在等')
+  for (const [i, who] of others.entries()) {
+    await page.locator(`.wait-row[data-wait="${who}"]`).click()
+    await expect(page.locator('.pill-name')).toHaveText(who)
+    await expect(waits).toHaveCount(1 - i)
+    await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
+    expect(await names(page)).toEqual(mine)
+    await expect(page.locator('.list .row.sel')).toHaveCount(0) // 他不在这个部门，名单里不亮谁
+    await shot(page, `0${i + 2}-点了${who}`)
+  }
+  // 回完接着找自己部门的人，直接点得到
+  await page.locator('.row[data-emp="AI视频讲解员"]').click()
+  await expect(page.locator('.pill-name')).toHaveText('AI视频讲解员')
+  await expect(page.locator('.row[data-emp="AI视频讲解员"]')).toHaveClass(/ sel/)
+  await shot(page, '04-回到自己部门的人')
+})
+
+test('别部门的分身关掉：回到本人，部门不动，正填着的新部门那一页也不动', async () => {
+  const o = office()
+  const clone = openClone(o, readEmployee('思考搭档', path.join(o.root, '员工', '思考搭档')))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await tab(page, '视频内容').click()
+  await page.evaluate(id => window.crewdeck.send(id, '你好'), clone.id)
+  await page.locator(`.wait-row[data-wait="${clone.id}"]`).click({ timeout: 20_000 })
+  await expect(page.locator('.pill-name')).toHaveText('思考搭档 · 2')
+  await page.getByRole('button', { name: '＋部门' }).click()
+  await page.keyboard.type('先写着')
+  await page.evaluate(id => window.crewdeck.closeClone(id, 'now'), clone.id)
+  await expect(page.locator('.pill-name')).toHaveText('思考搭档')
+  await expect(page.locator('.dept-cover')).toBeVisible()
+  await expect(page.locator('.dept-cover input').first()).toHaveValue('先写着')
+  await page.keyboard.press('Escape')
+  await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('改-05 拖过去换部门、右键换、部门里排先后、部门换先后；半路取消不算', async () => {
@@ -303,7 +358,7 @@ test('改-03 搜索：点框或 ⌘K，部门、人、分身、在做的事；�
   await page.keyboard.press('Enter')
   await expect(box).toHaveCount(0)
   await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
-  // 搜到别部门的人：回全部，名单里看得见；分身搜得到，收着的也展开
+  // 分身搜得到，收着的也展开
   await page.locator('.employee-family').filter({ hasText: '视频剪辑师' }).getByRole('button', { name: '收起分身' }).click()
   await page.keyboard.press('Meta+k')
   await page.keyboard.type('· 2')
@@ -314,8 +369,15 @@ test('改-03 搜索：点框或 ⌘K，部门、人、分身、在做的事；�
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Enter')
+  // 搜到别部门的人：打开他的对话，部门不动
   await expect(page.locator('.pill-name')).toHaveText('目标官')
-  await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', 'true')
+  await expect(tab(page, '视频内容')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.row[data-emp="目标官"]')).toHaveCount(0)
+  // 回到「全部」再搜：名单里看得见他
+  await tab(page, '全部').click()
+  await page.keyboard.press('Meta+k')
+  await page.keyboard.type('目标')
+  await page.keyboard.press('Enter')
   await expect(page.locator('.row[data-emp="目标官"]')).toBeInViewport()
   // 2a 2c 找不到：接在没发的话后面
   await page.locator('.rail-chief').click()

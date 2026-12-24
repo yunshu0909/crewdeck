@@ -484,7 +484,7 @@ function start(keys: ApiKeys): void {
         console.error(`[crewdeck] 派活回执没存下：${(err as Error).message}`)
       }
     },
-    scrub: (employee, text, mode) => scrubHooks.f?.(employee, text, mode) ?? text,
+    scrub: (employee, text, mode) => scrubHooks.f?.(employee, text, mode) ?? text, knownModel: name => modelCatalog.has(name),
     changed: ({ employee, brain }) => {
       if (tasksEnabled(brain)) {
         const { 件数, 在做 } = tasks.summary(employee)

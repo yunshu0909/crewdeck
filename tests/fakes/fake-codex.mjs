@@ -338,7 +338,7 @@ function runTurn(turnId, text) {
     })
     return
   }
-  if (text.includes('保密')) {
+  if (text.includes('保密') && !text.startsWith('【Crewdeck 内部轮】')) {
     ask('item/tool/requestUserInput', { threadId, turnId, itemId: 'q2', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'pin', header: '口令', question: '输入口令', isOther: true, isSecret: true, options: [{ label: '用旧的', description: '沿用上次那个' }] }] }, (r) => {
       const told = String(Object.values(r?.answers ?? {})[0]?.answers?.[0] ?? '').split('补充：').pop()
       say(turnId, process.env.FAKE_CODEX_ECHO === '1' ? `好，口令是 ${told} ，记住了` : `收到 ${Object.keys(r?.answers ?? {}).join(',')}`)

@@ -18,7 +18,8 @@ import { childInstructions } from './instructions'
 import {
   applyDraft, nextNumber, finishRecord, interruptForRestart, isOpen, needsEmployee, noteProgress, noteStage, readBook, restartReplyLabel, retireZCode, stuckSince, writeBook, type TaskBook, type TaskRecord
 } from './ledger'
-import { clearPosts, clearVerdict, POSTS, readPosts, readVerdict, type CommandDraft } from './protocol'
+import { carries, cleanFor, guardFor, type ScrubHooks, type ScrubMode } from './leaks'
+import { clearPosts, clearVerdict, dropLeaks, maskVerdict, POSTS, readPosts, readVerdict, type CommandDraft } from './protocol'
 import type { TaskRunner } from './runner'
 import { dispatchAccess, type TaskTarget } from './target'
 export type { TaskTarget } from './target'
@@ -100,15 +101,13 @@ function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRe
   return attempt?.尝试于 === reminder.attemptAt ? attempt : undefined
 }
 
-interface Hooks {
+interface Hooks extends ScrubHooks {
   peerAccess?: (employee: string) => PeerAccess | { 变化: string[] } | undefined
   commandEnv?: (target: TaskTarget) => NodeJS.ProcessEnv
   commandNote?: (target: TaskTarget, row: CommandRecord) => void
   wake: (target: TaskTarget) => void
   mark: (target: TaskTarget, text: string) => void
   changed?: (target: TaskTarget) => void
-  /** 用这位员工认得的保密值再打一遍码（问话题面要进台账）。 */
-  scrub?: (employee: string, text: string, mode?: 'reference' | '原话') => string
 }
 
 export class TaskScheduler {
@@ -119,6 +118,9 @@ export class TaskScheduler {
   private closing = false
 
   constructor(private runner: Pick<TaskRunner, 'run' | 'stop' | 'ready'> & Partial<Pick<TaskRunner, 'releaseOf' | 'recover' | 'cleaning'>>, private hooks: Hooks) {}
+
+  private readonly clean = (target: TaskTarget, text: string, mode?: ScrubMode) => cleanFor(this.hooks, target, text, mode)
+  private readonly guard = (target: TaskTarget) => guardFor(this.hooks, target)
 
   private live(ref: EmployeeTasks): boolean {
     return this.employees.get(ref.target.employee) === ref && employeeIdentity(ref.target.dir) === ref.identity
@@ -369,11 +371,8 @@ export class TaskScheduler {
     const reportedBefore = new Map(ref.book.活.map((task) => [task.UUID, task.交代于]))
     try {
       // 投稿在兜底汇报之前读：这轮有同件的「做完」稿时，好知道哪些已交代要跟着它一起判
-      const { dir, methodDir, ownerId, employee } = ref.target
-      const posts = outcome.normal && turn.writable ? readPosts(dir, methodDir, text => {
-        const safe = this.hooks.scrub?.(employee, text, '原话') ?? text
-        return ownerId ? this.hooks.scrub?.(ownerId, safe, '原话') ?? safe : safe
-      }) : []
+      const posts = outcome.normal && turn.writable
+        ? readPosts(ref.target.dir, ref.target.methodDir, text => this.clean(ref.target, text, '原话'), this.guard(ref.target)) : []
       const pendingBefore = new Set(ref.book.活.filter((task) => task.未交代).map((task) => task.编号))
       const deliveredNow = this.deliver(turn, outcome)
       followUp = deliveredNow.followUp
@@ -419,15 +418,13 @@ export class TaskScheduler {
           errors.push(redact(`「${name}」没标成已交代：同一轮的「做完」没成功，先补做完再交代`))
           continue
         }
-        if ((draft.操作 === '等老板定' || draft.操作 === '进度') && draft.内容) draft.内容 = this.hooks.scrub?.(ref.target.employee, draft.内容) ?? draft.内容
+        if ((draft.操作 === '等老板定' || draft.操作 === '进度') && draft.内容) draft.内容 = this.clean(ref.target, draft.内容)
         if (draft.操作 === '做完') {
           const n = draft.编号
-          // 结果是要进托盘的话，照旧先过这位员工认得的保密值
-          draft = { ...draft, 结果: this.hooks.scrub?.(ref.target.employee, draft.结果) ?? draft.结果 }
+          draft = { ...draft, 结果: this.clean(ref.target, draft.结果) } // 要进托盘，先过保密值
           // 验收页路径里带保密值的，不落盘、不存改坏的路径：退回让他换个文件名
           if (draft.验收页) {
-            const scrubbed = this.hooks.scrub?.(ref.target.employee, draft.验收页, 'reference') ?? draft.验收页
-            if (scrubbed !== draft.验收页) {
+            if (carries(draft.验收页, this.guard(ref.target)) || maskKeys(draft.验收页, 'reference') !== draft.验收页) {
               const name = ref.book.活.find((t) => t.编号 === n)?.标题 ?? `编号 ${n} 的活`
               errors.push(redact(`「${name}」没标成做完：验收页路径里像有保密值，换个文件名再投`))
               continue
@@ -519,6 +516,7 @@ export class TaskScheduler {
         }
       })
       if (errors.length) {
+        errors.forEach((error, i) => { errors[i] = this.clean(ref.target, error) }) // 标题、文件名里也可能有
         if (ref.book.已纠正) for (const error of errors) this.hooks.mark(ref.target, error)
         else {
           this.edit(ref, (book) => { book.已纠正 = true })
@@ -528,6 +526,7 @@ export class TaskScheduler {
     } catch {
       for (const error of errors.length ? errors : ['后台活的台账暂时存不下']) this.hooks.mark(ref.target, error)
     } finally {
+      dropLeaks(ref.target.dir, this.guard(ref.target))
       // 同一条公开汇报可以有几件做完的活，按这一轮实际交代的件数交给通知。
       if (outcome.normal) {
         turn.completedReports = ref.book.活
@@ -792,12 +791,12 @@ export class TaskScheduler {
   }
 
   private launchCommand(ref: EmployeeTasks, draft: CommandDraft) {
-    const { employee, dir, work } = ref.target
+    const { dir, work } = ref.target
     const 目录 = draft.目录 ?? work
     if (!目录) throw new Error('找不到员工的工作目录，请写上目录')
-    const scrub = (s: string) => this.hooks.scrub?.(employee, s) ?? maskKeys(s)
-    const same = (s: string) => (this.hooks.scrub?.(employee, s, '原话') ?? maskKeys(s)) === s
-    if (!same(draft.命令) || !same(目录)) {
+    const scrub = (s: string) => this.clean(ref.target, s)
+    // 老板答过的保密值收稿时已经挡了，这里再管重跑旧命令
+    if ([draft.命令, 目录].some(s => maskKeys(s) !== s || carries(s, this.guard(ref.target)))) {
       throw new Error('命令或目录含保密值，请改用 $变量名')
     }
     const env = () => {
@@ -891,10 +890,7 @@ export class TaskScheduler {
       const resuming = queued.等联网 === '续接'
       const brain = queued.大脑 ?? (resuming ? queued.会话?.brain ?? queued.实际大脑 : undefined)
       const methodDir = target.methodDir ?? target.dir
-      let brief = readFixedBrief(methodDir)
-      if (brief && this.hooks.scrub) {
-        for (const who of [target.employee, target.ownerId]) if (who) brief = this.hooks.scrub(who, brief, '原话')
-      }
+      const raw = readFixedBrief(methodDir), brief = raw && this.clean(target, raw, '原话')
       update((t) => {
         started(t)
         t.状态 = '在做'
@@ -908,7 +904,7 @@ export class TaskScheduler {
       let pendingModel: Pick<TaskRecord, '实际模型' | '实际思考'> | undefined
       const request = (resume: TaskRecord['会话'], prompt: string) => this.runner.run({
         employee: target.employee, uuid, reviewed: fallback?.reviewed,
-        prompt, resume, ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(brain ? { brain } : {}),
+        prompt, resume, scrub: text => this.clean(target, text), ...(queued.目录 ? { cwd: queued.目录 } : {}), ...(brain ? { brain } : {}),
         expectedModel: resuming ? queued.续接模型 : undefined,
         ...(queued.模型 ? { 模型: queued.模型, ...(queued.思考 ? { 思考: queued.思考 } : {}) } : {}),
         onSession: session => {
@@ -969,7 +965,10 @@ export class TaskScheduler {
             delete task.未交代
             task.已交给 = task.子轮
           }
-        } else if (verdict) finishRecord(task, verdict.结案, verdict.内容, false, undefined, { 结果: verdict.结果, 验收页: verdict.验收页 })
+        } else if (verdict) { // 帮手可能从文件里读到老板答过的保密值，自己写进结案
+          const { 结果, 验收页 } = verdict, page = 验收页 && !carries(验收页, this.guard(target)) ? 验收页 : undefined
+          finishRecord(task, verdict.结案, this.clean(target, verdict.内容), false, undefined, { 结果: 结果 && this.clean(target, 结果), 验收页: page })
+        }
         else if (result?.normal && result.outcome.结果 === '做完了') finishRecord(task, '做完', result.text || '请核对子活档案', true)
         else if (result?.normal && result.outcome.结果 === '问了你') finishRecord(task, '等员工回答', result.text || '请核对题面', true)
         else finishRecord(task, '卡住', result?.outcome.一句 || '子活没正常收尾', true)
@@ -993,6 +992,7 @@ export class TaskScheduler {
         }
       }
     } finally {
+      maskVerdict(target.dir, this.guard(target), uuid)
       if (fallback && !ref.book.活.some(t => t.顺序 === queued.顺序 && t.状态 === '排队')) ref.pendingReview?.delete(queued.顺序)
       await (released ?? this.runner.releaseOf?.(uuid))
     }

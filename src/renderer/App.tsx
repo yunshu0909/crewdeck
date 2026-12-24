@@ -51,9 +51,9 @@ export function App() {
   const chiefId = useRef<string | undefined>(undefined)
   const desk = useDepartments(emps) // 部门（#147）：选中哪个、右边那一页
   const sidebarInfo = useSidebarInfo(emps)
-  // 所有「去看某个人」都走这里：右边那页让开，他不在现在这个部门就回「全部」。list 是刚拿到的新名册
-  const go = useCallback((id: string | undefined, list?: EmployeeSummary[], see?: boolean) => {
-    if (id) desk.reveal(id, list, see)
+  // 所有「去看某个人」都走这里：右边那页让开，左边选着的部门不动
+  const go = useCallback((id: string | undefined, see?: boolean) => {
+    if (id) desk.reveal(id, see)
     setSel(id)
   }, [desk])
   // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
@@ -355,12 +355,12 @@ export function App() {
   // 选一位员工：侧栏点、⌘1～⌘9、找员工回车都走这一条（重读名册：设定在外面被改了马上看得到）
   const selectEmp = (id: string, see?: boolean) => {
     setNotice(undefined)
-    go(id, undefined, see)
+    go(id, see)
     void refreshList().catch(() => undefined)
   }
   closedClone.current = (id, owner) => {
     setEmps((list) => list.filter((e) => e.id !== id))
-    if (sel === id) { setSel(owner); desk.follow(owner) }
+    if (sel === id) setSel(owner)
     if (cloneClose?.id === id) {
       setCloneClose(undefined)
       setOverlay((current) => current === 'close-clone' ? undefined : current)
@@ -375,7 +375,7 @@ export function App() {
       focusClone.current = opened.id
       setEmps(opened.员工)
       setPanel(false)
-      go(opened.id, opened.员工)
+      go(opened.id)
     } catch (err) {
       setError(errText(err))
     } finally {
@@ -639,7 +639,7 @@ export function App() {
     try {
       const list = await api.removeEmployee(id, clones)
       setEmps(list)
-      go(list.find((e) => e.总管)?.id ?? list[0]?.id, list)
+      go(list.find((e) => e.总管)?.id ?? list[0]?.id)
       setPanel(false)
       setOverlay(undefined)
       bumpBox(id)
@@ -673,7 +673,7 @@ export function App() {
         })
       }
       setEmps(list)
-      go(list.find((e) => e.总管)?.id ?? list[0]?.id, list)
+      go(list.find((e) => e.总管)?.id ?? list[0]?.id)
       setError(undefined)
     } catch (e) {
       setError(errText(e))
@@ -762,7 +762,7 @@ export function App() {
                     api.createDemo().then(
                       (list) => {
                         setEmps(list)
-                        go(list[0]?.id, list)
+                        go(list[0]?.id)
                       },
                       (e) => setError(errText(e))
                     )

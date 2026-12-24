@@ -31,7 +31,7 @@ export const groups = {
     /^(main\/tasks\/progress\.ts|renderer\/components\/ProgressTray\.tsx)$/),
   tasks: group('task-commands tasks-cleanup tasks-pilot stuck-cards dsh-task-progress progress-tray fixed-brief peer-access v0812-codex-lock',
     /^(tasks?-|no-task|post-cap|internal-turn|v0102-|v097-dispatch)/,
-    /^main\/tasks\/(enabled|instructions|models|pages|protocol|silence|target)\.ts$/),
+    /^main\/tasks\/(enabled|instructions|leaks|models|pages|protocol|silence|target)\.ts$/),
   routines: group('v082-routine v086-chief-back routine-third-party', /^v082-routine/, /^main\/routines\/parse\.ts$/),
   brain: group('brain brain-wait brain-chat brain-chat-quota brain-popup brain-refresh brain-seg-grid default-deepseek drop-zcode switch model-switch-context model-version v0101-model-lists v0101-model-lists-fix v08-panel v087-claude-model-name v088-dsh-providers provider-context',
     /^(brain-settings|brain-wait|current-brain|drop-zcode|handoff|model-|switch|v0101-|continuity-|work-continuity)/,

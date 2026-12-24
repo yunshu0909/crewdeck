@@ -441,3 +441,24 @@ it('自动续接发现面板模型改变，不把原会话交给别的模型', a
     .rejects.toThrow('模型已经换了')
   expect(make).not.toHaveBeenCalled()
 })
+
+it('帮手把派活那位员工认得的口令说出来：对话、进度、交回的话都遮掉，存的是遮过的那份', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { place, dir, request } = setup('claude')
+  const { TaskRunner } = await getRunner() ?? {}
+  const brain = new FakeBrain()
+  const lane = new TaskRunner!(place, () => brain, { snapshot: () => [] })
+  lanes.push(lane)
+  const input = { ...request(), scrub: (text: string) => text.replaceAll('蓝鲸', MASK) }
+  const run = lane.run(input)
+  await until(() => brain.sent)
+  brain.emit({ t: 'step-start', itemId: '步', 种类: '命令', 标题: 'login 蓝鲸' })
+  brain.emit({ t: 'step-end', itemId: '步', 种类: '命令', 标题: 'login 蓝鲸', 结果: '成功', 输出: '蓝鲸 登录成功' })
+  brain.emit({ t: 'say', itemId: '话', text: '进度：用蓝鲸登上去了\n口令是蓝鲸' })
+  brain.finish()
+  expect((await run)?.text).toContain(`口令是${MASK}`)
+  const saved = JSON.stringify(readLog(path.join(dir, '活', input.uuid)).entries)
+  expect(saved).toContain(`login ${MASK}`)
+  expect(saved).toContain(`用${MASK}登上去了`)
+  expect(saved).not.toContain('蓝鲸')
+})
