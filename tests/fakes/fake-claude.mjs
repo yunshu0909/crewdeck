@@ -80,7 +80,15 @@ const settings = projectDefaults ? { model: nativeModel, effortLevel: 'high', mo
   : userDefaults ? { model: nativeModel, effortLevel: 'xhigh', modelSettings: { opus: { effortLevel: 'xhigh' } } } : {}
 let model = arg('--model') ?? nativeModel
 // FAKE_CLAUDE_REPORT_MODEL：init 和 assistant 消息里报这个实际模型名；--model / set_model 和记录里的「模型」仍用简称。
-const reportModel = () => process.env.FAKE_CLAUDE_REPORT_MODEL ?? model
+const reportModel = () => swappedTo ?? process.env.FAKE_CLAUDE_REPORT_MODEL ?? model
+// FAKE_CLAUDE_SWAP='A>B,B>C'：话里带「触发拦截」时，照真机发一条 model_refusal_fallback，按顺序换一档，之后都报新的那个；
+// 带「小帮手被拦」发 scope=local 的（这段对话的模型不变）。换模型（set_model）或重起进程后回到自己选的。
+let swappedTo
+const swaps = (process.env.FAKE_CLAUDE_SWAP ?? '').split(',').filter(Boolean).map((x) => x.split('>'))
+const noteSwap = ([from, to], scope) => out({
+  type: 'system', subtype: 'model_refusal_fallback', trigger: 'refusal', direction: 'retry', scope,
+  original_model: from, fallback_model: to, request_id: null, api_refusal_category: 'frontier_llm', content: 'fake', uuid: crypto.randomUUID(), session_id: session
+})
 let flagEffort = arg('--effort')
 const effort = () => {
   if (flagEffort === null) return projectDefaults || userDefaults ? 'medium' : 'default'
@@ -322,6 +330,12 @@ function runTurn(text) {
       return
     }
   }
+  if (text.includes('小帮手被拦') && swaps[0]) noteSwap(swaps[0], 'local')
+  if (text.includes('触发拦截') && swaps.length) {
+    const step = swaps.shift()
+    swappedTo = step[1]
+    noteSwap(step, 'session')
+  }
   if (process.env.FAKE_TASK_PILOT === '1' && pilot(text)) return
   if (text.includes('退出')) {
     speak('我先说半句……')
@@ -497,6 +511,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         out({ type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: 'effort rejected' } })
         return
       }
+      if (m.request.subtype === 'set_model') swappedTo = undefined
       if (m.request.subtype === 'set_model') model = m.request.model === 'default' ? 'claude-fake' : m.request.model
       else flagEffort = m.request.settings.effortLevel
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {} } })

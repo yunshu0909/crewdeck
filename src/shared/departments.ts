@@ -39,6 +39,8 @@ export interface DeptReply {
   换人?: string[]
   /** 建好的那个部门。 */
   新的?: string
+  /** 这次真的改了存档：才有得撤销。 */
+  写了?: true
   现在: DeptState
 }
 /** 让总管代分之前：发给谁。能代分时带一个确认号，发之前再核一次。 */

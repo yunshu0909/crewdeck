@@ -1,10 +1,11 @@
 import { currentPage } from '../memory/long-page'
 import { deliveryReceipt, deliveryStatus } from '../../shared/choice'
+import { chats, currentChat } from '../../shared/new-chat'
 import { BRAIN_NAMES, type LogEntry } from '../../shared/types'
-import { readLog } from '../conversation/log'
+import { readWhole } from '../conversation/log'
 import { redact } from '../conversation/redact'
 import { readInside } from '../employees/writer'
-import { isOpen, readBook, type TaskRecord } from '../tasks/ledger'
+import { isOpen, readBook, settledAt, type TaskRecord } from '../tasks/ledger'
 import { handoffProgress } from '../tasks/progress'
 import { handoffPrompt, SECTIONS, validHandoffDraft } from './prompt'
 import { portableOf, type HandoffOptions } from './build'
@@ -21,9 +22,10 @@ function latestProgress(dir: string, task: TaskRecord): NonNullable<TaskRecord['
     .slice(-3)
 }
 
-function snapshot(dir: string) {
+/** since：现在这段对话什么时候新开的，之前了结的活不带。 */
+function snapshot(dir: string, since = '') {
   try {
-    const tasks = readBook(dir).活
+    const tasks = readBook(dir).活.filter((t) => (settledAt(t) ?? since) >= since)
     const active = tasks.filter((t) => isOpen(t) || !!t.等老板定 || (!t.交代于 && t.状态 === '卡住' && t.未交代 === true))
     const closed = tasks.filter((t) => !active.includes(t)).sort((a, b) => (b.结束 ?? '').localeCompare(a.结束 ?? '')).slice(0, 8)
     const data = (t: TaskRecord) => ({
@@ -43,7 +45,8 @@ function snapshot(dir: string) {
   }
 }
 
-function switchEntries(entries: LogEntry[]) {
+function switchEntries(all: LogEntry[]) {
+  const entries = currentChat(all) // 新开过对话：前面那段（连同更早的交接）不带
   const at = entries.findLastIndex((e) => e.类 === '标记' && (e.交接起点 !== undefined ||
     (typeof e.内容 === 'string' && /^换成了 /.test(e.内容))))
   const boundary = entries[at]
@@ -80,7 +83,7 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
   const { scrub = redact } = options
   const portable = portableOf(o.dir, o.root)
   const prepare = (text: string) => scrub(portable(text))
-  const all = readLog(o.dir).entries.slice(0, o.upTo)
+  const all = readWhole(o.dir).slice(0, o.upTo)
   const segment = switchEntries(all)
   const entries = segment.entries
   const talk = entries.filter(delivered)
@@ -97,7 +100,7 @@ export function prepareSwitchHandoff(o: HandoffOptions, options: { scrub?: (text
   } catch {
     // 已被移动或替换。当前对话与台账仍可交接。
   }
-  const tasks = snapshot(o.dir)
+  const tasks = snapshot(o.dir, chats(all).从)
   const ledger = prepare(tasks
     ? JSON.stringify({ 手上的活: tasks.active, 最近结束: tasks.closed })
     : '台账暂时读不到，件数和进度都还需要核对。')

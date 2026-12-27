@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { readFileLines } from '../lines'
 import type { Attachment, EntryKind, LogEntry, MessageChoice } from '../../shared/types'
+import { isChatMark } from '../../shared/new-chat'
 import { appendInside, safePath } from '../employees/writer'
 import { maskedValues, redactDeep, redactLike } from './redact'
 
@@ -10,11 +11,16 @@ import { maskedValues, redactDeep, redactLike } from './redact'
 
 const SEG = /^(\d{4,})\.jsonl$/
 
-function segments(dir: string): string[] {
+/** 一份都没有是空；有却读不出：给了 errors 就记进去，没给就报错，不当成没有。 */
+function segments(dir: string, errors?: string[]): string[] {
   let names: fs.Dirent[]
   try {
     names = fs.readdirSync(path.join(dir, '对话'), { withFileTypes: true })
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
+    const text = `对话文件夹读不出：${(err as Error).message}`
+    if (!errors) throw new Error(text, { cause: err })
+    errors.push(text)
     return []
   }
   return names
@@ -53,21 +59,56 @@ function readSegment(dir: string, name: string): { entries: LogEntry[]; bad: num
   return { entries, bad }
 }
 
-export function lastSeq(dir: string): number {
-  const segs = segments(dir)
-  for (let i = segs.length - 1; i >= 0; i--) {
-    const { entries } = readSegment(dir, segs[i]!)
-    let max = 0
-    for (const e of entries) if (e.序号 > max) max = e.序号
-    if (max) return max
-  }
-  return 0
+interface Position { 序号: number; 份: string; 大小: number; 夹: string }
+/** 每份对话写到第几条、在哪份文件：读成过、写成过就记下。 */
+const known = new Map<string, Position>()
+
+const sizeOf = (dir: string, seg: string) => fs.statSync(path.join(dir, '对话', seg), { throwIfNoEntry: false })?.size ?? 0
+
+/** 「对话」文件夹还是不是原来那个。 */
+function folderOf(dir: string): string {
+  const st = fs.statSync(path.join(dir, '对话'), { bigint: true, throwIfNoEntry: false })
+  return st ? `${st.dev}:${st.ino}` : ''
 }
 
-function currentSegment(dir: string): string {
-  const segs = segments(dir)
-  return segs.length ? segs[segs.length - 1]! : segName(1)
+const nextSeg = (份: string) => segName(Number(SEG.exec(份)![1]) + 1)
+
+/** 记住的还作不作数：文件夹还是那个、后面没有新的一份、那份文件一个字节没变。夹里多个无关文件不碍事。 */
+const still = (dir: string, at: Position): boolean => folderOf(dir) === at.夹 &&
+  !fs.statSync(path.join(dir, '对话', nextSeg(at.份)), { throwIfNoEntry: false }) && sizeOf(dir, at.份) === at.大小
+
+function remember(dir: string, 序号: number, 份: string): void {
+  known.delete(dir)
+  try {
+    known.set(dir, { 序号, 份, 大小: sizeOf(dir, 份), 夹: folderOf(dir) })
+  } catch { /* 这次记不住，下次照常读 */ }
 }
+
+/**
+ * 写到第几条、该写进哪份。读不出时用记住的，还作数才用。
+ * 没记住、或者变过（换了同名的文件夹、改名用过又改回来），就报错，不拿更早的那份顶上：接着写会把编号写重、把话记错段。
+ */
+function position(dir: string): Pick<Position, '序号' | '份'> {
+  try {
+    const segs = segments(dir)
+    let max = 0
+    for (let i = segs.length - 1; i >= 0 && !max; i--) {
+      const { entries, error } = readSegment(dir, segs[i]!)
+      if (error) throw new Error(error)
+      max = entries.at(-1)?.序号 ?? 0
+    }
+    const 份 = segs.at(-1) ?? segName(1)
+    remember(dir, max, 份)
+    return { 序号: max, 份 }
+  } catch (err) {
+    const at = known.get(dir)
+    if (at && still(dir, at)) return at
+    throw err
+  }
+}
+
+/** 最后一条的序号；不知道就报错。 */
+export const lastSeq = (dir: string): number => position(dir).序号
 
 /** 追加一条；写之前打码。返回存下的那条（已打码）。 */
 export function appendEntry(
@@ -75,8 +116,9 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 额度用完?: LogEntry['额度用完']; 交付依据?: LogEntry['交付依据']; 分身开场?: true; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
+  extra: { 额度用完?: LogEntry['额度用完']; 交付依据?: LogEntry['交付依据']; 分身开场?: true; 分段?: LogEntry['分段']; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
 ): LogEntry {
+  const at = position(dir)
   const safeContent = redactDeep(content)
   const rawText = typeof content === 'string' ? content : ''
   const safeText = typeof safeContent === 'string' ? safeContent : ''
@@ -90,13 +132,14 @@ export function appendEntry(
       }))
     : undefined
   const entry: LogEntry = {
-    序号: lastSeq(dir) + 1,
+    序号: at.序号 + 1,
     时间: now.toISOString(),
     类: kind,
     内容: safeContent,
     ...(extra.额度用完 ? { 额度用完: extra.额度用完 } : {}),
     ...(extra.交付依据 ? { 交付依据: extra.交付依据 } : {}),
     ...(extra.分身开场 ? { 分身开场: true } : {}),
+    ...(extra.分段 !== undefined ? { 分段: extra.分段 } : {}),
     ...(extra.外部模型 ? { 外部模型: true } : {}),
     ...(extra.交接起点 !== undefined ? { 交接起点: extra.交接起点 } : {}),
     ...(extra.附件?.length ? { 附件: redactDeep(extra.附件) as Attachment[] } : {}),
@@ -108,30 +151,26 @@ export function appendEntry(
     ...(extra.原文 ? { 原文: redactDeep(extra.原文) as string } : {}),
     ...(extra.答题 !== undefined ? { 答题: extra.答题 } : {})
   }
-  appendInside(dir, path.join('对话', currentSegment(dir)), JSON.stringify(entry) + '\n', { alreadyRedacted: true })
+  appendInside(dir, path.join('对话', at.份), JSON.stringify(entry) + '\n', { alreadyRedacted: true })
+  remember(dir, entry.序号, at.份)
   return entry
 }
 
 /** 开新的一段（换大脑时用）。当前段还是空的就接着用它。 */
 export function startSegment(dir: string): string {
-  const segs = segments(dir)
-  if (!segs.length) {
-    appendInside(dir, path.join('对话', segName(1)), '')
-    return segName(1)
-  }
-  const last = segs[segs.length - 1]!
-  if (readSegment(dir, last).entries.length === 0) return last
-  const next = segName(Number(SEG.exec(last)![1]) + 1)
+  const { 序号, 份 } = position(dir)
+  const next = sizeOf(dir, 份) ? nextSeg(份) : 份
   appendInside(dir, path.join('对话', next), '')
+  remember(dir, 序号, next)
   return next
 }
 
 /** 读对话。带 limit 的从最后一段往前读，够数就停（长对话打开不读整份历史）。 */
 export function readLog(dir: string, opts: { limit?: number } = {}): { entries: LogEntry[]; bad: number; errors: string[] } {
-  const segs = segments(dir)
+  const errors: string[] = []
+  const segs = segments(dir, errors)
   let entries: LogEntry[] = []
   let bad = 0
-  const errors: string[] = []
   for (let i = segs.length - 1; i >= 0; i--) {
     const r = readSegment(dir, segs[i]!)
     entries = r.entries.concat(entries)
@@ -141,6 +180,26 @@ export function readLog(dir: string, opts: { limit?: number } = {}): { entries: 
   }
   if (opts.limit && entries.length > opts.limit) entries = entries.slice(-opts.limit)
   return { entries, bad, errors }
+}
+
+/** 整份对话，读不全就报错：要照它决定发给谁、带什么的地方用这个。 */
+export function readWhole(dir: string): LogEntry[] {
+  const { entries, errors } = readLog(dir)
+  if (errors.length) throw new Error(errors[0])
+  return entries
+}
+
+/** 只挑出新开、撤回那几条；有一份读不出就报错。每发一句都要看，不逐条解析。 */
+export function readMarks(dir: string): LogEntry[] {
+  return segments(dir).flatMap((name) => {
+    let text: string
+    try {
+      text = fs.readFileSync(safePath(dir, path.join('对话', name)), 'utf8')
+    } catch (err) {
+      throw new Error(`对话/${name} 读不出：${(err as Error).message}`, { cause: err })
+    }
+    return text.includes('"分段":') ? text.split('\n').filter((x) => x.includes('"分段":')).flatMap((x) => parseLine(x) ?? []).filter(isChatMark) : [] // 别的记录里也可能有叫「分段」的字段
+  })
 }
 
 /** 按行流过对话归档，边读边交出去，不把整份文件或全部条目拿在手里。
@@ -210,7 +269,7 @@ export function markInterruptedIfNeeded(dir: string, now: Date = new Date()): bo
  * 长对话不用整份读。开头半行丢掉。
  */
 export function readTail(dir: string, maxBytes = 2 * 1024 * 1024): LogEntry[] {
-  const segs = segments(dir)
+  const segs = segments(dir, [])
   let entries: LogEntry[] = []
   let budget = maxBytes
   for (let i = segs.length - 1; i >= 0 && budget > 0; i--) {

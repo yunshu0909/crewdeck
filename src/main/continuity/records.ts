@@ -13,7 +13,7 @@ import { portableOf } from '../handoff/build'
 import { MASK, redact } from '../conversation/redact'
 import { safePath } from '../employees/writer'
 import type { Place } from '../paths'
-import { readBook, type TaskRecord } from '../tasks/ledger'
+import { readBook, settledAt, type TaskRecord } from '../tasks/ledger'
 import { digest, projectAt, selectProject, type Project } from './project'
 
 export interface Source {
@@ -31,6 +31,8 @@ export interface Fact {
   priority: number
   reminder?: string
   deliveredHere?: boolean
+  /** 已经了结的（交付过的文件、做完的活）是什么时候的事；还在手上的活不写。 */
+  settled?: string
   quote?: { size: number; key: string; file: string; reference: string }
 }
 export interface Snapshot {
@@ -140,6 +142,7 @@ function taskFact(source: Source, task: TaskRecord, receiver: string): Fact {
     id: digest([source.instance, task.UUID, task.子轮]), date, brain, number: source.number,
     priority: task.等老板定 || ['卡住', '等员工回答', '被打断'].includes(task.状态) ? 0 : 2,
     line: date + ' ' + brain + ' ' + ref + ' 「' + title + '」台账标记' + state + (result ? '，自报 ' + result : ''),
+    settled: settledAt(task),
     ...(receiver === source.instance ? { reminder: '「' + task.标题 + '」' + task.状态 + '（编号 ' + task.编号 + '，' } : {})
   }
 }
@@ -148,6 +151,7 @@ interface Delivery {
   proof: DeliveryProof
   file: string
   date: string
+  at: string
   quote: { size: number; key: string }
 }
 // 重试只能引用最后一句。跨文件和增量读取只保留核验结果，不缓存原话正文。
@@ -227,7 +231,7 @@ function readSegment(file: string, source: Source, place: Place, incoming?: Ques
         if (typeof proof.文件?.[digest(link)]?.指纹 !== 'string') continue
         portable ??= portableOf(source.dir, place.root)
         const text = portable(String(message.内容))
-        data.deliveries.push({ proof, file: link, date: localDate(message.时间), quote: { key: digest(text), size: text.length } })
+        data.deliveries.push({ proof, file: link, date: localDate(message.时间), at: message.时间, quote: { key: digest(text), size: text.length } })
       }
     }
     if (newline >= 0) {
@@ -272,7 +276,7 @@ export function snapshot(place: Place, owner: string, ownerDir: string, receiver
     try {
       const data = archive(source, place)
       if (data.gap) result.gap = true
-      for (const { proof, file, date, quote } of data.deliveries) {
+      for (const { proof, file, date, at, quote } of data.deliveries) {
         const evidence = proof.文件[digest(file)]
         if (evidence?.项目 !== project.key) continue
         const root = projectAt(path.dirname(file))
@@ -283,7 +287,7 @@ export function snapshot(place: Place, owner: string, ownerDir: string, receiver
         result.facts.push({
           id: digest([source.instance, proof.会话摘要, proof.消息, proof.原文摘要, file]),
           line: date + ' ' + proof.大脑 + ' ' + ref + ' 曾提供链接 ' + file + '（' + status + '）',
-          date, brain: proof.大脑, number: source.number, priority: 1,
+          date, settled: at, brain: proof.大脑, number: source.number, priority: 1,
           quote: receiver === source.instance && actual === original
             ? { ...quote, file: digest(file), reference: date + ' ' + proof.大脑 + ' ' + ref + ' 曾提供链接（见本次交接原话，元数据相符）' }
             : undefined,

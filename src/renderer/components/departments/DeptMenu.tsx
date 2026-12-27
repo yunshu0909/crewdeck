@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-export interface MenuItem { label: string; note?: string; off?: boolean; run: () => void }
+export interface MenuItem { label: string; note?: string; off?: boolean; /** 删东西的：上面隔一条线，橙字。 */ del?: boolean; run: () => void }
 export interface MenuAt { x: number; y: number; title?: string; items: MenuItem[] }
 
 /** 右键菜单：点外面、Esc 收起，上下键走，收起后光标回原处。 */
@@ -51,9 +51,12 @@ export function DeptMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
     <div className="dept-menu" role="menu" aria-label={at.title} ref={box} style={spot}>
       {at.title && <p>{at.title}</p>}
       {at.items.map((item, i) => (
-        <button type="button" role="menuitem" key={i} disabled={item.off} onClick={() => { onClose(); item.run() }}>
-          {item.label}{item.note && <em>{item.note}</em>}
-        </button>
+        <Fragment key={i}>
+          {item.del && <hr />}
+          <button type="button" role="menuitem" className={item.del ? 'del' : undefined} disabled={item.off} onClick={() => { onClose(); item.run() }}>
+            {item.label}{item.note && <em>{item.note}</em>}
+          </button>
+        </Fragment>
       ))}
     </div>
   )

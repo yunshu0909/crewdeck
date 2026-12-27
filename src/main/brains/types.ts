@@ -22,6 +22,8 @@ export interface BrainInfo {
   目录已加载?: boolean
   /** 实际在用的模型（开会话后才知道；不知道就不写）。 */
   模型?: string
+  /** 模型被安全检查自动换掉了：从你选的那个换到哪个（自己换的不写）。 */
+  换过?: { 从: string; 到: string }
   /** 实际在用的思考档位（开会话后才知道；不知道就不写）。 */
   思考?: string
   /** 不给员工单独指定时，用哪个模型。 */
@@ -68,6 +70,8 @@ export type DshJobChange = { id: string; state: 'background' | 'finished' }
 export type BrainEvent =
   /** 开会话、起进程之后才知道的信息（实际在用的模型）。 */
   | { t: 'info'; info: BrainInfo }
+  /** 整段对话被它自己的安全检查换成了别的模型。 */
+  | { t: 'model-swap'; 从: string; 到: string }
   | { t: 'delta'; itemId: string; text: string; replace?: boolean }
   | { t: 'say'; itemId: string; text: string; 选择?: MessageChoice[] }
   | { t: 'step-start'; itemId: string; 种类: StepKind; 标题: string; dshJobId?: string }

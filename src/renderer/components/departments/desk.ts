@@ -1,4 +1,4 @@
-import { deptNameProblem, samePerson, type DeptAction, type DeptMove, type DeptPerson, type DeptReply, type DeptState } from '../../../shared/departments'
+import { deptNameProblem, samePerson, type Dept, type DeptAction, type DeptMove, type DeptPerson, type DeptReply, type DeptState } from '../../../shared/departments'
 import type { CrewdeckApi, EmployeeSummary } from '../../../shared/types'
 import { deptOf, deptTabs, NONE } from './model'
 
@@ -67,7 +67,8 @@ export class DeptDesk {
 
   private take(state: DeptState) {
     const before = this.view.state.存档
-    const gone = Object.keys(this.view.pages).filter(k => k !== PLAN && k !== NEW && !state.部门.some(d => d.id === k))
+    // 读不出、坏了时给的是空名单，不当成部门都删了：填到一半的页留着
+    const gone = state.存档 !== '好' ? [] : Object.keys(this.view.pages).filter(k => k !== PLAN && k !== NEW && !state.部门.some(d => d.id === k))
     const pages = { ...this.view.pages }
     for (const k of gone) delete pages[k]
     // 名字没动过的页跟着最新的走：别处改了名、撤销了改名，这页不能还写着旧的
@@ -118,8 +119,8 @@ export class DeptDesk {
   }
 
   /** 改成了：给一句能撤销的话。什么都没变就不说。 */
-  private done(话: string, before: number, reply: DeptReply) {
-    if (reply.现在.版 !== before) this.tip({ 话, 撤销: reply.现在.版 })
+  private done(话: string, reply: DeptReply) {
+    if (reply.写了) this.tip({ 话, 撤销: reply.现在.版 })
   }
 
   async undo() {
@@ -228,7 +229,6 @@ export class DeptDesk {
     const name = page.名字.trim()
     const problem = deptNameProblem(name, this.view.state.部门.filter(d => d.id !== page.id).map(d => d.名字))
     if (problem) return this.put(key, { ...page, 错: problem })
-    const before = this.view.state.版
     this.set({ saving: true })
     const reply = await this.act(page.id
       ? { 做: '改', id: page.id, ...(name !== page.原名 ? { 名字: name } : {}), 原名: page.原名, 加: page.加, 减: page.减 }
@@ -245,24 +245,24 @@ export class DeptDesk {
     this.drop(key)
     if (here) this.set({ tab: reply.新的 ?? page.id ?? '' })
     this.settle()
-    this.done(page.id ? `「${name}」改好了` : page.加.length ? `建好「${name}」，放进 ${page.加.length} 人` : `建好「${name}」`, before, reply)
+    this.done(page.id ? `「${name}」改好了` : page.加.length ? `建好「${name}」，放进 ${page.加.length} 人` : `建好「${name}」`, reply)
   }
 
-  async remove() {
-    const page = this.page
-    const d = page?.类 === '部门' && this.view.state.部门.find(x => x.id === page.id)
+  /** 右键删：带上打开菜单那一刻的它，后来变过就不删；开着的别的页不动。那一页里删：删这一页的。 */
+  async remove(seen?: Dept) {
+    const page = !seen && this.page?.类 === '部门' ? this.page : undefined
+    const d = seen ?? this.view.state.部门.find(x => x.id === page?.id)
     if (!d || this.view.saving) return
-    const key = this.view.open!
-    const before = this.view.state.版
+    const key = page ? this.view.open! : ''
     this.set({ saving: true })
-    const reply = await this.act({ 做: '删', id: d.id, 原名: page.原名, 名单: d.名单 })
+    const reply = await this.act({ 做: '删', id: d.id, 原名: page?.原名 ?? d.名字, 名单: d.名单 })
     this.set({ saving: false })
     if (reply.没成) {
       const now = this.view.pages[key]
       const 原名 = reply.现在.部门.find(x => x.id === d.id)?.名字
       return now?.类 === '部门' ? this.put(key, { ...now, ...(原名 ? { 原名 } : {}), 错: reply.没成 }) : this.tip({ 话: reply.没成 })
     }
-    this.done(d.名单.length && this.rail ? `删掉了「${d.名字}」，${d.名单.length} 个人在「没分部门」` : `删掉了「${d.名字}」`, before, reply)
+    this.done(d.名单.length && this.rail ? `删掉了「${d.名字}」，${d.名单.length} 个人在「没分部门」` : `删掉了「${d.名字}」`, reply)
   }
 
   /** 按下、打开菜单那一刻的他：是谁、在哪。松手时对不上就不算，不会落到同名的新人身上。 */
@@ -275,11 +275,10 @@ export class DeptDesk {
   async move(who: DeptMove | undefined, to: string) {
     if (!who) return this.tip({ 话: '他的文件夹这会儿读不出来，没换成' })
     if (deptOf(this.view.state, who.员工) === to) return
-    const before = this.view.state.版
     const name = this.nameOf(to)
     const reply = await this.act({ 做: '挪', 人: who, 到: to })
     if (reply.没成) return this.tip({ 话: reply.没成 })
-    this.done(`${this.emps.find(e => e.id === who.员工)?.名字 ?? who.员工} 放到「${name}」了`, before, reply)
+    this.done(`${this.emps.find(e => e.id === who.员工)?.名字 ?? who.员工} 放到「${name}」了`, reply)
   }
 
   /** 部门换先后：放到谁前面，null 是最后。 */
@@ -374,14 +373,13 @@ export class DeptDesk {
       const 话 = deptNameProblem(r.名字, rows.slice(0, i).map(x => x.名字))
       if (话) return this.plan(() => ({ 坏: { key: r.key, 话 } }))
     }
-    const before = this.view.state.版
     this.set({ saving: true })
     const reply = await this.act({ 做: '分好', 部门: rows.map(r => ({ 名字: r.名字.trim(), 名单: r.名单 })) })
     this.set({ saving: false })
     if (reply.没成) return this.plan(() => ({ 错: reply.没成! }))
     this.drop(PLAN)
     this.set({ tab: '' })
-    this.done(`分成了 ${reply.现在.部门.length} 个部门`, before, reply)
+    this.done(`分成了 ${reply.现在.部门.length} 个部门`, reply)
   }
 }
 

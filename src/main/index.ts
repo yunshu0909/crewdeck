@@ -499,7 +499,7 @@ function start(keys: ApiKeys): void {
     if (e.t === 'status' && updater.status()?.phase === 'ready') broadcastUpdate()
     if (e.t === 'info') modelCatalog.noteInfo(e.info)
     if (e.t === 'clone-closed') notifier.forget(employee)
-    if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型 && !relay.providerOf(employee)) modelVersions.report(e.info.模型)
+    if (e.t === 'info' && e.info.脑 === 'claude' && e.info.模型 && !e.info.换过 && !relay.providerOf(employee)) modelVersions.report(e.info.模型)
     // Claude Code 起来了：程序升级过（指纹变了）就重新问一次它能选哪些模型
     if (e.t === 'info' && e.info.脑 === 'claude' && !relay.providerOf(employee)) void claudeModels.refresh(true).catch(() => undefined)
     // 通知、没看的点：一轮干完、挂出要你确认的卡、它说了新的话
@@ -536,7 +536,7 @@ function start(keys: ApiKeys): void {
         if (entry.类 === '标记' && typeof entry.内容 === 'string') {
           const answer = /^(?:答了题|答题没确认) #(\d+)$/.exec(entry.内容)
           if (answer) notifier.replied(employee, Number(answer[1]))
-          if (entry.内容.startsWith('换成了')) notifier.closeChoices(employee)
+          notifier.marked(employee, entry, () => readLog(conversationDirOf(place, employee)).entries)
         }
       }
     } catch (err) {
@@ -912,7 +912,7 @@ function start(keys: ApiKeys): void {
     return {
       请存密钥: relay.keyCard(String(id)),
       状态: relay.status(String(id)),
-      待答: relay.pendingCards(String(id)),
+      待答: relay.pendingCards(String(id)), 新对话: eff && relay.pendingChat(String(id)),
       队列: relay.queueState(String(id)).队列,
       已答: relay.unloggedAnswers(String(id)),
       ...(info ? { 大脑: info } : {}),
@@ -924,14 +924,11 @@ function start(keys: ApiKeys): void {
     }
   }
   handle('crewdeck:runtime', runtimeOf)
+  handle('crewdeck:new-chat', (id, undo) => undo === true ? relay.undoNewChat(String(id)) : relay.newChat(String(id)))
   // 打开大脑面板：让现在的大脑重新问一次能选的模型（Claude Code 起一个不发话的它来问；别家在已开的进程、会话上问），问完再给面板
   handle('crewdeck:refresh-models', async (id) => {
     let brain: BrainId | undefined
-    try {
-      brain = relay.effective(service.assertUsable(place, String(id))).脑
-    } catch {
-      brain = undefined
-    }
+    try { brain = relay.effective(service.assertUsable(place, String(id))).脑 } catch { brain = undefined }
     if (brain === 'claude') await claudeModels.refresh().catch(() => undefined)
     else if (brain) await relay.refreshModels(String(id))
     return runtimeOf(id)

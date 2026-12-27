@@ -1,3 +1,4 @@
+import { plainModel, readSwap, type ModelSwap } from './model-swap'
 import { officialDraft, type HandoffRequest } from '../handoff/official'
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -83,6 +84,7 @@ export class ClaudeBrain implements Brain {
   private effortOverridden = false
   private applied?: { model: string; effort: string | null }
   private effectiveModel?: string
+  private swapped?: ModelSwap
   private controls = new Map<string, (error?: Error, response?: Json) => void>()
   /** 这次是接上次的会话起的（两秒内没退出就当接上了）；起来后它还没认过这个会话。 */
   private resumedFrom?: string
@@ -357,7 +359,7 @@ export class ClaudeBrain implements Brain {
     this.nativeEfforts.clear()
     this.effortOverridden = false
     this.applied = undefined
-    this.effectiveModel = undefined
+    this.effectiveModel = this.swapped = undefined
     const join = (h?: string) => (h ? `${o.instructions}\n\n${h}` : o.instructions)
     if (o.resume && !this.providerId) {
       const args = [...this.baseArgs(join(o.handoffPending)), '--resume', o.resume]
@@ -461,9 +463,19 @@ export class ClaudeBrain implements Brain {
     if (this.providerId) return
     if (!model) return
     this.effectiveModel = model
-    if (!this.infoCache || this.infoCache.模型 === model) return
-    this.infoCache = { ...this.infoCache, 模型: model }
+    if (this.swapped && plainModel(model) !== this.swapped.到) this.swapped = undefined
+    if (!this.infoCache || (this.infoCache.模型 === model && this.infoCache.换过 === this.swapped)) return
+    this.infoCache = { ...this.infoCache, 模型: model, 换过: this.swapped }
     this.emit({ t: 'info', info: this.infoCache })
+  }
+
+  /** 安全检查把这段对话换成了别的模型：连降几次，「从」一直是你选的那个。 */
+  private noteSwap(m: Json): void {
+    const swap = this.providerId ? undefined : readSwap(m)
+    if (!swap || swap.到 === this.swapped?.到) return
+    this.swapped = { 从: this.swapped?.从 ?? swap.从, 到: swap.到 }
+    this.emit({ t: 'model-swap', ...swap })
+    this.publishModel(swap.到)
   }
 
   private async readNativeEffort(model: string, actualModel: string): Promise<string | null> {
@@ -613,7 +625,7 @@ export class ClaudeBrain implements Brain {
       if (stopped()) return
       let effort: string | null = null
       if (pick.思考 || this.effortOverridden) {
-        effort = pick.思考 ?? await this.readNativeEffort(model, this.effectiveModel ?? model)
+        effort = pick.思考 ?? await this.readNativeEffort(model, this.swapped?.从 ?? this.effectiveModel ?? model)
         if (stopped()) return
       }
       if ((pick.思考 || this.effortOverridden) && (modelChanged || this.applied?.effort !== effort)) {
@@ -796,9 +808,11 @@ export class ClaudeBrain implements Brain {
       // 起来了：之后它要问的（选择题、万一要确认的事）照常转给你。生效的权限模式照它报的，不拦（你的策略禁了全开，它就照策略问你）
       this.verified = true
       // 它报了实际在用的模型：记下、报给窗口
-      this.publishModel(typeof m.model === 'string' ? m.model : undefined)
+      // 被换之后它每轮开头仍可能报原来选的：以回答时报的为准
+      if (typeof m.model === 'string' && !(this.swapped && plainModel(m.model) === this.swapped.从)) this.publishModel(m.model)
       return
     }
+    if (type === 'system') return this.noteSwap(m)
     if (type === 'rate_limit_event') {
       // 第三方会话的限流是那家的，不写进 Claude 订阅的额度卡。
       if (!this.providerId) noteClaudeRateLimit(m)

@@ -58,7 +58,8 @@ export function DeptRail(props: {
             props.onMenu({ x: e.clientX, y: e.clientY, items: [
               { label: '改部门', run: () => desk.openEdit(id) },
               { label: '往上挪', off: at === 0, run: () => void desk.sort(id, all[at - 1]?.id ?? null) },
-              { label: '往下挪', off: at === all.length - 1, run: () => void desk.sort(id, all[at + 2]?.id ?? null) }
+              { label: '往下挪', off: at === all.length - 1, run: () => void desk.sort(id, all[at + 2]?.id ?? null) },
+              { label: '删掉部门', note: all[at]!.名单.length ? '人都留着' : undefined, del: true, run: () => void desk.remove(all[at]) }
             ] })
           }
         } : {})}>

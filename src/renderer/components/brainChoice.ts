@@ -1,3 +1,4 @@
+import { claudeName } from '../../shared/model-swap'
 import type { BrainId, SwitchOptions, SwitchRoute } from '../../shared/types'
 
 export type Model = SwitchOptions['models'][number]
@@ -9,9 +10,7 @@ export const effortName = (x: string) => Object.hasOwn(names, x) ? names[x]! : x
 /** 版本按字符串处理，保留 1.0、5.10 这样的精度。 */
 export function shortName(m: Pick<Model, 'id' | '名字'>, versions?: Record<string, string>): string {
   const full = versions?.[m.id] ?? m.id
-  const parts = /^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{8})?$/i.exec(full)
-  if (parts) return parts[1]![0]!.toUpperCase() + parts[1]!.slice(1) + ' ' + parts[2] + '.' + parts[3]
-  return m.名字 || m.id
+  return claudeName(full) ?? (m.名字 || m.id)
 }
 
 export function unknown(m?: Model) {

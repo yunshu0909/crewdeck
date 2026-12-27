@@ -5,6 +5,7 @@ import { resetSuffix } from '../../shared/chatQuota'
 import { BrainIcon, BrainLabel } from './BrainBadge'
 import { useChatQuota } from './useChatQuota'
 import { candidate, effortName, fit, own, settingFor, shortName, unknown, type Draft, type Model, type Setting, type Transfer } from './brainChoice'
+import { NewChatLink, type NewChatView } from './NewChat'
 import { errText, useBrainDraft } from './useBrainDraft'
 import '../styles/brain-popup.css'
 
@@ -52,6 +53,8 @@ interface Props {
   /** Claude Code：每个简称最近见过的实际版本（Crewdeck 记着的，重启后不用等发话）。 */
   versions?: Record<string, string>
   onPick?: (s: { 模型?: string; 思考?: string }) => Promise<void>
+  /** 被自动换掉时，面板左下角给「新开对话」。 */
+  chat?: NewChatView
   /** 打开、关上面板（Esc 由外面统一管）。 */
   open: boolean
   onOpen: (v: boolean) => void
@@ -144,9 +147,18 @@ export function BrainLine(props: Props) {
   // 思考等级只列「会用的那个模型」能用的：选了模型就是它，没选就是它自己默认的那个；列出的是空的就一个都不给选
   // 没选模型时会用的那个：它实际在用的（列表里有的话），不然是列表里标默认的
   const listedDefault = (props.models ?? []).find((m) => m.默认)
-  const defaultModel = b?.默认模型 ?? b?.模型
+  const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
+  // 列表是大脑自己报的（四家都是；Claude Code 没问到时是猜的）：已选的不在里面就是下架了
+  const judge = props.listKnown !== false && !waitingDirectory
+  const thirdPicked = props.now === 'claude' && typeof props.picked?.模型 === 'string' && props.picked.模型.includes('/')
+  const unavailableModel = judge && !!props.picked?.模型 && !thirdPicked && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
+  // 被安全检查自动换掉时，面板照旧写你选的那个，胶囊写现在真在用的；你已经改选别的就照新选的（选的下架了，用的是默认，不算改选）
+  const swap = b?.换过 && (!props.picked?.模型 || unavailableModel || b.换过.从.toLowerCase().includes(props.picked.模型.toLowerCase())) ? b.换过 : undefined
+  const swapNames = swap && [swap.从, swap.到].map((id) => shortName({ id, 名字: id }))
+  const whose = props.picked?.模型 && !unavailableModel ? '你选的' : '默认的'
+  const defaultModel = b?.默认模型 ?? b?.换过?.从 ?? b?.模型
   // Claude Code 只报当前这一个实际模型：它包含四个简称里的一个时，把简称和实际版本捆在一起显示
-  const actualModel = b?.模型
+  const actualModel = b?.换过?.从 ?? b?.模型 // 降级后的那个不代表简称是哪版
   const actualShort = props.now === 'claude' && actualModel
     ? (props.models ?? []).map((m) => m.id).find((id) => actualModel.toLowerCase().includes(id.toLowerCase()))
     : undefined
@@ -160,11 +172,6 @@ export function BrainLine(props: Props) {
   const fallback = props.now === 'dsh'
     ? listedDefault
     : (props.models ?? []).find((m) => m.id === defaultModel) ?? listedDefault
-  const waitingDirectory = props.now === 'dsh' && b?.目录已加载 === false
-  // 列表是大脑自己报的（四家都是；Claude Code 没问到时是猜的）：已选的不在里面就是下架了
-  const judge = props.listKnown !== false && !waitingDirectory
-  const thirdPicked = props.now === 'claude' && typeof props.picked?.模型 === 'string' && props.picked.模型.includes('/')
-  const unavailableModel = judge && !!props.picked?.模型 && !thirdPicked && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
   const thirdPending = !!thirdPicked && !(props.models ?? []).some((m) => m.id === props.picked?.模型)
   // 选的模型下架了：下一句用的是它自己的默认，思考等级照默认那个模型的来判
   const chosen = props.picked?.模型 && !unavailableModel ? (props.models ?? []).find((m) => m.id === props.picked?.模型) : fallback
@@ -198,7 +205,7 @@ export function BrainLine(props: Props) {
   const namesPicked = props.now === 'dsh'
   const linePicked = namesPicked && props.picked?.模型 ? { ...props.picked, 模型: modelName(props.picked.模型) } : props.picked
   const currentId = props.picked?.模型 ?? actualShort ?? (props.now === 'dsh' ? listedDefault?.id : undefined) ?? defaultModel ?? chosen?.id
-  const current = currentId ? props.models?.find(m => m.id === currentId) ?? { id: currentId, 名字: currentId, 思考: [] } : undefined
+  const current = swap ? { id: swap.到, 名字: swap.到, 思考: [] } : currentId ? props.models?.find(m => m.id === currentId) ?? { id: currentId, 名字: currentId, 思考: [] } : undefined
   const provider = currentId?.includes('/') && (props.now === 'claude' || props.now === 'dsh')
     ? current?.组 ?? currentId.split('/')[0] : props.now === 'dsh' && !props.picked?.模型 && !b?.默认模型 ? b?.供应商 : undefined
   const quotas = useChatQuota(b?.脑, props.open, props.idle, !provider && !props.blocked ? props.employee : undefined)
@@ -251,7 +258,11 @@ export function BrainLine(props: Props) {
     : waitingDirectory ? '正在读 DeepSeek Harness 的供应商目录…' : dshEffortNote ?? note ?? (!b && props.startError)
   const summary = d ? ['将切到 ' + name, label, level && effortName(level)].filter(Boolean).join(' · ')
     : '换大脑时，会自动交接这段对话。'
-  const notice = d ? d.note ?? (selected?.档位 === '没问到' ? '没问到这个模型支持哪些思考等级。' : undefined) : currentNote
+  const notice = d ? d.note ?? (selected?.档位 === '没问到' ? '没问到这个模型支持哪些思考等级。' : undefined) : swapNames ? note : currentNote
+  // 被换掉和「已下架」撞在一起时，并成一句，两样都说到
+  const swapLine = swapNames && (unavailableModel ? `这个模型已下架，先用默认的 ${hold(swapNames[0]!)}，它` : `${unavailableEffort ? '这个思考等级已下架，先用默认的。' : ''}${whose} ${hold(swapNames[0]!)} `) +
+    `被安全检查拦下，这段对话现在用 ${hold(swapNames[1]!)}。` +
+    (unavailableModel || unavailableEffort ? '' : `新开对话会从 ${hold(swapNames[0]!)} 开始。`)
   const connectionError = error && /没响应|开会话没成|连接|起来后马上退出|ENOENT|找不到.*程序|无法启动/.test(error)
   const message = login && d ? d.guidance ? props.loginHelp[d.to] : '登录已过期，请重新登录 ' + name + '。'
     : connectionError && d ? '无法连接 ' + name + '，可以直接重试。' : error
@@ -284,10 +295,11 @@ export function BrainLine(props: Props) {
       <button type="button" className={'brain' + (switching ? ' busy' : failure ? ' failed' : '')}
         onClick={() => props.onOpen(!props.open)} aria-expanded={props.open} aria-label="大脑"
         aria-describedby={!switching && !failure ? current ? 'brain-product brain-current' : 'brain-current' : undefined}
-        title={brainLine(props.name, linePicked, lineActual, version, versions)} data-bill={b?.计费 ?? '还没起'}>
+        title={swapNames ? `${whose} ${swapNames[0]} 被安全检查拦下，这段对话现在用 ${swapNames[1]}` : brainLine(props.name, linePicked, lineActual, version, versions)} data-bill={b?.计费 ?? '还没起'}>
         <BrainLabel brain={props.now} model={current} versions={versions} provider={provider}
           effort={props.picked?.思考 ?? (props.picked?.模型 ? undefined : b?.思考)}
-          quota={props.now && quotas[props.now]} busy={switching} failed={failure} />
+          quota={props.now && quotas[props.now]} busy={switching} failed={failure}
+          swapped={swapNames && `${whose} ${swapNames[0]} 被安全检查换成了 ${swapNames[1]}`} />
       </button>
       {props.open && (
         <div className="pop brain-pop" role="dialog" aria-label="大脑详情">
@@ -355,15 +367,16 @@ export function BrainLine(props: Props) {
                 {message && <div className="bad-text">{message}</div>}
                 {error && d && <div>仍用 {props.name}，草稿已保留。</div>}
                 {!error && warning && <div className={external ? 'brain-billing' : undefined}>{warning}</div>}
-                {!error && restriction && <div>{restriction}</div>}
+                {!error && restriction && !(swapNames && !d) && <div>{restriction}</div>}
+                {!error && !d && swapLine && !warning && !notice && <div className="brain-billing">{swapLine}</div>}
                 {!error && notice && !(d?.checking && !d.model) && <div>{notice}</div>}
-                {!error && !warning && !restriction && !notice && <div>{d?.checking && !list.length ? '' : summary}</div>}
+                {!error && !warning && !restriction && !notice && !(swapNames && !d) && <div>{d?.checking && !list.length ? '' : summary}</div>}
               </div>
             )}
           </div>
           <div className="brain-actions">
             {error && d && !active && <button type="button" className="inspect" onClick={inspect}>检查接入</button>}
-            {!d && <span>下一句起生效</span>}
+            {!d && (swap && props.chat ? <NewChatLink chat={props.chat} className="inspect new-chat-link" /> : <span>下一句起生效</span>)}
             {phase === 'handover' && <span>收起不影响交接</span>}
             {d && <button type="button" className="btn" disabled={busy} onClick={() => {
               if (phase === 'connecting' && props.transfer) {
@@ -380,6 +393,9 @@ export function BrainLine(props: Props) {
     </div>
   )
 }
+
+/** 模型名里的空格不断行。 */
+const hold = (name: string) => name.replace(/ /g, '\u00a0')
 
 function listedOptions(list: Model[], route?: BrainId, versions?: Record<string, string>) {
   const groups = new Map<string, Model[]>([['官方', []]])

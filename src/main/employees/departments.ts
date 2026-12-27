@@ -131,7 +131,7 @@ export class Departments {
       return { 没成: '没存上，部门还是原来的样子，再试一次', 现在: this.read() }
     }
     this.before = action.做 === '撤销' ? undefined : { 版: after.版, 部门: saved.部门 }
-    return { ...(新的 ? { 新的 } : {}), 现在: this.view('好', after) }
+    return { ...(新的 ? { 新的 } : {}), 写了: true, 现在: this.view('好', after) }
   }
 
   private apply(a: DeptAction, list: Dept[], saved: Saved): string | undefined {

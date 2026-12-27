@@ -134,6 +134,108 @@ test('动-05 改名加人减人一次存；没改什么就不说能撤销；删�
   expect(home('乙')).toBe('文案')
 })
 
+test('右键直接删：不用打开那一页；删的是别的部门，左边和正填着的页都不动；撤销连位置和人都回来', async () => {
+  const a = await build('写作', '甲', '乙')
+  const b = await build('设计', '丙')
+  const dept = (id: string) => desk.view.state.部门.find(d => d.id === id)!
+  desk.openNew()
+  desk.editPage({ 名字: '新的' })
+  desk.toggle(person('丁'))
+  await desk.remove(dept(a))
+  expect(desk.view.tips.撤销).toMatchObject({ 话: '删掉了「写作」，2 个人在「没分部门」' })
+  expect([home('甲'), home('丙')]).toEqual([NONE, '设计'])
+  expect(desk.view.tab).toBe(b)
+  expect(desk.view.open).toBe(NEW)
+  expect(desk.page).toMatchObject({ 名字: '新的', 加: [{ 员工: '丁' }] })
+  await desk.undo()
+  expect(desk.view.state.部门.map(d => d.名字)).toEqual(['写作', '设计'])
+  expect([home('甲'), home('乙')]).toEqual(['写作', '写作'])
+  // 正看着的、正开着的就是它：回全部，那页关掉
+  desk.cancel()
+  desk.openEdit(b)
+  await desk.remove(dept(b))
+  expect([desk.view.tab, desk.view.open]).toEqual(['', undefined])
+  // 删光了变回一列，最后这次也能撤
+  await desk.remove(dept(a))
+  expect(desk.rail).toBe(false)
+  expect(desk.view.tips.撤销).toMatchObject({ 话: '删掉了「写作」' })
+  await desk.undo()
+  expect(home('甲')).toBe('写作')
+})
+
+test('右键菜单开着时那个部门变过，或没存上：不删，底下说原因', async () => {
+  const a = await build('写作', '甲')
+  const seen = desk.view.state.部门[0]!
+  await desk.move(desk.who('乙'), a)
+  await desk.remove(seen)
+  expect(home('甲')).toBe('写作')
+  expect(desk.view.tips.话).toMatchObject({ 话: '这个部门刚才变过，没删。看一下现在的，要删就再点一次' })
+  const act = vi.spyOn(D, 'act').mockImplementation(() => { throw new Error('盘满了') })
+  await desk.remove(desk.view.state.部门[0]!)
+  act.mockRestore()
+  expect(desk.view.tips.话).toMatchObject({ 话: '没存上，部门还是原来的样子，再试一次' })
+  expect([home('甲'), home('乙')]).toEqual(['写作', '写作'])
+})
+
+test('右键删别的部门时记录刚好读不出：没删，正在改的那页和收起来的草稿都还在，恢复后接着用', async () => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.openNew()
+  desk.editPage({ 名字: '新的' })
+  desk.openEdit(a) // 「新部门」收起来
+  desk.editPage({ 名字: '文案', 找: '丁' })
+  desk.toggle(person('丁'))
+  const mine = desk.page
+  const seen = desk.view.state.部门.find(d => d.id === b)!
+  const dir = path.join(place.state, '部门')
+  const file = path.join(dir, fs.readdirSync(dir).find(f => f.endsWith('.json'))!)
+  fs.chmodSync(file, 0)
+  await desk.remove(seen)
+  fs.chmodSync(file, 0o600)
+  expect(desk.view.tips.话).toMatchObject({ 话: '部门的记录这会儿读不出来，没改成' })
+  expect(desk.page).toEqual(mine)
+  await desk.load()
+  expect(desk.view.state.部门.map(d => d.名字)).toEqual(['写作', '设计'])
+  expect(desk.page).toEqual(mine)
+  expect(desk.kept(NEW)).toBe(true)
+  await desk.remove(seen)
+  expect(home('乙')).toBe(NONE)
+  expect(desk.page).toEqual(mine)
+  await desk.undo()
+  expect(desk.page).toEqual(mine)
+  await desk.save()
+  expect([home('甲'), home('丁'), home('乙')]).toEqual(['文案', '文案', '设计'])
+})
+
+test('读不出刚恢复、还没重读就存：没改东西不给「撤销」，不会撤掉前一笔；真改了只撤这一次', async () => {
+  const a = await build('写作', '甲')
+  await build('设计', '乙')
+  await build('运营', '丙')
+  const names = () => D.read().部门.map(d => d.名字)
+  const dir = path.join(place.state, '部门')
+  const file = path.join(dir, fs.readdirSync(dir).find(f => f.endsWith('.json'))!)
+  const miss = async () => {
+    desk.hush('撤销')
+    const seen = desk.view.state.部门.find(d => d.名字 === '设计')!
+    fs.chmodSync(file, 0)
+    await desk.remove(seen)
+    fs.chmodSync(file, 0o600)
+  }
+  desk.openEdit(a)
+  await miss()
+  await desk.save()
+  expect(desk.view.tips.撤销).toBeUndefined()
+  await desk.undo()
+  expect(names()).toEqual(['写作', '设计', '运营'])
+  desk.openEdit(a)
+  await miss()
+  desk.editPage({ 名字: '文案' })
+  await desk.save()
+  expect(names()).toEqual(['文案', '设计', '运营'])
+  await desk.undo()
+  expect(names()).toEqual(['写作', '设计', '运营'])
+})
+
 test('填的时候人被挪走：第一次不照旧的来、说清楚，再点一次按最新的；换过人的要重选', async () => {
   const a = await build('写作', '甲')
   const b = await build('设计', '乙')

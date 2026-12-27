@@ -27,6 +27,8 @@ interface Options {
   body: string
   input: string
   material: string
+  /** 现在这段对话是什么时候新开的。之前交付过的、做完的不主动带，点名来查才给。 */
+  since?: string
 }
 
 type Versions = Record<string, string>
@@ -161,6 +163,7 @@ export function prepareWork(o: Options): WorkTurn {
     const sorted = data.facts.sort((a, b) => a.priority - b.priority || b.date.localeCompare(a.date) || a.id.localeCompare(b.id))
     for (const fact of sorted) {
       if (!request.matches(fact)) continue
+      if (!request.explicit && o.since && fact.settled !== undefined && fact.settled < o.since) continue
       const version = digest(fact.line)
       const pageKey = digest([request.page, fact.id])
       if (request.explicit && generation) {

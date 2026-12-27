@@ -146,6 +146,17 @@ it('空闲时合送通知，静默不打未看点，内部半截与过程只留�
   expect(archive).not.toContain('DemoOnly473')
 })
 
+it('静默核对时模型被安全检查换掉：老板也看得到那行小字，别的照旧不露', async () => {
+  const { brain, log, notify, tick } = setup()
+  const before = log().length
+  notify('第一件完成')
+  await tick(2500)
+  brain.event({ t: 'model-swap', 从: 'claude-opus-5-6', 到: 'claude-opus-5-5' } as BrainEvent)
+  brain.say('无需打扰')
+  brain.finish()
+  expect(log().slice(before).map((e) => [e.类, e.内容])).toEqual([['标记', 'Opus 5.6 被安全检查拦下，从这里起换成 Opus 5.5 回答']])
+})
+
 it('内部轮失败：档案里中文摘要和英文原文都留（额度用完照样能排查）', async () => {
   const { r, brain, notify, tick, inbox } = setup()
   brain.failNext = new Error("You've hit your 5-hour limit · resets 2:10am (Asia/Shanghai)")

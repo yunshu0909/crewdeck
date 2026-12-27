@@ -41,9 +41,11 @@ interface LabelProps {
   quota?: ChatQuota
   busy?: string
   failed?: boolean
+  /** 被安全检查自动换掉：悬停时说从哪个换到哪个。 */
+  swapped?: string
 }
 
-export function BrainLabel({ brain, model, versions, provider, effort, quota, busy, failed }: LabelProps) {
+export function BrainLabel({ brain, model, versions, provider, effort, quota, busy, failed, swapped }: LabelProps) {
   const name = brain && BRAIN_NAMES[brain]
   const tag = provider && providerTag(provider)
   return <>
@@ -53,6 +55,7 @@ export function BrainLabel({ brain, model, versions, provider, effort, quota, bu
         {model && <span hidden id="brain-product">{name}</span>}
         <span id="brain-current" className="brain-model">{model ? displayName(model, versions) : name}</span>
         {tag && <span className="brain-provider" title={provider}>{tag}</span>}
+        {swapped && <span className="brain-provider" title={swapped}>已降级</span>}
         {effort && <span className="brain-effort"> · {effortName(effort)}</span>}
         {!tag && quota && <i className="brain-dot" data-level={quota.level} title={quota.level === 'out' ? '额度用完' : '剩余额度低于 15%'} />}
       </>}

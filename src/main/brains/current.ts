@@ -16,6 +16,8 @@ type SavedBrain = {
   自动回落?: unknown
   切换设置?: BrainSetting
   外发交接?: { 收件模型: string; 校验: string }
+  /** 待交接那份写的是哪一段对话（新开对话的号；最早那段没有）。 */
+  段?: string
 }
 
 const fileOf = (state: string, dir: string) => {
@@ -147,7 +149,7 @@ export function currentBrain(state: string, dir: string, cfg: EmployeeConfig): B
 /** 记下现在用的大脑；换大脑时连同「还没交给新大脑的交接要点」文件名一起记（重启后照样交）。 */
 export function setCurrentBrain(
   state: string, dir: string, b: BrainId, 待交接?: string, 默认入口员工?: string, 待说明ZCode?: boolean, 自动回落?: boolean,
-  transfer?: Pick<SavedBrain, '切换设置' | '外发交接'>
+  transfer?: Pick<SavedBrain, '切换设置' | '外发交接' | '段'>
 ): void {
   save(fileOf(state, dir), { 脑: b, 待交接, 默认入口员工, ...(待说明ZCode ? { 待说明ZCode: true } : {}), ...(自动回落 ? { 自动回落: true } : {}), ...transfer })
 }
@@ -198,11 +200,11 @@ export function clearZCodeNotice(state: string, dir: string): void {
   }
 }
 
-/** 换大脑时写的、还没交出去的交接文件名；只有现在用的还是它写给的那个大脑才算。 */
-export function pendingHandoff(state: string, dir: string, now: BrainId): string | undefined {
+/** 换大脑时写的、还没交出去的交接文件名；只有现在用的还是它写给的那个大脑、写的也是现在这段对话才算。 */
+export function pendingHandoff(state: string, dir: string, now: BrainId, 段?: string): string | undefined {
   try {
     const o = JSON.parse(fs.readFileSync(fileOf(state, dir), 'utf8')) as SavedBrain
-    if (o.脑 !== now) return undefined
+    if (o.脑 !== now || o.段 !== 段) return undefined
     return typeof o.待交接 === 'string' && /^\d{4}-[^/\\]+\.md$/.test(o.待交接) ? o.待交接 : undefined
   } catch {
     return undefined

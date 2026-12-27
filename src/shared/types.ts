@@ -158,6 +158,8 @@ export interface BrainBadge {
   额度档?: string
   /** 实际在用的模型（知道才写）。 */
   模型?: string
+  /** 模型被安全检查自动换掉了：从你选的那个换到哪个（自己换的不写）。 */
+  换过?: { 从: string; 到: string }
   /** 实际在用的思考档位（知道才写）。 */
   思考?: string
   /** 实际在用的供应商显示名（官方不写）。 */
@@ -228,6 +230,8 @@ export interface Runtime {
   起不来?: string
   /** 你给现在这个大脑选的模型、思考等级（没选就照它自己的设置）。 */
   选的?: { 模型?: string; 思考?: string }
+  /** 点了「新开对话」还没发第一句：那条分隔线的序号，这时能撤回。 */
+  新对话?: number
   /** Claude Code 能选什么（问它自己要的；别家看「大脑.可选模型」）。每个模型带自己的思考等级。
    *  版本：每个简称的实际版本（简称→全名，没见过的不写）。问到：false 是兜底猜的列表，这时不标「已下架」。 */
   能选?: { 列表: Array<{ id: string; 名字: string; 思考: string[]; 默认?: true }>; 版本?: Record<string, string>; 问到: boolean }
@@ -414,6 +418,8 @@ export interface LogEntry {
   /** 仅在公开用户轮正常结束时，引用最后一条正式交付。 */
   交付依据?: DeliveryProof
   分身开场?: true
+  /** 新开对话的分隔线，每条一个号；撤回那条写同一个号。 */
+  分段?: { 号: string; 撤回?: true }
   /** 此条对话所在的回合使用了第三方供应商。 */
   外部模型?: true
   /** 新会话的交接标记之前，最后一条属于旧会话的对话序号。 */
@@ -610,6 +616,9 @@ export interface CrewdeckApi {
   switchOptions(id: string, to: BrainId, model?: string): Promise<SwitchOptions>
   switchBrain(id: string, to: BrainId, setting?: SwitchOptions['setting'], request?: string): Promise<'cancelled' | void>
   cancelConnection(id: string, request: string): Promise<boolean>
+  /** 同一个员工原地新开一段对话；发第一句之前能撤回。 */
+  newChat(id: string): Promise<void>
+  undoNewChat(id: string): Promise<void>
   /** 给这个员工的某个大脑选模型、思考等级（不写那项就是照它自己的设置）；下一句起生效。 */
   setBrainSetting(id: string, brain: BrainId, s: { 模型?: string; 思考?: string }): Promise<void>
   /** 读员工文件夹里的一份交接要点。 */

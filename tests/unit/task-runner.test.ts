@@ -17,6 +17,7 @@ import type { TaskRunner as Runner } from '../../src/main/tasks/runner'
 import type { ProcessInfo } from '../../src/main/tasks/processes'
 import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
+import { faultAt } from './new-chat-helpers'
 
 const FAKE_CLAUDE = fileURLToPath(new URL('../fakes/fake-claude.mjs', import.meta.url))
 const modules = import.meta.glob<typeof import('../../src/main/tasks/runner')>('../../src/main/tasks/*.ts')
@@ -136,6 +137,30 @@ it('子活题面只留在自己的档案，原生请求拒绝，缺结案时用�
   expect(readLog(dir).entries).toEqual([])
   expect(fs.existsSync(path.join(dir, '活', input.uuid, '对话'))).toBe(true)
 })
+
+it('交卷时读对话记录失败一次：照样算正常做完，最后回话在', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { TaskRunner } = await getRunner() ?? {}
+  let n = 1
+  for (; ; n++) {
+    const { place, dir, request } = setup('claude')
+    const brain = new FakeBrain()
+    const lane = new TaskRunner!(place, () => brain, { snapshot: () => [] })
+    lanes.push(lane)
+    const input = request()
+    const run = lane.run(input)
+    await until(() => brain.sent)
+    const f = faultAt('读', n)
+    brain.emit({ t: 'say', itemId: '末', text: '这是最后回话' })
+    brain.finish()
+    const result = await run.catch((e: Error) => e)
+    const where = f.off()
+    expect(result, where).toMatchObject({ normal: true, text: '这是最后回话' })
+    expect(readLog(path.join(dir, '活', input.uuid)).entries.map((e) => e.内容).slice(-2), where).toEqual(['这是最后回话', '结束'])
+    if (!where) break
+  }
+  expect(n).toBeGreaterThan(3)
+}, 40_000)
 
 it('合规未事件的窗口只提醒一次，恢复事件后再计时，提醒不释放进程', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')

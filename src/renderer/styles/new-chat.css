@@ -1,0 +1,13 @@
+/* 新开对话：顶栏按钮和对话里的分隔线（定稿 specs/模型提示与新开对话/定稿/） */
+.new-chat {
+  position: absolute; right: 16px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+  border-radius: 999px; color: var(--text2); font-size: 12.5px; white-space: nowrap;
+}
+.new-chat:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.new-chat:disabled { opacity: .45; }
+.new-chat:focus-visible, .new-chat-line .link:focus-visible, .marker .link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.new-chat-line { align-self: stretch; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text3); padding: 10px 0; }
+.new-chat-line::before, .new-chat-line::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.new-chat-line .link { font-size: 12px; }
+.brain-actions .inspect.new-chat-link { white-space: nowrap; margin-left: -6px; }

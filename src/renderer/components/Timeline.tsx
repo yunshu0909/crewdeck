@@ -13,7 +13,9 @@ import { bareCommand, DeliveryCards, ErrorBlock, realSteps, ResumeButton, StepsL
 export { bareCommand } from './Cards'
 import { friendlyBrainError, turnOutcome, withoutProgressLines, type TurnOutcome } from '../../shared/outcome'
 import { choiceState } from '../../shared/choice'
+import { chats } from '../../shared/new-chat'
 import { withoutAsk } from '../../shared/ask'
+import { chatRow, type NewChatView } from './NewChat'
 import { AskMark, AskReplyBubble, cardRows, replyRows } from './AskCard'
 
 // 对话一律当文字显示：React 只插文字，不插网页代码。员工的话按 Markdown 拆成元素排版（也不插网页代码）。
@@ -421,6 +423,8 @@ export function Timeline(props: {
   notice?: { seq: number }
   /** 写锁时「换大脑」：打开大脑面板（只给最后一轮出错停住的）。 */
   onSwitchBrain?: () => void
+  /** 新开对话：分隔线和换模型小字里的入口。 */
+  chat?: NewChatView
   /** 往上翻到顶：再往前取一段。 */
   onOlder?: () => Promise<void>
   /** 总管对话里的卡（起草的、已入职的）：按时间排进对话；时间是空的排最后。 */
@@ -572,6 +576,7 @@ export function Timeline(props: {
   }
   const pending = new Set(props.pending)
   const choices = choiceState(detail.对话)
+  const chat = chats(detail.对话)
   const first = detail.我是谁.split(/\n\s*\n/)[0]?.trim()
   const name = detail.概要.名字
   const face = props.face ?? detail.概要
@@ -688,6 +693,11 @@ export function Timeline(props: {
       prevTime = new Date(e.时间).getTime()
       return
     }
+    const row = chatRow(e, props.chat)
+    if (row !== undefined) {
+      if (row) put('center', `m${e.序号}`, row, e.时间)
+      return
+    }
     const turn = at.get(i)
     // 这一轮第一段（第一句员工话之前）的灰字：挂在员工这一串的开头，后续话和卡片都排在它下面
     const start = turn ? startLine.get(turn) : undefined
@@ -702,7 +712,8 @@ export function Timeline(props: {
     // 自动草稿检查那一轮里有一句 Crewdeck 自己落的检查小字：不给「重试 / 接着做」，由检查逻辑自己接着走
     const autoTurn =
       !!turn && turn.s >= 0 && turn.e >= 0 && detail.对话.slice(turn.s, turn.e + 1).some((x) => x.类 === '标记' && typeof x.内容 === 'string' && x.内容.startsWith('Crewdeck 检查草稿：'))
-    const canRetry = !autoTurn
+    // 别的段里的那句也不给：重发会发进现在这段
+    const canRetry = !autoTurn && chat.of(e.序号) === chat.now
     if (e.类 === '过程') return
     if (e.类 === '标记' && typeof e.内容 === 'string') {
       if (e.内容 === '开始') return
@@ -746,7 +757,7 @@ export function Timeline(props: {
       if (e.内容 === '结束') return
       if (e.内容.startsWith('你停下了')) {
         put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号}>{e.内容.replace(/^你停下了/, '你让它停下了')}</div>, e.时间)
-        if (turn === lastTurn && !props.working && props.onRetry && e.内容 !== '你停下了' && props.keptUnsent !== undefined && detail.对话.findLast((x) => x.类 === '你')?.序号 === props.keptUnsent) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} label="重试" onResume={props.onRetry} />)
+        if (turn === lastTurn && !props.working && props.onRetry && e.内容 !== '你停下了' && canRetry && props.keptUnsent !== undefined && detail.对话.findLast((x) => x.类 === '你')?.序号 === props.keptUnsent) put('center', `r${e.序号}`, <ResumeButton key={`r${e.序号}`} label="重试" onResume={props.onRetry} />)
         return
       }
     }

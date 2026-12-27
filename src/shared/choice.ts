@@ -1,4 +1,5 @@
 import type { LogEntry } from './types'
+import { chats } from './new-chat'
 
 // 回话里带的选择题（Codex 边干边问）怎么显示、算不算答过。主进程和窗口用同一份判法。
 
@@ -39,12 +40,13 @@ export interface ChoiceState {
  * 看一份对话记录：哪条提问已经答过、哪条已经过去。
  * - 主进程点选项成功后记的「答了题 #序号」算答过。
  * - 老板自己发的一句话，只要那一轮真发出去了（含失败后重试送达），也算答过之前所有没答的题。
- * - 例行任务自动发的那句不算；换过大脑之后，之前的题算过去。
+ * - 例行任务自动发的那句不算；换过大脑、新开过对话之后，之前的题算过去。
  */
 export function choiceState(entries: LogEntry[]): ChoiceState {
   const askedEntries = entries.filter((e) => e.类 === '员工' && Array.isArray(e.选择) && e.选择.length > 0)
   const asked = askedEntries.map((e) => e.序号)
   const answered = new Set<number>()
+  const chat = chats(entries)
   const stale = new Set<number>()
   entries.forEach((e, i) => {
     if (e.类 === '标记' && typeof e.内容 === 'string') {
@@ -63,8 +65,10 @@ export function choiceState(entries: LogEntry[]): ChoiceState {
     if (!typed) return
     const hit = [...askedEntries]
       .reverse()
-      .find((q) => q.序号 < e.序号 && !answered.has(q.序号) && !stale.has(q.序号) && q.选择!.some((c) => c.选项.some((o) => o.trim() === typed)))
+      .find((q) => q.序号 < e.序号 && chat.of(q.序号) === chat.of(e.序号) && !answered.has(q.序号) && !stale.has(q.序号) && q.选择!.some((c) => c.选项.some((o) => o.trim() === typed)))
     if (hit) answered.add(hit.序号)
   })
+  // 别的段（包括撤回掉的）里问的题：那个会话已经离开了
+  for (const q of asked) if (chat.of(q) !== chat.now && !answered.has(q)) stale.add(q)
   return { answered, stale, unanswered: asked.filter((q) => !answered.has(q) && !stale.has(q)) }
 }

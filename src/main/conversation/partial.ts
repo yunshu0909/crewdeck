@@ -39,6 +39,20 @@ export function hasPendingReport(file: string, identity: string): boolean {
   }
 }
 
+/** 说完了却还没记下的几段：逐段记，一段没记成不耽误下一段。返回是不是都记下了。 */
+export function logRest(id: string, words: Iterable<string>, write: (text: string) => void): boolean {
+  let all = true
+  for (const text of words) {
+    try {
+      write(text)
+    } catch (err) {
+      all = false
+      console.error(`[crewdeck] ${id} 最后一句没记下：${(err as Error).message}`)
+    }
+  }
+  return all
+}
+
 export function recoverPartialFile(file: string, dir: string, identity: string): void {
   let left: PartialFile
   try {

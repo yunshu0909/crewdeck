@@ -25,6 +25,8 @@ import { keepEarlier, Timeline, type LiveView } from './components/Timeline'
 import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
 import { latestStatus } from './latestStatus'
+import { NewChatButton, useNewChat } from './components/NewChat'
+import { SendQueueList } from './components/SendQueueList'
 import { linkKind } from '../shared/markdown'
 
 const statuses = latestStatus(window.crewdeck.runtime), api = { ...window.crewdeck, runtime: statuses.runtime }
@@ -699,6 +701,10 @@ export function App() {
   const showDrafts = !!summary?.总管 && work === '空闲' && draftFresh && draftsOk
   // 每个员工是不是正在发：切走再回来也认，免得同一句发两遍
   const [sending, setSending] = useState<Record<string, boolean>>({})
+  const chat = useNewChat({
+    id: sel, entries: detail?.概要.id === sel ? detail?.对话 : undefined, rt, idle: work === '空闲', blocked: !rt || !!sending[sel ?? ''],
+    onError: (e) => setError(errText(e)), onDone: (id) => { setError(undefined); setOverlay((o) => (o === 'brain' ? undefined : o)); jump(id) }
+  })
 
   if (boot?.错误) {
     return (
@@ -748,6 +754,7 @@ export function App() {
               <span className="pill-name">{summary.名字}</span>
             </button>
           )}
+          {summary && detail?.概要.id === summary.id && <NewChatButton chat={chat} />}
         </div>
         {!emps.length ? (
           <>
@@ -807,7 +814,7 @@ export function App() {
                       if (!entry.未发出) setHintResets((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }))
                     }}
                     keptUnsent={keptUnsent[summary.id]}
-                    onSwitchBrain={() => setOverlay('brain')}
+                    onSwitchBrain={() => setOverlay('brain')} chat={chat}
                     onOlder={async () => {
                       const id = summary.id
                       const first = detail.对话[0]?.序号
@@ -878,24 +885,10 @@ export function App() {
                   />
                 </Boundary>
                 {!!rt?.队列?.length && (
-                  <ul className="send-queue" aria-label="待发消息">
-                    {rt.队列.map((item) => (
-                      <li key={item.id}>
-                        <div className="queued-content">
-                          <b>{item.状态}</b>
-                          <span title={item.文字}>{item.文字}</span>
-                          {!!item.附件.length && <small>{item.附件.join('、')}</small>}
-                          {item.原因 && <small>{item.原因}</small>}
-                        </div>
-                        {item.可发 && (
-                          <button type="button" className="textbtn" disabled={work !== '空闲' || !!blocked || !!loginBlock}
-                            onClick={() => { const id = summary.id; jump(id); void api.queueAction(id, item.id, 'send').catch((e) => setError(errText(e))) }}>发出去</button>
-                        )}
-                        <button type="button" className="textbtn"
-                          onClick={() => void api.queueAction(summary.id, item.id, 'withdraw').catch((e) => setError(errText(e)))}>撤回</button>
-                      </li>
-                    ))}
-                  </ul>
+                  <SendQueueList items={rt.队列} canSend={work === '空闲' && !blocked && !loginBlock} onAct={(item, action) => {
+                    if (action === 'send') jump(summary.id)
+                    void api.queueAction(summary.id, item, action).catch((e) => setError(errText(e)))
+                  }} />
                 )}
                 <ProgressTray
                   key={`tray-${summary.id}`}
@@ -985,7 +978,7 @@ export function App() {
                           : rt?.大脑?.可选模型
                             ? { models: rt.大脑.可选模型 }
                             : {})}
-                        open={overlay === 'brain'}
+                        chat={chat} open={overlay === 'brain'}
                         onOpen={(v) => {
                           // 换完大脑时你已经切去别的员工：不关那位员工的面板
                           if (!v && selNow.current !== summary.id) return

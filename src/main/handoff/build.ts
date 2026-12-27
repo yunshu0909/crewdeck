@@ -1,10 +1,11 @@
 import { deliveryStatus } from '../../shared/choice'
+import { currentChat } from '../../shared/new-chat'
 import { maskKeys } from '../api-keys/mask'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { BRAIN_NAMES, type BrainId, type LogEntry } from '../../shared/types'
-import { readLog } from '../conversation/log'
+import { readWhole } from '../conversation/log'
 import { redact } from '../conversation/redact'
 import { createInside } from '../employees/writer'
 import { currentPage } from '../memory/long-page'
@@ -64,8 +65,9 @@ export function buildHandoff(o: HandoffOptions): string {
     const handoff = prepareSwitchHandoff(o)
     return handoff.fallback(handoff.simple)
   }
-  const all = readLog(o.dir).entries
-  const entries = (o.upTo === undefined ? all : all.slice(0, o.upTo)).filter((e) => !e.外部模型)
+  const all = readWhole(o.dir)
+  const seen = o.upTo === undefined ? all : all.slice(0, o.upTo)
+  const entries = currentChat(seen).filter((e) => !e.外部模型) // 新开过对话：前面那段不带
   // 没发给大脑的话（停下了、没接上）和没被确认收下的选项不算老板说过：别让下一段会话把它当指令。重试送达后才算。
   const delivered = (i: number) => {
     const status = entries[i]!.类 === '你' ? deliveryStatus(entries, i) : undefined

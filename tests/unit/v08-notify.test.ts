@@ -3,7 +3,7 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { explicitHelp, Notifier, type Shown } from '../../src/main/notify'
 import { readNotify, writeNotify } from '../../src/main/settings'
-import type { UnseenState } from '../../src/shared/types'
+import type { LogEntry, UnseenState } from '../../src/shared/types'
 import { tempPlace } from './helpers'
 
 // 0.8 第 4 件：没看的记录、该不该弹（U1、U2）
@@ -148,4 +148,29 @@ it('U4 「等你的」排序用的时刻：每次加一记下这一刻，随名�
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('新开对话：等你答的数字收掉；撤回只放回还答得了的，不重复弹，重开也一样', () => {
+  const first = make()
+  const at = '2026-12-27T00:00:00.000Z'
+  const asked = (序号: number): LogEntry => ({ 序号, 时间: at, 类: '员工', 内容: '选哪个？', 选择: [{ 标题: '选哪个', 选项: ['甲', '乙'] }] })
+  const mark = (序号: number, 内容: string): LogEntry => ({ 序号, 时间: at, 类: '标记', 内容 })
+  const log = [asked(3), asked(4)]
+  first.n.question('甲', '第一问', 3)
+  first.n.question('甲', '第二问', 4)
+  first.n.question('乙', '别人的题', 9)
+  expect(first.badges.at(-1)).toBe(3)
+  log.push({ ...mark(5, '新对话'), 分段: { 号: 'a' } })
+  first.n.marked('甲', log.at(-1)!, () => log)
+  expect(first.badges.at(-1)).toBe(1)
+  // 新对话里例行任务又问了一道，然后撤回；第二问在别处已经答过
+  log.push(asked(6))
+  first.n.question('甲', '新段的题', 6)
+  const { n, badges, shown } = make(first.place)
+  log.push(mark(7, '答了题 #4'), { ...mark(8, '撤回了新对话'), 分段: { 号: 'a', 撤回: true } })
+  n.marked('甲', log.at(-1)!, () => log)
+  expect(badges.at(-1)).toBe(2)
+  expect(shown).toEqual([])
+  n.replied('甲', 3)
+  expect(badges.at(-1)).toBe(1)
 })

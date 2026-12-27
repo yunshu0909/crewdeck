@@ -1,7 +1,7 @@
 /* 侧栏的部门、搜索和右边那一页（#147）。尺寸照 specs/侧栏找人/定稿。 */
 .app.with-rail { --side-w: 312px; }
-.dept-cover, .find-pop { --warn: #a34a08; }
-@media (prefers-color-scheme: dark) { .dept-cover, .find-pop { --warn: #ffb46d; } }
+.dept-cover, .find-pop, .dept-menu { --warn: #a34a08; }
+@media (prefers-color-scheme: dark) { .dept-cover, .find-pop, .dept-menu { --warn: #ffb46d; } }
 
 /* 顶上的搜索框：窗口顶上这一条能拖窗口，框本身不能算在里面 */
 .side-top { display: flex; align-items: center; justify-content: flex-end; padding-right: 12px; }
@@ -94,6 +94,8 @@
 .dept-menu button { display: flex; gap: 14px; width: 100%; padding: 5px 10px; border-radius: 7px; text-align: left; outline-offset: -2px; }
 .dept-menu button:hover:not(:disabled) { background: var(--hover); }
 .dept-menu button:disabled { opacity: 0.45; }
+.dept-menu hr { margin: 4px 10px; border: 0; border-top: 1px solid var(--border); }
+.dept-menu .del { color: var(--warn); }
 .dept-menu em { margin-left: auto; font-style: normal; color: var(--text3); }
 .dept-ghost {
   position: fixed; z-index: 70; pointer-events: none; display: flex; align-items: center; gap: 7px; padding: 5px 12px 5px 7px;

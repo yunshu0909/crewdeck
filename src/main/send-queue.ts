@@ -124,14 +124,18 @@ export class SendQueue {
     return path.join(this.folder, '队列.json')
   }
 
+  /** 内存里改了、还没写进盘。 */
+  private unsaved = false
+
   private save(data: Saved, live = false): void {
     // 回执和收尾即使写不进盘也先保留在内存，重开再按对话中的消息编号对账。
-    if (live) this.data = data
+    if (live) { this.data = data; this.unsaved = true }
     fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 })
     const temp = `${this.file}.tmp`
     fs.writeFileSync(temp, JSON.stringify(data), { mode: 0o600 })
     fs.renameSync(temp, this.file)
     this.data = data
+    this.unsaved = false
   }
 
   private pastePath(id: string, index: number): string {
@@ -205,6 +209,11 @@ export class SendQueue {
   get canSendDirectly(): boolean {
     // 只有还等着自动发的话才排在新话前面。ordered 只管旧话的放行顺序。
     return !this.data.items.some(item => !item.reason)
+  }
+
+  /** 断网中断的那一轮还等着接回原来的会话。 */
+  get resuming(): boolean {
+    return this.data.items.some(item => item.续接 && !item.reason)
   }
 
   next(): QueueItem | undefined {
@@ -311,6 +320,11 @@ export class SendQueue {
 
   asked(seq: number): void {
     if (this.data.question === undefined || this.data.question < seq) this.save({ ...this.data, question: seq }, true)
+  }
+
+  /** 新开、撤回：等你答的那道整个换掉（没有就清掉）；没写进盘就报错，下次再写。 */
+  reopen(question?: number): void {
+    if (this.unsaved || this.data.question !== question) this.save({ ...this.data, question }, true)
   }
 
   sent(seq: number): void {

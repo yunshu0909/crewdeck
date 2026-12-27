@@ -93,6 +93,12 @@ export const isOpen = (task: TaskRecord) => ['排队', '在做', '等员工回�
 export const needsEmployee = (task: TaskRecord) => !['排队', '在做'].includes(task.状态)
 export const isTerminal = (task: TaskRecord) => task.状态 !== '等员工回答' && needsEmployee(task)
 
+/** 了结的活是什么时候了结的（没记时间是空字）；还在手上的（在做、等老板定、被打断、卡住还没说）是 undefined。新开对话后，之前了结的不主动带。 */
+export function settledAt(task: TaskRecord): string | undefined {
+  if (isOpen(task) || task.等老板定 || task.状态 === '被打断' || (task.状态 === '卡住' && task.未交代)) return undefined
+  return task.结束 ?? task.经过?.at(-1)?.时间 ?? ''
+}
+
 /** 旧账没有结束时间时，只从明确的卡住记录还原，不拿开工或最后发话时间代替。 */
 export function stuckSince(task: TaskRecord): string | undefined {
   if (task.状态 !== '卡住') return undefined

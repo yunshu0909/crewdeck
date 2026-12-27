@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { NotifySettings, TurnOutcome, UnseenState } from '../shared/types'
+import { choiceState } from '../shared/choice'
+import { isChatMark } from '../shared/new-chat'
+import type { LogEntry, NotifySettings, TurnOutcome, UnseenState } from '../shared/types'
 import type { TaskReport } from './tasks/scheduler'
 import { rootKey, type Place } from './paths'
 
@@ -18,7 +20,7 @@ export interface Shown {
 }
 
 type Item = { id: string; key: string; kind: 'reply' | 'choice' | 'blocked' | 'card' | 'done' }
-type Saved = { unseen: string[]; counts?: Record<string, number>; lastAt?: Record<string, number>; items: Item[] }
+type Saved = { unseen: string[]; counts?: Record<string, number>; lastAt?: Record<string, number>; items: Item[]; shelved?: Record<string, Item[]> }
 
 export interface NotifyDeps {
   place: Place
@@ -58,6 +60,8 @@ export class Notifier {
   private latest = new Map<string, number>()
   private readThrough = new Map<string, number>()
   private items: Item[]
+  /** 点「新开对话」时收起来的待答，撤回时放回去。 */
+  private shelved: Record<string, Item[]>
   private viewing: { id?: string; focused: boolean } = { focused: false }
   private lastTurn = new Map<string, number>()
   private serial = 0
@@ -81,6 +85,8 @@ export class Notifier {
     this.items = Array.isArray((data as Partial<Saved>)?.items)
       ? (data as Saved).items.filter((item) => item && typeof item.id === 'string' && typeof item.key === 'string' && ['reply', 'choice', 'blocked', 'done'].includes(item.kind))
       : []
+    const shelved = (data as Partial<Saved>)?.shelved
+    this.shelved = shelved && typeof shelved === 'object' ? shelved : {}
   }
 
   private read(): Record<string, unknown> {
@@ -95,7 +101,7 @@ export class Notifier {
 
   private save(): void {
     try {
-      const data: Saved = { unseen: [...this.unseen.keys()], counts: Object.fromEntries(this.unseen), lastAt: Object.fromEntries(this.lastAt), items: this.items }
+      const data: Saved = { unseen: [...this.unseen.keys()], counts: Object.fromEntries(this.unseen), lastAt: Object.fromEntries(this.lastAt), items: this.items, shelved: this.shelved }
       const all = { ...this.read(), [rootKey(this.d.place)]: data }
       fs.mkdirSync(this.d.place.state, { recursive: true })
       const target = path.join(this.d.place.state, FILE)
@@ -219,6 +225,7 @@ export class Notifier {
     this.latest.delete(id)
     this.readThrough.delete(id)
     this.lastAt.delete(id)
+    delete this.shelved[id]
     const unseen = this.unseen.delete(id)
     if (!this.remove(id, () => true) && unseen) this.changed()
   }
@@ -240,8 +247,20 @@ export class Notifier {
     this.remove(id, (item) => item.kind === 'blocked' && Number(item.key) < before)
   }
 
-  closeChoices(id: string): void {
-    this.remove(id, (item) => item.kind === 'choice')
+  /** 换大脑：旧选择题收掉。新开对话：等你答的先收起来；撤回：那段里问的不算了，收起来的还答得了就放回去，不再弹。 */
+  marked(id: string, mark: LogEntry, entries: () => LogEntry[]): void {
+    if (String(mark.内容).startsWith('换成了')) this.remove(id, (item) => item.kind === 'choice')
+    if (!isChatMark(mark)) return
+    const asks = this.items.filter((item) => item.id === id && (item.kind === 'reply' || item.kind === 'choice'))
+    let back: Item[] = []
+    if (!mark.分段!.撤回) this.shelved[id] = asks
+    else {
+      const open = choiceState(entries()).unanswered.map(String)
+      back = (this.shelved[id] ?? []).filter((item) => item.kind === 'reply' || open.includes(item.key))
+      delete this.shelved[id]
+    }
+    this.items = [...this.items.filter((item) => !asks.includes(item)), ...back]
+    this.changed()
   }
 
   question(id: string, what: string, seq: number): void {
