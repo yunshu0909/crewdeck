@@ -96,6 +96,30 @@ describe('测试临时文件夹清理', () => {
     }
   })
 
+  it('T6 兜底扫的时候：另一轮还在跑的测试留了记号的假大脑不碰，没人认的才收', async () => {
+    const b = base()
+    const root = path.join(b, '.crewdeck-test-brains')
+    const live = path.join(root, `crewdeck-run-${process.pid}-other`)
+    fs.mkdirSync(live, { recursive: true })
+    // 父进程马上退出，假大脑就归系统收养（PPID=1），跟另一轮测试里脱离出去的一模一样
+    const orphan = () => new Promise<number>((resolve) => {
+      const script = `const c = require('node:child_process').spawn('node', [${JSON.stringify(path.resolve('tests/fakes/fake-codex.mjs'))}, 'app-server'], { detached: true, stdio: 'ignore', env: { ...process.env, FAKE_CODEX_IGNORE_TERM: '1' } }); console.log(c.pid); c.unref(); process.exit(0)`
+      const p = spawn('node', ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] })
+      p.stdout.once('data', (d) => resolve(Number(String(d).trim())))
+    })
+    const parent = (pid: number) => execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+    const kept = await orphan()
+    fs.writeFileSync(path.join(live, String(kept)), startedOf(kept))
+    for (let i = 0; i < 100 && parent(kept) !== '1'; i++) await new Promise((r) => setTimeout(r, 20))
+    try {
+      killOrphanFakeBrains(b)
+      await new Promise((r) => setTimeout(r, 200))
+      expect(() => process.kill(kept, 0)).not.toThrow()
+    } finally {
+      try { process.kill(kept, 'SIGKILL') } catch { /* 已经没了 */ }
+    }
+  })
+
   it('T3 不是测试留下的不碰：没有记号的 run 文件夹、别的 crewdeck-* 名字、同名的普通文件', () => {
     const b = base()
     const unmarked = path.join(b, `crewdeck-run-${deadPid()}-zzz`)

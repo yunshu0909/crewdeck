@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 // 选组、解释和执行共用一个计划。历史回放只读 Git 对象，不切换当前副本。
 // node scripts/test-tiers.mjs merge --explain --diff <base>...<head>
-// npm run test:merge -- --base main --record /path/to/测试结果.json
+// 合并前的完整测试一律从 排队跑.py --完整 进来：它查审核结论、占名额，并用 TEST_LANES 告诉这里窗口测试分几路。
 import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { core, groups, groupsForTest, impact } from '../tests/test-groups.mjs'
+import { flakyCommand, judge, ledgerPath, passedAlone, readReport, RERUNS, rerunCommand, TOO_MANY, withReport } from './test-flaky.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const pack = 'tests/e2e/pack.e2e.ts'
@@ -39,24 +41,30 @@ export function createPlan(mode, changes = [], windows = listTests('tests/e2e', 
   const evidence = {}
   const direct = new Set(changes.map(c => c.file))
   let fallback = false
+  const unknown = []
+  // 只改了文档或单测本身：窗口里看得到的东西没变，不用开窗口
+  let light = true
   for (const change of changes) {
     const { file } = change
     if (related && (units.includes(file) || windows.includes(file))) continue
+    // 单测文件本身：全部单测本来就跑，不牵连窗口
+    if (merge && units.includes(file)) { evidence[file] = []; continue }
     const { names, risk } = impact(change)
     evidence[file] = risk ?? names
+    if (risk || names.length || windows.includes(file)) light = false
     // 一个窗口文件可能覆盖几种产品能力。仅改用例时跑整个文件，不沿共用关系反向扩组。
     if (windows.includes(file) && !risk) continue
     if (risk) reasons.push(file + ' · ' + risk)
-    if (risk && names.length === 0) fallback = true
+    if (risk && names.length === 0) { fallback = true; unknown.push(file) }
     for (const name of names) affected.add(name)
   }
 
-  const full = release || (merge && reasons.length > 0)
+  const full = release || (merge && !light)
   const app = mode === 'app' || full
   const needPack = release || mode === 'pack' || affected.has('pack') || direct.has(pack)
   if (needPack && !windows.includes(pack)) throw new Error('找不到打包测试 ' + pack)
   if (app && !windows.some(f => f !== pack)) throw new Error('找不到应用窗口测试')
-  const smoke = mode === 'core' || (merge && !full) || (related && fallback)
+  const smoke = mode === 'core' || (related && fallback)
   const names = [...affected].filter(g => g !== 'pack').sort()
   const files = new Set(windows.filter(f => f === pack ? needPack :
     app || groupsForTest(f).some(g => affected.has(g))))
@@ -89,55 +97,111 @@ export function createPlan(mode, changes = [], windows = listTests('tests/e2e', 
     step(labels, 'npx', ...playwrightArgs(selected, partial))
   }
   const info = {
-    升级全套: full, 升级原因: release ? ['版本定版'] : reasons,
+    升级全套: full, 升级原因: release ? ['版本定版'] : full && !reasons.length ? ['合并前完整测一次'] : reasons,
     应跑组: steps.flatMap(s => s.labels), 窗口文件列表: selected
   }
   if (related) info.单测文件列表 = allUnits ? units.sort() : unitFiles
-  return { steps, info, partial, evidence }
+  const expect = { 单测: allUnits ? units : unitFiles, 窗口: selected }
+  return { steps, info, partial, evidence, scope: { names: [...affected], changed: [...direct], unknown: release ? ['这一版攒的全部改动'] : unknown }, expect }
 }
 
-function run(cmd, args) {
-  const result = spawnSync(cmd, args, { cwd: root, stdio: 'inherit' })
+function run(cmd, args, env = {}) {
+  const result = spawnSync(cmd, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
   if (result.error) console.error(result.error.message)
-  return result.status ?? 1
+  return result.signal ? 128 + os.constants.signals[result.signal] : result.status ?? 1
+}
+
+const kindOf = ({ args }) => args[0] === 'playwright' ? '窗口' : args.includes('test:unit') ? '单测' : undefined
+
+/** 跑一步并核对报告。返回 { code, items, 说明 }：退出码是 0，报告却缺了、断了、少了文件，也不算过。 */
+function runStep(step, kind, { file, lanes, expect, root: at }, runner) {
+  const extra = withReport(kind, kind === '窗口' ? [...step.args, '--workers=' + lanes] : [...step.args, '--', '--allowOnly=false'], file)
+  const code = runner(step.cmd, extra.args, extra.env)
+  const report = readReport(kind, file, at)
+  const lost = expect.filter(f => !report.files.includes(f))
+  const broken = report.broken || (lost.length ? '这些文件没跑到：' + lost.slice(0, 5).join('、') : '')
+  if (code === 0 && broken) return { code: 5, items: report.items, broken }
+  return { code, items: report.items, broken }
+}
+
+/** 没过的单独重跑 3 遍，判放不放行，记进名单。返回这一步最后算不算过。 */
+function recheck({ code, items, broken }, { scope, ledger, commit, temp }, runner, notes) {
+  const failed = items.filter(x => x.结果 === '没过')
+  // 只有「跑完了、就是有几项没过」（退出码 1）才值得重跑；被打断、报告不能信、一下子没过很多的都不算偶尔
+  if (code !== 1 || broken || !failed.length || failed.length > TOO_MANY) return false
+  let pass = true
+  for (const [n, f] of failed.entries()) {
+    console.log(`\n没过：${f.文件} · ${f.标题}。单独重跑 ${RERUNS} 遍。`)
+    const [cmd, args] = rerunCommand(f)
+    let good = 0
+    for (let i = 0; i < RERUNS && good === i; i++) {
+      const file = path.join(temp, `重跑-${n}-${i}.json`), extra = withReport(f.种类, args, file)
+      const again = runner(cmd, extra.args, extra.env)
+      if (passedAlone(f, again, readReport(f.种类, file, root))) good++
+    }
+    // 真毛病直接修，不算「不稳」；时过时不过的不管放不放行都记名单
+    const why = good === RERUNS ? judge(f, scope, ledger, commit) : [`单独重跑第 ${good + 1} 遍没过，或没真跑到它，当真毛病查`]
+    notes.push({ 种类: f.种类, 文件: f.文件, 标题: f.标题, 报错: f.各条报错.join('\n').slice(0, 600), 重跑过几遍: good, 放行: !why.length, 原因: why })
+    if (why.length) pass = false
+    console.log(why.length ? `不放行：${why.join('；')}。` : '3 遍都过，先放行，记进不稳名单，7 天内查清。')
+  }
+  return pass
 }
 
 // 先替换掉同路径的旧绿灯。即使中断，未结束的组也不能变成「通过」。
-export function execute(plan, { commit, base, record }, runner = run) {
+export function execute(plan, { commit, base, record, lanes = 1, ledger, runId }, runner = run) {
   const start = Date.now()
   const result = {
-    提交: commit, 基准: base, ...plan.info, 通过组: [], 失败组: [], 漏跑组: [...plan.info.应跑组],
-    退出码: 1, 耗时秒: 0
+    ...(runId ? { 运行号: runId } : {}), 提交: commit, 基准: base, ...plan.info, 通过组: [], 失败组: [], 漏跑组: [...plan.info.应跑组],
+    退出码: 1, 耗时秒: 0, 窗口路数: lanes, 时过时不过: [], 最慢: []
   }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'crewdeck-report-'))
   function save() {
     if (!record) return
     result.耗时秒 = (Date.now() - start) / 1000
-    const temp = record + '.' + process.pid + '.tmp'
+    const next = record + '.' + process.pid + '.tmp'
     fs.mkdirSync(path.dirname(record), { recursive: true })
     try {
-      fs.writeFileSync(temp, JSON.stringify(result, null, 2) + '\n')
-      fs.renameSync(temp, record)
+      fs.writeFileSync(next, JSON.stringify(result, null, 2) + '\n')
+      fs.renameSync(next, record)
     } finally {
-      fs.rmSync(temp, { force: true })
+      fs.rmSync(next, { force: true })
     }
   }
-  save()
-  for (const { cmd, args, labels } of plan.steps) {
-    const code = runner(cmd, args)
-    result.漏跑组.splice(0, labels.length)
-    // 同一次 Playwright 失败时整批不能作为通过证据。
-    if (code !== 0) {
-      result.失败组.push(...labels)
-      result.退出码 = code
-      save()
-      return code
-    }
-    result.通过组.push(...labels)
+  try {
     save()
+    for (const [i, step] of plan.steps.entries()) {
+      const kind = ledger ? kindOf(step) : undefined
+      let code
+      if (kind) {
+        const got = runStep(step, kind, { file: path.join(temp, i + '.json'), lanes, expect: plan.expect[kind], root }, runner)
+        code = got.code
+        const ran = got.items.filter(x => x.结果 !== '跳过')
+        result.实际执行用例数 = (result.实际执行用例数 ?? 0) + ran.length
+        result.最慢 = [...result.最慢, ...ran.map(({ 文件, 标题, 秒 }) => ({ 文件, 标题, 秒 }))].sort((a, b) => b.秒 - a.秒).slice(0, 15)
+        if (got.broken) {
+          result.报告问题 = got.broken
+          console.log('\n测试报告不能算数：' + got.broken + '。')
+        }
+        if (code !== 0 && recheck(got, { scope: plan.scope, ledger, commit, temp }, runner, result.时过时不过)) code = 0
+      } else code = runner(step.cmd, step.args)
+      result.漏跑组.splice(0, step.labels.length)
+      // 同一次 Playwright 失败时整批不能作为通过证据。
+      if (code !== 0) {
+        result.失败组.push(...step.labels)
+        result.退出码 = code
+        save()
+        return code
+      }
+      result.通过组.push(...step.labels)
+      save()
+    }
+    result.退出码 = 0
+    save()
+    return 0
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
   }
-  result.退出码 = 0
-  save()
-  return 0
 }
 
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
@@ -150,21 +214,32 @@ function readChange(file, range) {
 }
 
 function main([mode, ...args]) {
-  const { positionals, values: { base, diff: range, record, explain } } = parseArgs({
+  const { positionals, values: { base, diff: range, record: given, explain, clear, why } } = parseArgs({
     args, allowPositionals: true,
-    options: { base: { type: 'string' }, diff: { type: 'string' }, record: { type: 'string' }, explain: { type: 'boolean' } }
+    options: { base: { type: 'string' }, diff: { type: 'string' }, record: { type: 'string' }, explain: { type: 'boolean' },
+      clear: { type: 'string' }, why: { type: 'string' } }
   })
-  if (!['related', 'core', 'pack', 'app', 'merge', 'release'].includes(mode)) throw new Error('请选择 related / core / pack / app / merge / release')
-  if (record && (explain || !['merge', 'release'].includes(mode))) throw new Error('只有实际执行 merge 或 release 才能记录结果')
+  if (mode === 'flaky') return flakyCommand(ledgerPath(root), { clear, why })
+  const gate = mode === 'merge' || mode === 'release'
+  // 排队跑 --完整 用 TEST_RECORD 指好了任务文件夹里的位置
+  const record = gate && !explain ? process.env.TEST_RECORD : undefined
+  if (!['related', 'core', 'pack', 'app', 'merge', 'release'].includes(mode)) throw new Error('请选择 related / core / pack / app / merge / release / flaky')
+  if (given && !gate) throw new Error('只有 merge 或 release 才能记录结果')
   if (positionals.length && (mode !== 'related' || range)) throw new Error('只有 related 可直接传文件，不能和 --diff 混用')
   if (base && (mode !== 'merge' || range)) throw new Error('--base 只用于 merge，不能和 --diff 混用')
   if (range && !['merge', 'related'].includes(mode)) throw new Error('--diff 只用于 merge 或 related')
+  // 合并前和定版的完整测试只从 排队跑 --完整 进：审过没有、跟没跟上主线、占不占名额都归它管
+  const runId = process.env.TEST_RUN_ID
+  if (gate && !explain && !runId) throw new Error('完整测试要走 ~/Documents/shipwright-调度/排队跑.py --完整 <任务文件夹> npm run test:' + mode + '（只看计划加 --explain）')
+  const mainline = process.env.TEST_BASE
+  if (gate && !explain && (base || range || given)) throw new Error('主线和结果位置由 排队跑 --完整 给，不用自己写 --base / --diff / --record')
+  if (mode === 'merge' && !explain && !mainline) throw new Error('不知道跟哪条主线比（少了 TEST_BASE）')
   let commit = resolveCommit('HEAD')
   let baseline = commit
   let changes = []
   let windows
   if (mode === 'merge' || range) {
-    const parts = range ? range.split('...') : [base ?? 'main', 'HEAD']
+    const parts = range ? range.split('...') : [base ?? (explain ? undefined : mainline) ?? 'main', 'HEAD']
     if (parts.length !== 2 || !parts.every(Boolean)) throw new Error('请用 --diff <base>...<head>')
     const head = resolveCommit(parts[1])
     if (head !== commit) {
@@ -190,7 +265,10 @@ function main([mode, ...args]) {
   }
   console.log('应跑组', plan.info.应跑组.join(', '), '· 窗口文件', plan.info.窗口文件列表.length)
   if (plan.info.升级全套) console.log('完整回归', plan.info.升级原因.join('、'))
-  return execute(plan, { commit, base: baseline, record })
+  const lanes = Number(process.env.TEST_LANES ?? 1)
+  if (![1, 2].includes(lanes)) throw new Error('TEST_LANES 只能是 1 或 2')
+  if (gate && plan.info.窗口文件列表.length) console.log('窗口测试分', lanes, '路')
+  return execute(plan, { commit, base: baseline, record, lanes, ...(gate ? { ledger: ledgerPath(root), runId } : {}) })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -200,13 +200,13 @@ test('分到一半总管换了大脑：停下、不用它的结果、进程收�
 test('一直不回：到点停下；组长先退留下的后代也收掉；停过还能再来', async () => {
   const at = path.join(place.state, 'pid')
   fake(`sleep 30 >/dev/null 2>&1 &\necho $! > '${at}'\nwait`)
-  const d = draft(900)
+  const d = draft(4000) // 电脑忙时假大脑起来要一两秒：到点得在它写下进程号之后，不然没有后代可查
   expect(await go(d)).toMatchObject({ 成: false, 原因: expect.stringContaining('还没分好') })
   await until(() => !alive(Number(fs.readFileSync(at, 'utf8'))))
   fake(`sleep 30 >/dev/null 2>&1 &\necho $! > '${at}'\n${say('[{"部门":"全","人":[1,2,3]}]')}`)
   expect(await go(draft())).toMatchObject({ 成: true })
   await until(() => !alive(Number(fs.readFileSync(at, 'utf8'))))
-})
+}, 20_000)
 
 test('连点两次只发一遍；停下、退出都等收干净', async () => {
   fake(`sleep 0.4\n${say('[{"部门":"全","人":[1,2,3]}]')}`)

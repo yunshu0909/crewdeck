@@ -59,7 +59,7 @@ import { buildHandoff, forBrain, localEntry, portableOf, writeHandoff } from './
 import { prepareSwitchHandoff } from './handoff/switch'
 import { WAIT_CHAT, turnOutcome, friendlyBrainError, plainLine, type TurnOutcome } from '../shared/outcome'
 import { deliveryStatus, RECEIPT } from '../shared/choice'
-import { readCard, readPick } from './pick-choice'
+import { atOnce, readCard, readPick } from './pick-choice'
 import { attachmentPath, checkAttachments, removeStored, storeAttachments } from './attachments'
 import { forgetLook } from './employees/look'
 import { forgetRoutines } from './routines/scheduler'
@@ -2482,29 +2482,29 @@ export class Relay {
         if (!r.brain?.steer || !r.turnId || q.轮 !== r.turnId) throw new Error('它正在做别的事，等这一轮做完再选')
         const answeredThrough = lastSeq(rec.dir)
         const stored = storeAttachments(rec.dir, given)
+        const took = atOnce(() => {
+          if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir)) throw new Error('员工已换，请重新选择')
+          this.deferClose(id, r, false)
+          settleNewChat(this.place.state, rec.dir)
+          this.queueUpdate(id, r, (queue) => queue.sent(answeredThrough + 1))
+          const entry = this.log(id, '你', text, undefined, { 答题: 序号, ...(stored.记.length ? { 附件: stored.记 } : {}) })
+          this.emit(id, { t: 'notice-reply', 序号: answeredThrough + 1, 只清停住: true })
+          this.markAnswered(id, 序号)
+          this.bossAnswered(id, rec, titles)
+          return entry
+        })
         try {
-          await r.brain.steer(text, stored.给.length ? stored.给 : undefined)
+          await r.brain.steer(text, stored.给.length ? stored.给 : undefined, took.run)
         } catch (err) {
           // 不自动重发：它可能已经收到这句了，再发一遍会做两次
           if (!r.turnOpen) {
-            try {
-              this.log(id, '标记', `答题没确认 #${序号}`)
-            } catch {
-              // 记录写不进去也先照实告诉老板
-            }
+            atOnce(() => this.log(id, '标记', `答题没确认 #${序号}`)).run() // 记录写不进去也先照实告诉老板
             throw new Error('它这一轮已经结束，答案可能已经送到：先看它有没有接着做；没反应就打字告诉它，别急着再点')
           }
           removeStored(stored.新存)
           throw new Error(`答案没插进去：${(err as Error).message}。等它这一轮做完再点。`)
         }
-        if (this.rt.get(id) !== r || r.身份 !== employeeIdentity(r.dir)) throw new Error('员工已换，请重新选择')
-        this.deferClose(id, r, false)
-        settleNewChat(this.place.state, rec.dir)
-        this.queueUpdate(id, r, (queue) => queue.sent(answeredThrough + 1))
-        const entry = this.log(id, '你', text, undefined, { 答题: 序号, ...(stored.记.length ? { 附件: stored.记 } : {}) })
-        this.emit(id, { t: 'notice-reply', 序号: answeredThrough + 1, 只清停住: true })
-        this.markAnswered(id, 序号)
-        this.bossAnswered(id, rec, titles)
+        const entry = took.get()
         ok = true
         return entry
       }

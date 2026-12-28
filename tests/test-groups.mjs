@@ -22,7 +22,7 @@ export const groups = {
     /^(main\/(conversation\/(log|new-chat|redact|target)|send-queue|relay)\.ts|renderer\/(components\/(Composer|Timeline|Cards|NewChat|SendQueueList)\.tsx|styles\/new-chat\.css)|shared\/(choice|new-chat|outcome)\.ts)$/),
   approvals: group('brain claude dsh agy switch v08-cards no-port',
     /^(broker|choice|async-choice|no-server|stop-|agy-review)/,
-    /^(main\/approvals\/broker\.ts|renderer\/components\/ApprovalCard\.tsx)$/),
+    /^(main\/approvals\/broker\.ts|main\/pick-choice\.ts|shared\/ask\.ts|renderer\/useAsk\.ts|renderer\/components\/AskCard\.tsx|renderer\/components\/ApprovalCard\.tsx)$/),
   files: group('open-image open-link-image overlay-close v082-attach v084-filecard viewer v0911-readable v08-cards',
     /^(open-image|viewer|markdown|v082-attach|v084-filecard)/,
     /^(main\/(attachments|open-image|viewer|brains\/attach)\.ts|renderer\/components\/(Attachments|FileCard|Markdown|Overlays)\.tsx|shared\/markdown\.ts)$/),

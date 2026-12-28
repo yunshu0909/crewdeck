@@ -677,6 +677,9 @@ rl.on('line', (line) => {
     case 'turn/steer': {
       const text = (m.params.input ?? []).map((i) => i.text ?? '').join('')
       log({ 类: '插入', 内容: text, 图: (m.params.input ?? []).filter((i) => i.type === 'localImage').map((i) => i.path), 线程: m.params.threadId, 轮: m.params.expectedTurnId })
+      // 真的常常「收下了」和接着说的话一起到：攒成一次写出去，别靠运气分开
+      process.stdout.cork()
+      process.nextTick(() => process.stdout.uncork())
       reply(m.id, { turnId: m.params.expectedTurnId })
       if (current?.waitingSteer) {
         const turnId = current.turnId

@@ -4,6 +4,30 @@ import type { CardAnswer, LogEntry } from '../shared/types'
 import type { AskAnswer, AskQuestion } from './brains/types'
 import { MASK } from './conversation/redact'
 
+/**
+ * 只做一次的事，出错先收着。大脑一收下你的回答就得当场记（run），晚一拍它紧跟着说的话会排到你前面、你的回答就离开了那道题；
+ * 大脑没当场报的，get 时补做。出的错由 get 抛给该处理的人，不丢进大脑读输出的那条路里。
+ */
+export function atOnce<T>(work: () => T): { run: () => void; get: () => T } {
+  let done: { value: T } | { err: unknown } | undefined
+  const run = () => {
+    if (done) return
+    try {
+      done = { value: work() }
+    } catch (err) {
+      done = { err }
+    }
+  }
+  return {
+    run,
+    get: () => {
+      run()
+      if ('err' in done!) throw done.err
+      return done!.value
+    }
+  }
+}
+
 function readReply(raw: unknown, options: string[]): AskReply {
   const r = (typeof raw === 'string' ? { 选: [raw], 写: '' } : raw ?? {}) as Partial<Record<keyof AskReply, unknown>>
   const 选 = Array.isArray(r.选) ? r.选 : []

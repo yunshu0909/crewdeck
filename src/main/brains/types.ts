@@ -167,8 +167,11 @@ export interface Brain {
   /** 在独立只读轮里写交接，指定会话时只接这一个。 */
   draftHandoff?(prompt: string, request: HandoffRequest): Promise<string | undefined>
   interrupt(): Promise<void>
-  /** 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。 */
-  steer?(text: string, files?: AttachFile[]): Promise<void>
+  /**
+   * 这一轮还在跑时，把一句话插进这一轮（Codex 的异步提问靠这个边干边答）。
+   * onTaken：它一收下就当场叫，赶在它接着说的话之前（回执和后面的话常常一起到）。
+   */
+  steer?(text: string, files?: AttachFile[], onTaken?: () => void): Promise<void>
   answer(key: string, a: AskAnswer): void
   close(): void
   onEvent(cb: (e: BrainEvent) => void): void

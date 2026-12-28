@@ -17,7 +17,8 @@
 ## 4. 检查与分层测试入口
 - 秒级快检（类型检查 + 架构/地图/冻结守护）：`npm run check:quick`
 - 开发与返修阶段：`npm run typecheck && npm run test:related`（窗口测试统一经 `~/Documents/shipwright-调度/排队跑.py` 排队）
-- 合并前与定版门禁：普通合并 `npm run test:merge`，高风险或定版 `npm run test:release`（新增窗口测试须登记 `tests/test-groups.mjs`，由 `tests/unit/test-tiers.test.ts` 递归核对；未归组源码改动自动升级完整回归）。
+- 合并前完整测一次（审过、跟上主线后才跑）：经 `~/Documents/shipwright-调度/排队跑.py` 加 `--完整 <任务文件夹>` 跑 `npm run test:merge`（结果自动记进任务文件夹），窗口测试分两路、电脑忙时自动退回一路；定版换成 `npm run test:release`。只改文档或单测本身的不开窗口。新增窗口测试须登记 `tests/test-groups.mjs`，由 `tests/unit/test-tiers.test.ts` 递归核对。
+- 没过的由入口自动单独重跑 3 遍：有一遍不过，或属于显示和数据不对、退出和关后台程序、本件改到的功能、30 天内第二次的，不放行、当次查清；其余放行并记进不稳名单。`npm run test:flaky` 看名单，查清后加 `-- --clear 编号 --why 查出什么` 划掉，7 天内查清，名单没清完不推 GitHub。
 
 ## 5. 核心不变量与汇聚点（摸底必读 · 审核必对）
 1. **所有需用户处理的事项必进侧栏「要你做的」且处理后消失**：统一登记于 `src/shared/types.ts`（`BOSS_TODO_LABELS` / `BOSS_TODO_META` / `bossTodoClassName`），由 `src/main/sidebar.ts`、`src/renderer/components/sidebarModel.ts`、`src/renderer/components/Sidebar.tsx` 生产与呈现；守护：`tests/unit/repo-guards.test.ts`、`tests/e2e/api-keys.e2e.ts`。

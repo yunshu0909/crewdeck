@@ -97,11 +97,15 @@ export function killOrphanFakeBrains(base = process.env.CREWDECK_TMP_BASE ?? os.
   for (const run of runs) {
     const dir = path.join(root, run)
     const pid = Number(run.match(/^crewdeck-run-(\d+)-/)?.[1])
-    if (run !== own && Number.isInteger(pid) && pid > 0 && alive(pid)) continue // 另一轮测试还在跑：它的进程不碰
     let marks: string[] = []
     try {
       marks = fs.readdirSync(dir)
     } catch {
+      continue
+    }
+    if (run !== own && Number.isInteger(pid) && pid > 0 && alive(pid)) {
+      // 另一轮测试还在跑：它的进程不碰，后面兜底扫的时候也要认得，不能当成没主的收掉
+      for (const mark of marks) marked.add(Number(mark))
       continue
     }
     for (const mark of marks) {

@@ -80,7 +80,7 @@ export class CodexBrain implements Brain {
     this.proc.stdin.write(JSON.stringify(o) + '\n')
   }
 
-  private call<T = Json>(method: string, params: unknown, timeout = 0): Promise<T> {
+  private call<T = Json>(method: string, params: unknown, timeout = 0, onOk?: () => void): Promise<T> {
     const id = ++this.seq
     return new Promise<T>((ok, fail) => {
       const timer = timeout ? setTimeout(() => {
@@ -88,7 +88,7 @@ export class CodexBrain implements Brain {
         fail(new Error('Codex 等太久了，这次先不等'))
       }, timeout) : undefined
       this.calls.set(id, {
-        ok: ok as (v: unknown) => void,
+        ok: (v) => { onOk?.(); ok(v as T) },
         fail,
         rejected: method === 'turn/start' ? SendRejected : Error,
         ...(timer ? { timer } : {})
@@ -367,9 +367,9 @@ export class CodexBrain implements Brain {
   }
 
   /** 这一轮还在跑时把一句话插进去（异步提问的答案）。轮号对不上就让主进程转成普通的一句。 */
-  async steer(text: string, files?: AttachFile[]): Promise<void> {
+  async steer(text: string, files?: AttachFile[], onTaken?: () => void): Promise<void> {
     if (!this.threadId || !this.turnId) throw new Error('这一轮已经结束了')
-    await this.call('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: this.inputOf(text, files) })
+    await this.call('turn/steer', { threadId: this.threadId, expectedTurnId: this.turnId, input: this.inputOf(text, files) }, 0, onTaken)
   }
 
   async interrupt(): Promise<void> {

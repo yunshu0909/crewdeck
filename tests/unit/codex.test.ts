@@ -137,6 +137,18 @@ describe('Codex 接头（假 Codex）', () => {
     expect(put.内容).toContain('要这样的')
   })
 
+  it('回答插进这一轮：它一收下就报，赶在它接着说的话前面', async () => {
+    const { events } = await boot()
+    await brain!.send('异步等答')
+    await until(() => events.some((e) => e.t === 'say'))
+    const before = events.length
+    let at = -1
+    await brain!.steer('狗', undefined, () => { at = events.length })
+    await until(() => events.some((e) => e.t === 'turn-end'))
+    expect(at).toBe(before)
+    expect(events.slice(at).some((e) => e.t === 'say' && e.text === '你选了：狗')).toBe(true)
+  })
+
   it('K13 异步提问正文为空：拿题面当原话', async () => {
     const { events } = await boot()
     await brain!.send('异步空')

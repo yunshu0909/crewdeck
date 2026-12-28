@@ -181,6 +181,23 @@ it('原文件移走只留下待人工处理的那条，不交给大脑', async (
   expect(r.routineWaiting('甲')).toBe(false)
 })
 
+it('边干边问的回答：它收下后马上接着说，记录里也是你的回答在前、紧跟着那道题', async () => {
+  const { r, brain, dir } = setup()
+  await r.submit('甲', '本轮')
+  brain.choice('选猫还是狗？')
+  brain.steer = async (_text?: string, _files?: AttachFile[], onTaken?: () => void) => {
+    onTaken?.()
+    brain.say('你选了：同意')
+    brain.finish()
+  }
+  const q = readLog(dir).entries.find((e) => e.选择)!
+  const sent = await r.pickChoice('甲', q.序号, ['同意'])
+  const after = readLog(dir).entries.filter((e) => e.序号 > q.序号 && (e.类 === '你' || e.类 === '员工'))
+  expect(after.map((e) => e.内容)).toEqual(['同意', '你选了：同意'])
+  expect(after[0]!.序号).toBe(sent.序号)
+  await expect(r.pickChoice('甲', q.序号, ['同意'])).rejects.toThrow('已经答过')
+})
+
 it('同轮两个选项提交都结算后才放行下一条用户消息', async () => {
   const { r, brain, dir } = setup()
   await r.submit('甲', '本轮')
