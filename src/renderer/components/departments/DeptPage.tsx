@@ -33,9 +33,10 @@ function Edit({ desk, page, people }: { desk: DeptDesk; page: DeptPageData; peop
   useEffect(() => { if (desk.view.open === NEW) name.current?.focus() }, [])
   useEffect(() => { if (page.错) name.current?.focus() }, [page.错])
   const chosen = desk.chosen(page)
-  const { state, saving } = desk.view
-  const mine = state.部门.find(d => d.id === page.id)?.名单 ?? []
-  const home = (p: DeptPerson) => state.部门.find(d => d.名单.some(x => samePerson(x, p)))
+  const { saving } = desk.view
+  const { 部门 } = desk.book(page.id)
+  const mine = 部门.find(d => d.id === page.id)?.名单 ?? []
+  const home = (p: DeptPerson) => 部门.find(d => d.名单.some(x => samePerson(x, p)))
   const isMine = (e: Person) => mine.some(p => samePerson(p, e.人))
   const card = (e: Person) => {
     const on = chosen.some(p => samePerson(p, e.人))
@@ -71,8 +72,8 @@ function Edit({ desk, page, people }: { desk: DeptDesk; page: DeptPageData; peop
     return <>
       {group('在这个部门', inside)}
       {group(`名字或介绍像「${page.名字.trim()}」`, like)}
-      {desk.rail && group('没分部门', rest.filter(e => !home(e.人)))}
-      {group(desk.rail ? '在别的部门' : '所有人', rest.filter(e => !desk.rail || home(e.人)))}
+      {部门.length > 0 && group('没分部门', rest.filter(e => !home(e.人)))}
+      {group(部门.length ? '在别的部门' : '所有人', rest.filter(e => !部门.length || home(e.人)))}
     </>
   }
   return <>

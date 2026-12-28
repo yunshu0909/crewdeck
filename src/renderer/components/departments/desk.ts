@@ -35,6 +35,10 @@ export class DeptDesk {
   private seq = 0
   private times = 0
   private asking = false
+  /** 最后一次好好读到的部门；读不出、坏了时给的空名单不算数。 */
+  private good: Dept[] = []
+  /** 读不出之前选中的部门：读到了再回去。 */
+  private was = ''
   private timers: Partial<Record<TipSlot, ReturnType<typeof setTimeout>>> = {}
 
   constructor(private api: Api, private changed: () => void) {}
@@ -53,6 +57,18 @@ export class DeptDesk {
   shows(owner: string) { return !this.view.tab || deptOf(this.view.state, owner) === this.view.tab }
   /** 没弄完、又没开着的。 */
   kept(key: string) { return !!this.view.pages[key] && this.view.open !== key }
+
+  /** 右边那一页照哪份名单填。这会儿读不出就照最后读到的，不当成部门都空了；坏了以后新建是从头来，不照旧的。 */
+  book(id?: string): DeptState {
+    const { state } = this.view
+    if (state.存档 === '好' || (state.存档 === '坏了' && !id)) return state
+    // 名册照这会儿的：当时文件夹读不出、现在回来的人要认得出
+    const here = (p: DeptPerson) => state.在册.some(x => samePerson(x, p))
+    return { ...state, 部门: this.good.map(d => {
+      const all = [...d.名单, ...(d.缺 ?? [])]
+      return { ...d, 名单: all.filter(here), 缺: all.filter(p => !here(p)) }
+    }) }
+  }
 
   /* ── 读 ── */
   async load(): Promise<void> {
@@ -79,7 +95,10 @@ export class DeptDesk {
     const { 撤销, 接着 } = this.view.tips
     if (撤销 && 撤销.撤销 !== state.版) this.hush('撤销') // 后来又变过，点了也撤不了
     if (接着 && gone.includes(接着.接着!)) this.hush('接着')
-    if (state.存档 === '好') this.hush('知道了')
+    if (state.存档 === '好') {
+      this.good = state.部门
+      this.hush('知道了')
+    }
     this.set({ state, pages, ...(this.view.open && gone.includes(this.view.open) ? { open: undefined } : {}) })
     this.settle()
     if (state.存档 !== '好' && state.存档 !== before) {
@@ -87,9 +106,13 @@ export class DeptDesk {
     }
   }
 
-  /** 选中的部门没了、「没分部门」空了：回「全部」。 */
+  /** 选中的部门没了、「没分部门」空了：回「全部」。读不出时先看全部，读到了再回原来那个。 */
   settle() {
-    if (this.view.tab && !this.tabs.some(t => t.id === this.view.tab)) this.set({ tab: '' })
+    const { tab, state } = this.view
+    const want = tab || this.was
+    this.was = state.存档 === '好' ? '' : want
+    const to = this.tabs.some(t => t.id === want) ? want : ''
+    if (to !== tab) this.set({ tab: to })
   }
 
   /* ── 底下的提示 ── */
@@ -134,6 +157,7 @@ export class DeptDesk {
   /* ── 切部门、选人 ── */
   pick(tab: string) {
     this.leave()
+    this.was = '' // 自己换了，之前记着要回去的不算
     this.set({ tab })
   }
 
@@ -159,8 +183,7 @@ export class DeptDesk {
     const key = this.view.open
     const page = this.page
     if (!key || !page) return
-    const worth = page.类 === '分' ? page.步 === '等' || page.步 === '看'
-      : page.名字.trim() !== page.原名 || page.加.length > 0 || page.减.length > 0
+    const worth = page.类 === '分' ? page.步 === '等' || page.步 === '看' : page.名字.trim() !== page.原名 || this.moved(page)
     if (!worth) return this.drop(key)
     this.set({ open: undefined })
     const 话 = page.类 === '分' ? (page.步 === '等' ? '总管还在分' : '分好的部门还没用上') : page.id ? '部门还没改完' : '新部门还没建完'
@@ -201,21 +224,37 @@ export class DeptDesk {
     if (page?.类 === '部门') this.put(this.view.open!, { ...page, ...patch, ...('名字' in patch ? { 错: undefined } : {}) })
   }
 
+  private dept(id?: string) { return this.book(id).部门.find(d => d.id === id) }
+
+  /** 这一页的人动过没有：取消了又勾回来、人也还在的不算。别处碰巧挪成了一样的，照样算动过。 */
+  private moved(page: DeptPageData) {
+    const d = this.dept(page.id)
+    const inside = (p: DeptPerson) => [...(d?.名单 ?? []), ...(d?.缺 ?? [])].some(x => samePerson(x, p))
+    return page.减.length > 0 || page.加.some(p => p.从 !== (page.id ?? null) || !inside(p))
+  }
+
   /** 这一页存下去以后，部门里会有谁。 */
   chosen(page: DeptPageData): DeptPerson[] {
-    const now = this.view.state.部门.find(d => d.id === page.id)?.名单 ?? []
-    return [...now.filter(p => !page.减.some(x => samePerson(x, p))), ...page.加.filter(p => !now.some(x => samePerson(x, p)))]
+    const now = this.dept(page.id)?.名单 ?? []
+    return [...now.filter(p => !page.减.some(x => samePerson(x, p))), ...this.adds(page).filter(p => !now.some(x => samePerson(x, p)))]
+  }
+  /** 要加的人；本来就在、文件夹这会儿读不出的不算，他的记录原样留着。 */
+  private adds(page: DeptPageData) {
+    const away = this.dept(page.id)?.缺 ?? []
+    return page.加.filter(p => !away.some(x => samePerson(x, p)))
   }
 
   toggle(p: DeptPerson) {
     const page = this.page
     if (page?.类 !== '部门') return
-    const inside = !!this.view.state.部门.find(d => d.id === page.id)?.名单.some(x => samePerson(x, p))
+    const book = this.book(page.id)
+    const inside = !!book.部门.find(d => d.id === page.id)?.名单.some(x => samePerson(x, p))
     const want = !this.chosen(page).some(x => samePerson(x, p))
     // 先把他以前那笔划掉，再照他现在在哪记一笔：填到一半他被挪走，也不会又加又减
     const 加 = page.加.filter(x => !samePerson(x, p))
     const 减 = page.减.filter(x => !samePerson(x, p))
-    if (want && !inside) 加.push({ ...p, 从: this.homeOf(p) })
+    // 取消过又勾回来的也记：明说了要他，之后他被挪走也不能悄悄少了他
+    if (want && (!inside || 减.length < page.减.length)) 加.push({ ...p, 从: this.homeOf(p, book) })
     if (!want && inside) 减.push(p)
     this.put(this.view.open!, { ...page, 错: undefined, 加, 减 })
   }
@@ -227,11 +266,11 @@ export class DeptDesk {
     const page = this.page
     if (!key || page?.类 !== '部门' || this.view.saving) return
     const name = page.名字.trim()
-    const problem = deptNameProblem(name, this.view.state.部门.filter(d => d.id !== page.id).map(d => d.名字))
+    const problem = deptNameProblem(name, this.book(page.id).部门.filter(d => d.id !== page.id).map(d => d.名字))
     if (problem) return this.put(key, { ...page, 错: problem })
     this.set({ saving: true })
     const reply = await this.act(page.id
-      ? { 做: '改', id: page.id, ...(name !== page.原名 ? { 名字: name } : {}), 原名: page.原名, 加: page.加, 减: page.减 }
+      ? { 做: '改', id: page.id, ...(name !== page.原名 ? { 名字: name } : {}), 原名: page.原名, 加: this.adds(page), 减: page.减, 该有: [...this.chosen(page), ...(this.dept(page.id)?.缺 ?? []).filter(p => !page.减.some(x => samePerson(x, p)))] }
       : { 做: '建', 名字: name, 加: page.加 })
     this.set({ saving: false })
     if (reply.没成) {
@@ -251,7 +290,7 @@ export class DeptDesk {
   /** 右键删：带上打开菜单那一刻的它，后来变过就不删；开着的别的页不动。那一页里删：删这一页的。 */
   async remove(seen?: Dept) {
     const page = !seen && this.page?.类 === '部门' ? this.page : undefined
-    const d = seen ?? this.view.state.部门.find(x => x.id === page?.id)
+    const d = seen ?? this.book(page?.id).部门.find(x => x.id === page?.id)
     if (!d || this.view.saving) return
     const key = page ? this.view.open! : ''
     this.set({ saving: true })

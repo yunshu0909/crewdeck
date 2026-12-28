@@ -1,7 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Departments } from '../../src/main/employees/departments'
+import { DeptPage } from '../../src/renderer/components/departments/DeptPage'
 import { DeptDesk, NEW, PLAN } from '../../src/renderer/components/departments/desk'
 import { deptOf, dropAt, doingShown, findDepts, findPeople, likeDept, marks, NONE, reordered, searchOrder, twoLines } from '../../src/renderer/components/departments/model'
 import type { DeptAsk, DeptDraft } from '../../src/shared/departments'
@@ -236,6 +239,315 @@ test('读不出刚恢复、还没重读就存：没改东西不给「撤销」�
   expect(names()).toEqual(['写作', '设计', '运营'])
 })
 
+/** 部门的记录这会儿读不出（或坏了），做完 run 再恢复原样。 */
+const unreadable = async (run: () => Promise<unknown>, how: '读不出' | '坏了' = '读不出') => {
+  const dir = path.join(place.state, '部门')
+  const file = path.join(dir, fs.readdirSync(dir).find(f => f.endsWith('.json'))!)
+  const was = fs.readFileSync(file)
+  if (how === '坏了') fs.writeFileSync(file, '{坏')
+  else fs.chmodSync(file, 0)
+  await run()
+  if (how === '坏了') fs.writeFileSync(file, was)
+  else fs.chmodSync(file, 0o600)
+}
+const saved = () => Object.fromEntries(new Departments(place, () => '总管').read().部门.map(d => [d.名字, d.名单.map(p => p.员工)]))
+/** 右边那一页真画出来的：选中了谁、写着选了几个人、分成哪几块。 */
+const drawn = () => {
+  const html = renderToStaticMarkup(createElement(DeptPage, { desk }))
+  return {
+    选中: [...html.matchAll(/data-pick="([^"]+)" aria-pressed="true"/g)].map(m => m[1]),
+    人数: /选了 \d+ 人|可以先不选/.exec(html)?.[0],
+    分块: [...html.matchAll(/<h2>([^<]+)</g)].map(m => m[1])
+  }
+}
+
+test.each(['读不出', '坏了'] as const)('看着一个部门时记录%s：先变回一列、员工全在；连着几次以后恢复，左边回到原来那个', async (how) => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  for (const tab of [b, a, NONE]) {
+    desk.pick(tab)
+    await unreadable(async () => {
+      for (let i = 0; i < 3; i++) {
+        await desk.load()
+        desk.settle() // 名册变了也会走到这里
+        expect([desk.rail, desk.view.tab]).toEqual([false, ''])
+        expect(['甲', '乙', '丙', '丁'].every(id => desk.shows(id))).toBe(true)
+      }
+    }, how)
+    await desk.load()
+    expect(desk.view.tab).toBe(tab)
+  }
+  // 恢复以后自己换到别处，不会再被拉回去
+  desk.pick('')
+  await desk.load()
+  expect(desk.view.tab).toBe('')
+})
+
+test('读不出以后：原来那个部门真没了才回全部；这期间自己建好、改好一个，去的是自己弄的那个', async () => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.pick(b)
+  await unreadable(() => desk.load())
+  D.act({ 做: '删', id: b, 原名: '设计', 名单: [person('乙')] })
+  await desk.load()
+  expect(desk.view.tab).toBe('')
+  D.act({ 做: '撤销', 版: D.read().版 })
+  await desk.load()
+  expect(desk.view.tab).toBe('') // 回了全部就不再惦记它
+
+  desk.pick(b)
+  await unreadable(async () => {
+    await desk.load()
+    desk.pick('')
+  })
+  await desk.load()
+  expect(desk.view.tab).toBe('')
+
+  desk.pick(a)
+  desk.openNew()
+  desk.editPage({ 名字: '运营' })
+  await unreadable(() => desk.load())
+  await desk.save()
+  const c = desk.view.state.部门.find(d => d.名字 === '运营')!.id
+  expect(desk.view.tab).toBe(c)
+  await desk.load()
+  expect(desk.view.tab).toBe(c)
+
+  desk.openEdit(a)
+  desk.toggle(person('丁'))
+  await unreadable(() => desk.load())
+  await desk.save()
+  expect(desk.view.tab).toBe(a)
+
+  // 坏了以后重新建的：旧的那个不在新记录里，去新建的
+  await unreadable(async () => {
+    await desk.load()
+    expect((await build('重来', '甲'))).toBe(desk.view.tab)
+    await desk.load()
+    expect(desk.nameOf(desk.view.tab)).toBe('重来')
+  }, '坏了')
+})
+
+test.each([['直接保存', '读不出'], ['重读后保存', '读不出'], ['直接保存', '坏了'], ['重读后保存', '坏了']] as const)('改部门时记录读不出过一次，勾回去又取消，%s（%s）：存下来的就是页面上勾的', async (way, how) => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.openNew()
+  desk.editPage({ 名字: '新的' })
+  desk.openEdit(b)
+  desk.editPage({ 名字: '设计二组' })
+  desk.toggle(person('乙'))
+  desk.toggle(person('丙'))
+  const seen = desk.view.state.部门.find(d => d.id === a)!
+  const before = drawn()
+  expect(before).toEqual({ 选中: ['丙'], 人数: '选了 1 人', 分块: ['在这个部门', '没分部门', '在别的部门'] })
+  await unreadable(async () => {
+    await desk.remove(seen)
+    expect(drawn()).toEqual(before) // 原来有谁、谁在别的部门，照样看得见
+    await desk.save()
+    expect(desk.page).toMatchObject({ 名字: '设计二组', 错: expect.stringContaining('没改成') })
+  }, how)
+  desk.toggle(person('乙'))
+  expect(drawn()).toMatchObject({ 选中: ['乙', '丙'], 人数: '选了 2 人' })
+  desk.toggle(person('乙'))
+  if (way === '重读后保存') await desk.load()
+  expect(drawn()).toEqual(before)
+  await desk.save()
+  expect(saved()).toEqual({ 写作: ['甲'], 设计二组: ['丙'] })
+  expect(home('乙')).toBe(NONE)
+  expect(desk.view.tab).toBe(b)
+  expect(desk.kept(NEW)).toBe(true)
+})
+
+// 记录读不出（坏了）过一次，恢复以后怎么接着弄
+const ways = ['直接保存', '重读后保存', '收起再打开后保存'] as const
+const cases = (['读不出', '坏了'] as const).flatMap(how => ways.map(way => [how, way] as const))
+const goOn = async (way: typeof ways[number], id: string) => {
+  if (way === '直接保存') return
+  await desk.load()
+  if (way === '重读后保存') return
+  desk.reveal('丁')
+  desk.resume(id)
+}
+const chosen = () => desk.chosen(desk.page as Extract<NonNullable<typeof desk.page>, { 类: '部门' }>).map(p => p.员工).sort()
+
+test.each(cases)('%s时勾回原来的人，恢复后他被别处挪走，%s：勾还在，第一次先说清楚不写，再点一次照勾的存', async (how, way) => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.openEdit(b)
+  desk.toggle(person('乙'))
+  desk.toggle(person('丙'))
+  await unreadable(async () => {
+    await desk.load()
+    desk.toggle(person('乙'))
+  }, how)
+  D.act({ 做: '挪', 人: { ...person('乙'), 从: b }, 到: a })
+  await goOn(way, b)
+  expect(chosen()).toEqual(['丙', '乙'].sort())
+  await desk.save()
+  expect(desk.page).toMatchObject({ 错: expect.stringContaining('乙 刚才换过部门') })
+  expect(saved()).toEqual({ 写作: ['甲', '乙'], 设计: [] })
+  expect(chosen()).toEqual(['丙', '乙'].sort())
+  await desk.save()
+  expect(saved()).toEqual({ 写作: ['甲'], 设计: expect.arrayContaining(['乙', '丙']) })
+})
+
+test.each(cases)('%s过一次，恢复后别处往这个部门添了人、挪走了没动过的人，%s：存下来的都是页面上看得见的', async (how, way) => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.openEdit(b)
+  desk.toggle(person('丙'))
+  await unreadable(() => desk.load(), how)
+  D.act({ 做: '挪', 人: { ...person('丁'), 从: null }, 到: b })
+  D.act({ 做: '挪', 人: { ...person('乙'), 从: b }, 到: a })
+  await goOn(way, b)
+  if (way === '直接保存') {
+    expect(chosen()).toEqual(['丙', '乙'].sort())
+    await desk.save()
+    expect(desk.page).toMatchObject({ 错: expect.stringContaining('刚才变过') })
+    expect(saved()).toEqual({ 写作: ['甲', '乙'], 设计: ['丁'] })
+  }
+  expect(chosen()).toEqual(['丙', '丁'].sort())
+  expect(drawn().选中.sort()).toEqual(['丙', '丁'].sort())
+  await desk.save()
+  expect(saved()).toEqual({ 写作: ['甲', '乙'], 设计: ['丁', '丙'] })
+})
+
+test.each(cases.flatMap(c => (['取消', '留下', '没动'] as const).map(want => [...c, want] as const)))('员工文件夹不见了又回来，正好%s，%s，他是%s的：存下来的就是页面上勾的', async (how, way, want) => {
+  const b = await build('设计', '乙')
+  const at = path.join(place.root, '员工', '乙')
+  const 乙 = person('乙')
+  desk.openEdit(b)
+  desk.toggle(person('丙'))
+  if (want !== '没动') desk.toggle(乙)
+  fs.renameSync(at, path.join(place.root, '暂时'))
+  await desk.load()
+  expect(drawn().选中).toEqual(['丙'])
+  await unreadable(async () => {
+    fs.renameSync(path.join(place.root, '暂时'), at)
+    await desk.load()
+    expect(drawn().选中).toEqual(want === '没动' ? ['乙', '丙'] : ['丙'])
+    if (want !== '没动') desk.toggle(乙)
+    if (want === '取消') desk.toggle(乙)
+  }, how)
+  await goOn(way, b)
+  const list = want === '取消' ? ['丙'] : ['乙', '丙']
+  expect(chosen()).toEqual([...list].sort())
+  await desk.save()
+  expect(desk.page).toBeUndefined()
+  expect(saved().设计!.sort()).toEqual([...list].sort())
+})
+
+test.each(['还没回来', '刚回来'] as const)('取消又勾回来的人，文件夹不见了（%s）：不拦保存，他的记录还在', async (when) => {
+  const b = await build('设计', '乙')
+  const at = path.join(place.root, '员工', '乙')
+  const back = () => fs.renameSync(path.join(place.root, '暂时'), at)
+  desk.openEdit(b)
+  desk.toggle(person('乙'))
+  desk.toggle(person('乙'))
+  desk.toggle(person('丙'))
+  fs.renameSync(at, path.join(place.root, '暂时'))
+  await desk.load()
+  expect(drawn()).toMatchObject({ 选中: ['丙'], 人数: '选了 1 人' })
+  if (when === '刚回来') back()
+  await desk.save()
+  expect(desk.page).toBeUndefined()
+  if (when === '还没回来') back()
+  expect(saved()).toEqual({ 设计: ['乙', '丙'] })
+})
+
+test('员工文件夹不见了、同名来了新人，又读不出：不把新人当成原来那位，原来那位的记录也还在', async () => {
+  const b = await build('设计', '乙')
+  const at = path.join(place.root, '员工', '乙')
+  desk.openEdit(b)
+  desk.toggle(person('丙'))
+  fs.renameSync(at, path.join(place.root, '旧乙'))
+  await desk.load()
+  writeEmployee(place.root, '乙', goodConfig({ 名字: '乙' }))
+  await unreadable(() => desk.load())
+  expect(drawn().选中).toEqual(['丙'])
+  await desk.save()
+  expect(saved()).toEqual({ 设计: ['丙'] })
+  fs.renameSync(at, path.join(place.root, '新乙'))
+  fs.renameSync(path.join(place.root, '旧乙'), at)
+  expect(saved()).toEqual({ 设计: ['乙', '丙'] })
+})
+
+test.each((['正常', '读不出', '坏了'] as const).flatMap(how => (['加人', '减人'] as const).map(kind => [how, kind] as const)))('%s时草稿里%s，侧栏正好也这么挪了：再收起草稿还在，撤销那次挪动后勾选不变，照勾的存', async (how, kind) => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  const id = kind === '加人' ? '丙' : '乙'
+  const want = kind === '加人' ? ['丙', '乙'] : []
+  const pickOne = async () => { await desk.load(); desk.toggle(person(id)) }
+  desk.openEdit(b)
+  desk.editPage({ 找: id })
+  await (how === '正常' ? pickOne() : unreadable(pickOne, how))
+  await desk.load()
+  desk.reveal('丁')
+  await desk.move(desk.who(id), kind === '加人' ? b : a)
+  desk.resume(b)
+  expect(chosen()).toEqual([...want].sort())
+  desk.reveal('丁')
+  expect(desk.kept(b)).toBe(true)
+  expect(desk.view.tips.接着).toMatchObject({ 接着: b })
+  await desk.undo()
+  desk.resume(b)
+  expect(desk.page).toMatchObject({ 找: id })
+  expect(chosen()).toEqual([...want].sort())
+  await desk.save()
+  if (desk.page) await desk.save() // 归属变过，先说一声的再点一次
+  expect(saved().设计!.sort()).toEqual([...want].sort())
+})
+
+test('取消又勾回来的人被挪走了：勾还算数，走开也留着', async () => {
+  const a = await build('写作', '甲')
+  const b = await build('设计', '乙')
+  desk.openEdit(b)
+  desk.toggle(person('乙'))
+  desk.toggle(person('乙'))
+  await desk.move(desk.who('乙'), a)
+  desk.reveal('丁')
+  expect(desk.kept(b)).toBe(true)
+  desk.resume(b)
+  expect(chosen()).toEqual(['乙'])
+})
+
+test('取消了又勾回来、等于没改：走开不留、不提示', async () => {
+  const b = await build('设计', '乙')
+  desk.hush('撤销')
+  desk.openEdit(b)
+  desk.toggle(person('乙'))
+  desk.toggle(person('乙'))
+  desk.reveal('甲')
+  expect(desk.view.pages).toEqual({})
+  expect(desk.view.tips).toEqual({})
+})
+
+test('读不出时填新部门：别的部门的人照样标着在哪，恢复后点一次就建好；读不出时点删，说清楚没删', async () => {
+  const a = await build('写作', '甲')
+  desk.openNew()
+  desk.editPage({ 名字: '运营' })
+  await unreadable(async () => {
+    await desk.load()
+    desk.toggle(person('甲'))
+    expect(desk.page).toMatchObject({ 加: [{ 员工: '甲', 从: a }] })
+    desk.editPage({ 名字: '写作' })
+    await desk.save()
+    expect(desk.page).toMatchObject({ 错: '已经有「写作」了，换一个名字' })
+    desk.editPage({ 名字: '运营' })
+  })
+  await desk.save()
+  expect(saved()).toEqual({ 写作: [], 运营: ['甲'] })
+
+  desk.openEdit(a)
+  await unreadable(async () => {
+    await desk.load()
+    await desk.remove()
+    expect(desk.page).toMatchObject({ 错: '部门的记录这会儿读不出来，没改成' })
+  })
+  await desk.remove()
+  expect(saved()).toEqual({ 运营: ['甲'] })
+})
+
 test('填的时候人被挪走：第一次不照旧的来、说清楚，再点一次按最新的；换过人的要重选', async () => {
   const a = await build('写作', '甲')
   const b = await build('设计', '乙')
@@ -318,7 +630,7 @@ test('改名撤销了，开着的那页跟着变回去；自己正改着名的�
   await desk.undo()
   expect(desk.page).toMatchObject({ 名字: '写作', 原名: '写作' })
   desk.editPage({ 名字: '正改着' })
-  D.act({ 做: '改', id: a, 名字: '别处改的', 原名: '写作', 加: [], 减: [] })
+  D.act({ 做: '改', id: a, 名字: '别处改的', 原名: '写作', 加: [], 减: [], 该有: [person('甲')] })
   await desk.load()
   await desk.remove()
   expect(desk.page).toMatchObject({ 名字: '正改着', 错: expect.stringContaining('刚才变过') })

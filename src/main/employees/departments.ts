@@ -18,6 +18,7 @@ const isPerson = (x: unknown): x is DeptPerson => {
   return !!p && typeof p === 'object' && typeof p.员工 === 'string' && !!p.员工 && typeof p.身份 === 'string' && !!p.身份
 }
 const personKey = (p: DeptPerson) => JSON.stringify([p.员工, p.身份])
+const sameList = (a: DeptPerson[], b: DeptPerson[]) => JSON.stringify(a.map(personKey).sort()) === JSON.stringify(b.map(personKey).sort())
 
 /** 形状不对、编号重复、重名、同一人在两处，都算坏了：不猜着修。 */
 function parse(text: string): Saved | undefined {
@@ -106,7 +107,10 @@ export class Departments {
   private view(存档: DeptState['存档'], saved: Saved): DeptState {
     const 在册 = this.people()
     const here = new Set(在册.map(personKey))
-    return { 存档, 版: saved.版, 部门: saved.部门.map(d => ({ ...d, 名单: d.名单.filter(p => here.has(personKey(p))) })), 在册 }
+    return { 存档, 版: saved.版, 部门: saved.部门.map(d => {
+      const 缺 = d.名单.filter(p => !here.has(personKey(p)))
+      return { ...d, 名单: d.名单.filter(p => here.has(personKey(p))), ...(缺.length ? { 缺 } : {}) }
+    }), 在册 }
   }
 
   act(action: DeptAction): DeptReply {
@@ -183,6 +187,7 @@ export class Departments {
         check(a.加, d)
         d.名单 = d.名单.filter(p => !a.减.some(x => samePerson(x, p))) // 先减后加：又减又加的人算留下
         put(a.加, d)
+        if (!sameList(d.名单, a.该有)) throw new Refuse('这个部门刚才变过，没改成。看一下现在的，要改就再点一次')
         return
       }
       case '挪': {
@@ -193,8 +198,7 @@ export class Departments {
       }
       case '删': {
         const d = find(a.id)
-        const now = d.名单.filter(p => here.some(x => samePerson(x, p))).map(personKey).sort()
-        if (d.名字 !== a.原名 || JSON.stringify(now) !== JSON.stringify(a.名单.map(personKey).sort())) throw new Refuse('这个部门刚才变过，没删。看一下现在的，要删就再点一次')
+        if (d.名字 !== a.原名 || !sameList(d.名单.filter(p => here.some(x => samePerson(x, p))), a.名单)) throw new Refuse('这个部门刚才变过，没删。看一下现在的，要删就再点一次')
         list.splice(list.indexOf(d), 1)
         return
       }

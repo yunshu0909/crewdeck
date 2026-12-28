@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Departments } from '../../src/main/employees/departments'
-import type { DeptAction, DeptMove, DeptPerson } from '../../src/shared/departments'
+import { samePerson, type DeptAction, type DeptMove, type DeptPerson } from '../../src/shared/departments'
 import { maskFields, protect } from '../../src/main/api-keys/mask'
 import { rootDirs, type Place } from '../../src/main/paths'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
@@ -19,6 +19,13 @@ const from = (id: string): DeptMove => {
   return { ...who(id), 从: s.部门.find(d => d.名单.some(p => p.员工 === id))?.id ?? null }
 }
 const act = (a: DeptAction) => D.act(a)
+/** 照窗口刚读到的名单改：存完该有谁，和窗口一样算。 */
+const edit = (a: Omit<Extract<DeptAction, { 做: '改' }>, '做' | '该有'>) => {
+  const d = D.read().部门.find(x => x.id === a.id)!
+  const same = (list: DeptPerson[], p: DeptPerson) => list.some(x => samePerson(x, p))
+  const left = [...d.名单, ...(d.缺 ?? [])].filter(p => !same(a.减, p) && !same(a.加, p))
+  return act({ ...a, 做: '改', 该有: [...left, ...a.加] })
+}
 const build = (名字: string, ...ids: string[]) => {
   const r = act({ 做: '建', 名字, 加: ids.map(from) })
   expect(r.没成).toBeUndefined()
@@ -47,7 +54,7 @@ test('没有文件：没分过，不建文件、不写员工文件夹', () => {
 test('建、改、挪、删、排：重开还在', () => {
   const v = build('视频', '甲', '乙')
   const w = build('写作', '丙')
-  expect(act({ 做: '改', id: v, 原名: '视频', 名字: '视频组', 加: [from('丁')], 减: [who('乙')] }).没成).toBeUndefined()
+  expect(edit({ id: v, 原名: '视频', 名字: '视频组', 加: [from('丁')], 减: [who('乙')] }).没成).toBeUndefined()
   act({ 做: '挪', 人: from('甲'), 到: w })
   act({ 做: '排', id: w, 前: v })
   D = new Departments(place, () => undefined)
@@ -90,7 +97,7 @@ test('同名新人不接旧部门，放回来的还是原来的人，全程不�
 test('名册一时读不全：不显示，别人再改也不会把他弄丢', () => {
   const v = build('视频', '甲', '乙')
   fs.renameSync(folder('甲'), path.join(place.root, '暂时'))
-  act({ 做: '改', id: v, 原名: '视频', 名字: '视频组', 加: [from('丙')], 减: [] })
+  edit({ id: v, 原名: '视频', 名字: '视频组', 加: [from('丙')], 减: [] })
   act({ 做: '排', id: v, 前: null })
   fs.renameSync(path.join(place.root, '暂时'), folder('甲'))
   expect(shape()).toEqual({ 视频组: ['甲', '乙', '丙'] })
@@ -100,8 +107,26 @@ test('草稿留着时人被拖走，再接着改名：不拖回来', () => {
   const v = build('视频', '甲', '乙')
   const w = build('写作')
   act({ 做: '挪', 人: from('甲'), 到: w })
-  expect(act({ 做: '改', id: v, 原名: '视频', 名字: '视频组', 加: [], 减: [] }).没成).toBeUndefined()
+  expect(edit({ id: v, 原名: '视频', 名字: '视频组', 加: [], 减: [] }).没成).toBeUndefined()
   expect(shape()).toEqual({ 视频组: ['乙'], 写作: ['甲'] })
+})
+
+test('改部门：存出来和窗口上勾的对不上就不写，说一声；人被挪走但本来就要移出的不拦；文件夹暂时读不出的不算对不上', () => {
+  const v = build('视频', '甲', '乙')
+  const w = build('写作')
+  const now = D.read().部门.find(d => d.id === v)!.名单
+  act({ 做: '挪', 人: from('丁'), 到: v })
+  const 版 = D.read().版
+  expect(act({ 做: '改', id: v, 原名: '视频', 名字: '视频组', 加: [], 减: [], 该有: now }).没成).toContain('刚才变过')
+  expect(D.read().版).toBe(版)
+  act({ 做: '挪', 人: from('甲'), 到: w })
+  expect(act({ 做: '改', id: v, 原名: '视频', 加: [], 减: [who('甲')], 该有: [who('乙'), who('丁')] }).没成).toBeUndefined()
+  const all = [who('乙'), who('丁')]
+  fs.renameSync(folder('乙'), path.join(place.root, '暂时'))
+  expect(D.read().部门.find(d => d.id === v)).toMatchObject({ 名单: [all[1]], 缺: [all[0]] })
+  expect(act({ 做: '改', id: v, 原名: '视频', 名字: '视频组', 加: [], 减: [], 该有: all }).没成).toBeUndefined()
+  fs.renameSync(path.join(place.root, '暂时'), folder('乙'))
+  expect(shape()).toEqual({ 视频组: ['乙', '丁'], 写作: ['甲'] })
 })
 
 test('真冲突才拦：归属变过、人换过、改名和删部门对不上', () => {
@@ -114,7 +139,7 @@ test('真冲突才拦：归属变过、人换过、改名和删部门对不上',
   expect(r).toMatchObject({ 变了: ['甲'] })
   expect(r.没成).toBeTruthy()
   expect(D.read().版).toBe(版)
-  expect(act({ 做: '改', id: v, 原名: '老名字', 名字: '新名字', 加: [], 减: [] }).没成).toBeTruthy()
+  expect(edit({ id: v, 原名: '老名字', 名字: '新名字', 加: [], 减: [] }).没成).toBeTruthy()
   const seen = D.read().部门.find(d => d.id === w)!.名单
   act({ 做: '挪', 人: from('乙'), 到: w })
   r = act({ 做: '删', id: w, 原名: '写作', 名单: seen })
@@ -215,7 +240,7 @@ test('坏了几个字节、看着还像 JSON：也算坏，不替换成问号接
 
 test('又减又加的同一个人算留下；已经没部门的人也要核对从哪来', () => {
   const v = build('视频', '甲')
-  expect(act({ 做: '改', id: v, 原名: '视频', 加: [{ ...who('甲'), 从: v }], 减: [who('甲')] }).没成).toBeUndefined()
+  expect(edit({ id: v, 原名: '视频', 加: [{ ...who('甲'), 从: v }], 减: [who('甲')] }).没成).toBeUndefined()
   expect(shape()).toEqual({ 视频: ['甲'] })
   expect(act({ 做: '建', 名字: '写作', 加: [{ ...who('乙'), 从: v }] }).变了).toEqual(['乙'])
   expect(shape()).toEqual({ 视频: ['甲'] })
@@ -243,7 +268,7 @@ test('写不进去：说没存上，原来那份一字不变，不留临时文�
   const text = fs.readFileSync(file(), 'utf8')
   for (const step of ['writeFileSync', 'fsyncSync', 'renameSync'] as const) {
     vi.spyOn(fs, step).mockImplementationOnce(() => { throw new Error('满了') })
-    const r = act({ 做: '改', id: v, 原名: '视频', 名字: '改', 加: [], 减: [] })
+    const r = edit({ id: v, 原名: '视频', 名字: '改', 加: [], 减: [] })
     expect(r.没成, step).toContain('没存上')
     expect(r.现在.部门[0]!.名字).toBe('视频')
     vi.restoreAllMocks()

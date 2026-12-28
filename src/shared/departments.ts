@@ -11,6 +11,8 @@ export interface Dept {
   名字: string
   /** 只给这会儿名册里真有的人；文件夹暂时读不出的不列，记录还留着。 */
   名单: DeptPerson[]
+  /** 记录里有、文件夹这会儿读不出的：不画出来，只用来认出他回来了、核对存得对不对。没有就不带。 */
+  缺?: DeptPerson[]
 }
 export interface DeptState {
   /** 坏了 / 读不出：侧栏照旧一列，说一声。 */
@@ -22,9 +24,10 @@ export interface DeptState {
 }
 /** 窗口说「把他从哪挪过来」：现在已经不在那儿了，主进程就不照旧的做。没分部门写 null。 */
 export type DeptMove = DeptPerson & { 从: string | null }
+/** 「改」里的「该有」：窗口上看着存完会有谁（连同「缺」的）。存出来对不上就不写。 */
 export type DeptAction =
   | { 做: '建'; 名字: string; 加: DeptMove[] }
-  | { 做: '改'; id: string; 名字?: string; 原名: string; 加: DeptMove[]; 减: DeptPerson[] }
+  | { 做: '改'; id: string; 名字?: string; 原名: string; 加: DeptMove[]; 减: DeptPerson[]; 该有: DeptPerson[] }
   | { 做: '挪'; 人: DeptMove; 到: string }
   | { 做: '删'; id: string; 原名: string; 名单: DeptPerson[] }
   | { 做: '排'; id: string; 前: string | null }
