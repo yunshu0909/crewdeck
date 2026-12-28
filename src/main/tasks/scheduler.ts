@@ -207,14 +207,13 @@ export class TaskScheduler {
     }
   }
 
-  /** 只有真实用户发话获回执，才重置其后内部轮的计数和纠正机会。 */
+  /** 只有真实用户发话获回执，才重置其后内部轮的纠正机会。 */
   sent(turn: TaskTurn, opts: { queued?: boolean; queuedAt?: string } = {}): void {
     const { ref } = turn
     if (ref.turn !== turn || !this.usable(ref) || turn.origin !== 'user') return
     const at = new Date().toISOString()
     try {
       this.edit(ref, (book) => {
-        book.内部已接 = 0
         book.已纠正 = false
         // 排队消息按老板写它的时刻算：写的时候汇报已经发出来，才算他看过汇报。
         // 手动补发旧消息只能往前记，不能把已经看过汇报的时间倒退回去。
@@ -233,7 +232,7 @@ export class TaskScheduler {
         }
       })
     } catch {
-      this.hooks.mark(ref.target, '后台活的本轮计数暂时存不下')
+      this.hooks.mark(ref.target, '后台活的台账暂时存不下')
     }
     this.hooks.changed?.(ref.target)
   }

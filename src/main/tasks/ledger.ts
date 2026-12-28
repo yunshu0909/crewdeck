@@ -76,6 +76,7 @@ export interface TaskRecord {
 
 export interface TaskBook {
   版本: 1
+  /** 已经不用（件数上限 2026-12-28 去掉了），留着是因为旧版没有这一栏就打不开台账。 */
   内部已接: number
   已纠正: boolean
   活: TaskRecord[]
@@ -295,13 +296,8 @@ export function nextNumber(book: TaskBook): number {
   return Math.max(book.活.at(-1)?.编号 ?? 0, book.命令?.at(-1)?.编号 ?? 0) + 1
 }
 
-/** 在内存中应用一个操作，调用方落盘成功后才交给接头。 */
-export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑命令' }>, order: number, capped: boolean, at = new Date().toISOString(), work?: string): TaskRecord {
-  // 「等老板定」「进度」「已交代」「做完」只是给已有的活挂个记号，不算派新活，不占内部轮那六件额度。
-  // 从「被打断」接着说也不是新接活，是这次重启前已经获准的活，照样不占。
-  const 被打断续做 = draft.操作 === '接着说' && book.活.some((row) => row.编号 === draft.编号 && row.状态 === '被打断')
-  const 占额度 = draft.操作 === '派出' || (draft.操作 === '接着说' && !被打断续做)
-  if (capped && 占额度 && book.内部已接 >= 6) throw new Error('先向老板汇报，等老板发话再接新活')
+/** 在内存中应用一个操作，调用方落盘成功后才交给接头。internal：员工自己派的，不是老板发话那轮，不共享给别的员工。 */
+export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑命令' }>, order: number, internal: boolean, at = new Date().toISOString(), work?: string): TaskRecord {
   let task: TaskRecord
   if (draft.操作 === '进度') {
     const found = book.活.find((row) => row.编号 === draft.编号)
@@ -352,7 +348,7 @@ export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑�
       row.编号 === draft.接替编号 && row.状态 === '卡住' && !row.停止)
     const project = projectAt(draft.目录 ?? work)
     task = {
-      ...(project && !capped && !restricted(draft.标题) && !restricted(draft.交代) ? { 接续项目: project.key, 接续共享: true as const } : {}),
+      ...(project && !internal && !restricted(draft.标题) && !restricted(draft.交代) ? { 接续项目: project.key, 接续共享: true as const } : {}),
       编号: nextNumber(book), UUID: crypto.randomUUID(),
       标题: redact(draft.标题), 交代: redact(draft.交代), 方式: draft.方式,
       ...(draft.目录 ? { 目录: draft.目录 } : {}),
@@ -417,7 +413,6 @@ export function applyDraft(book: TaskBook, draft: Exclude<Draft, { 操作: '跑�
       delete task.重启前
     }
   }
-  if (capped && 占额度) book.内部已接++
   return task
 }
 

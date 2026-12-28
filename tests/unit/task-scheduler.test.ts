@@ -184,19 +184,24 @@ it('题面只交员工，原会话续做；失败、只开口没投标记都保�
   expect(scheduler.context(scheduler.begin(a, 'user')!)).not.toContain('还没向老板交代')
 })
 
-it('内部轮最多新增六件，拒单只主动纠正一次，确实发话后清零', async () => {
+it('内部轮写错稿只主动纠正一次，老板发话后重新给一次；好稿不论几件都收', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { a, scheduler, wake, mark } = await setup()
   expect(scheduler).toBeDefined()
   if (!scheduler) return
-  submit(scheduler, a, Array.from({ length: 8 }, (_, i) => draft('活' + i)), 'internal')
-  expect(ledger(a)).toHaveLength(6)
+  const bad = { ...draft('坏稿'), 方式: '读写' }
+  submit(scheduler, a, [...Array.from({ length: 8 }, (_, i) => draft('活' + i)), bad], 'internal')
+  expect(ledger(a)).toHaveLength(8)
   expect(wake).toHaveBeenCalledTimes(1)
-  submit(scheduler, a, [draft('纠正一件')], 'internal')
-  expect(mark).toHaveBeenCalled()
+  scheduler.context(scheduler.begin(a, 'internal')!)
+  submit(scheduler, a, [bad], 'internal')
+  expect(mark).toHaveBeenCalledTimes(1)
+  expect(wake).toHaveBeenCalledTimes(1)
   submit(scheduler, a, [])
-  submit(scheduler, a, [draft('新一件')], 'internal')
-  expect(ledger(a)).toHaveLength(7)
+  submit(scheduler, a, [bad], 'internal')
+  expect(mark).toHaveBeenCalledTimes(1)
+  expect(wake).toHaveBeenCalledTimes(2)
+  expect(ledger(a)).toHaveLength(8)
 })
 
 it('重启把未结束的活标成被打断且不续跑，旧员工的异步回调不会写到新员工', async () => {
@@ -352,6 +357,18 @@ it('限用交代未进入通知正文也约束转达这一项的内部轮，旁�
   scheduler!.context(nextTurn)
   expect(nextTurn.restricted).not.toBe(true)
   scheduler!.finish(nextTurn, normal)
+})
+
+it('员工自己派的活不共享给别的员工，老板发话那轮派的才共享', async () => {
+  vi.stubEnv('CREWDECK_TASKS', '1')
+  const { a, scheduler, root } = await setup()
+  a.work = path.join(root, '测试仓')
+  execFileSync('git', ['init', '-q', a.work])
+  submit(scheduler!, a, [draft('老板让查的')])
+  submit(scheduler!, a, [draft('自己接着查的')], 'internal')
+  submit(scheduler!, a, [draft('例行查的')], 'routine')
+  expect(ledger(a).map((x: { 接续共享?: boolean }) => x.接续共享)).toEqual([true, undefined, undefined])
+  expect(ledger(a).map((x: { 接续项目?: string }) => !!x.接续项目)).toEqual([true, false, false])
 })
 
 it('意见 27，限用任务尚在做，公开任务的通知、已交代和共享资格独立', async () => {

@@ -8,7 +8,7 @@ import { until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
 // 老板 2026-12-07（问题池 76，「76 都 A」）：一轮最多 8 份去掉，有效、不重复的派活稿全部进台账；
-// 老板不在时员工最多自己派 6 次那道留着
+// 老板 2026-12-28（问题池 144，「干掉 不要这个规范了」）：老板不在时员工最多自己派 6 件那道也去掉
 
 const schedulers = import.meta.glob<typeof import('../../src/main/tasks/scheduler')>('../../src/main/tasks/scheduler.ts')
 
@@ -74,14 +74,27 @@ it('多于 8 份时单份照旧校验、重复照旧只收一份：坏稿退回�
   expect(material).not.toContain('一轮最多')
 })
 
-it('老板不在时员工自己派的 6 次那道照旧：内部轮派 9 件只接 6 件', async () => {
+it('老板不在时员工自己派也不设件数：连着几轮派 9 件又 9 件全收，不叫老板发话', async () => {
+  const { target, runs, scheduler, wake, mark } = await setup()
+  for (const round of ['一', '二']) {
+    const turn = scheduler.begin(target, 'internal')!
+    titles.forEach((title, i) => post(target, `${round}${String(i + 1).padStart(2, '0')}.json`, read(round + title)))
+    scheduler.finish(turn, { normal: true })
+  }
+  expect(book(target).活.map((t: { 标题: string }) => t.标题)).toEqual([...titles.map((t) => '一' + t), ...titles.map((t) => '二' + t)])
+  await until(() => runs.length === 18)
+  expect(wake).not.toHaveBeenCalled()
+  expect(mark).not.toHaveBeenCalled()
+})
+
+it('升级时老台账正停在 6 件上：不用老板再说一次，直接能接着派；那一栏原样留着给旧版读', async () => {
   const { target, runs, scheduler } = await setup()
+  fs.mkdirSync(path.join(target.dir, '活'), { recursive: true })
+  fs.writeFileSync(path.join(target.dir, '活', '台账.json'), JSON.stringify({ 版本: 1, 内部已接: 6, 已纠正: true, 活: [] }))
   const turn = scheduler.begin(target, 'internal')!
-  titles.forEach((title, i) => post(target, `${String(i + 1).padStart(2, '0')}.json`, read(title)))
+  post(target, '01.json', read('第七件'))
   scheduler.finish(turn, { normal: true })
-  expect(book(target).活.map((t: { 标题: string }) => t.标题)).toEqual(titles.slice(0, 6))
-  expect(book(target).内部已接).toBe(6)
-  await until(() => runs.length === 6)
-  const fix = scheduler.begin(target, 'internal')!
-  expect(scheduler.context(fix)).toContain('先向老板汇报，等老板发话再接新活')
+  await until(() => runs.length === 1)
+  expect(book(target).活.map((t: { 标题: string }) => t.标题)).toEqual(['第七件'])
+  expect(Number.isSafeInteger(book(target).内部已接)).toBe(true)
 })

@@ -537,15 +537,13 @@ describe('台账上的等老板定和做活时间', () => {
     expect(ledger(target).活[0].交代于 >= before).toBe(true)
   })
 
-  it('内部轮六件满了仍能标等老板定，第七件新活才被退回', async () => {
+  it('内部轮派了很多件以后，照样能标等老板定，也照样能接新活', async () => {
     const { target, scheduler, runs } = await schedulerSetup()
     submit(scheduler, target, Array.from({ length: 6 }, (_, i) => ({ 版本: 1, 操作: '派出', 标题: '活' + i, 交代: '做', 方式: '只读' })), 'internal')
-    expect(ledger(target).活).toHaveLength(6)
-    expect(ledger(target).内部已接).toBe(6)
     submit(scheduler, target, [{ 版本: 1, 操作: '等老板定', 编号: 1 }], 'internal')
     expect(ledger(target).活[0].等老板定).toBeTruthy()
     submit(scheduler, target, [{ 版本: 1, 操作: '派出', 标题: '第七件', 交代: '做', 方式: '只读' }], 'internal')
-    expect(ledger(target).活).toHaveLength(6)
+    expect(ledger(target).活).toHaveLength(7)
     expect(runs.length).toBeGreaterThan(0)
   })
 

@@ -339,7 +339,7 @@ it('老板那一轮顺手接了被打断的活，就不再额外叫内部轮', a
   expect(wake).not.toHaveBeenCalled()
 })
 
-it('内部六件满了也不挡被打断的活续做，卡住的照旧等老板发话', async () => {
+it('老台账停在 6 件上：被打断的和卡住的都能接着说，不等老板发话', async () => {
   vi.stubEnv('CREWDECK_TASKS', '1')
   const { dir, target, scheduler } = setup()
   seed(dir, [
@@ -353,9 +353,9 @@ it('内部六件满了也不挡被打断的活续做，卡住的照旧等老板�
   const rows = ledger(dir)
   expect(['排队', '在做']).toContain(rows[0]!.状态)
   expect(rows[0]!.待续).toContain('接着做')
-  expect(rows[1]).toMatchObject({ 状态: '卡住' })
-  expect(readBook(dir).内部已接).toBe(6)
-  expect(scheduler.context(turn(scheduler, target))).toContain('先向老板汇报')
+  expect(['排队', '在做']).toContain(rows[1]!.状态)
+  expect(rows[1]!.待续).toContain('也接着做')
+  expect(scheduler.context(turn(scheduler, target))).not.toContain('等老板发话')
 })
 
 it('从还认 ZCode 的版本升级时，重启前叫停的 ZCode 活照撤单结案，不标回卡住', async () => {

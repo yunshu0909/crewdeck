@@ -188,7 +188,7 @@ function leaking(name: string, raw: string, guard: DraftGuard): boolean {
   return guard.clean(text) !== maskKeys(text)
 }
 
-/** 一轮的稿件不设份数上限（老板 2026-12-07 定）：每份都限 32 KiB、单份校验、同轮重复只收一份，下轮清掉；老板不在时自己派几次由台账那道管。 */
+/** 一轮的稿件不设份数上限（老板 2026-12-07 定）：每份都限 32 KiB、单份校验、同轮重复只收一份，下轮清掉；老板不在时自己派也不设件数（老板 2026-12-28 定）。 */
 export function readPosts(dir: string, ownerDir = dir, scrub?: (s: string) => string, guard?: DraftGuard): Submission[] {
   const files = postNames(dir)
   const out: Submission[] = []
