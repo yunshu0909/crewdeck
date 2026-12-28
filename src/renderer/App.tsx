@@ -26,6 +26,7 @@ import { Avatar } from './components/Avatar'
 import { plainLine } from '../shared/outcome'
 import { latestStatus } from './latestStatus'
 import { NewChatButton, useNewChat } from './components/NewChat'
+import { WatchLine } from './components/Watch'
 import { SendQueueList } from './components/SendQueueList'
 import { linkKind } from '../shared/markdown'
 
@@ -108,7 +109,7 @@ export function App() {
   }
   const [detail, setDetail] = useState<EmployeeDetail>()
   // 资料（右边第二张卡）、盖上来的东西：同一时间只开一样；Esc 先关盖上来的，再关资料
-  const [panel, setPanel] = useState<boolean | { page: string; daily: boolean }>(false)
+  const [panel, setPanel] = useState<boolean | { page: string; daily: boolean | 'watch' }>(false)
   // 文件卡（0.8.4）：和资料同一个位置，同一时间只开一样。who 是它属于哪段对话；stack 是在卡里换过的上几份（最多 10 层）
   const [fileCard, setFileCard] = useState<{ who: string; href: string; view: CardView; stack: string[]; fresh?: string; gone?: string }>()
   const [overlay, setOverlay] = useState<'brain' | 'finder' | 'peek' | 'delete' | 'close-clone' | { 交接: string; text?: string; error?: string } | { 原始: LogEntry[] }>()
@@ -508,7 +509,7 @@ export function App() {
   // 部门那一页一打开，挂在对话里的大脑面板收起来
   useEffect(() => { if (desk.page) setOverlay((o) => (o === 'brain' ? undefined : o)) }, [desk.page])
   // 资料、文件预览和进度共用右侧位置。
-  const togglePanel = (page?: string, daily = false) => {
+  const togglePanel = (page?: string, daily: boolean | 'watch' = false) => {
     if (!panel || page) {
       setSelectedTask(undefined)
       cardSeq.current++
@@ -754,7 +755,7 @@ export function App() {
               <span className="pill-name">{summary.名字}</span>
             </button>
           )}
-          {summary && detail?.概要.id === summary.id && <NewChatButton chat={chat} />}
+          {summary && detail?.概要.id === summary.id && <><WatchLine employee={summary.id} onOpen={() => typeof panel === 'object' && panel.daily === 'watch' ? setPanel(false) : togglePanel(summary.id, 'watch')} /><NewChatButton chat={chat} /></>}
         </div>
         {!emps.length ? (
           <>
@@ -1070,10 +1071,7 @@ export function App() {
             onPeerAccess={协作 => setDetail(d => d?.概要.id === summary.id && d.配置
               ? { ...d, 配置: { ...d.配置, 协作 } }
               : d)}
-            onCreateRoutine={() => {
-              prefill(summary.id, '我想要一个例行任务：每天 ')
-              if (narrow()) setPanel(false)
-            }}
+            onPrefill={text => { prefill(summary.id, text); if (narrow()) setPanel(false) }}
             {...(!summary.总管 && !summary.分身
               ? {
                   onDelete: () => {

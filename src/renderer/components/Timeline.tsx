@@ -693,6 +693,11 @@ export function Timeline(props: {
       prevTime = new Date(e.时间).getTime()
       return
     }
+    // 盯盘叫醒的那一句：老板只看到一行小字（前面已经写过的就不再写）
+    if (e.例行任务?.盯 !== undefined) {
+      if (e.例行任务.盯) put('center', `m${e.序号}`, <div key={e.序号} className="marker" data-seq={e.序号} data-watch-mark>{e.例行任务.盯}</div>, e.时间)
+      return
+    }
     const row = chatRow(e, props.chat)
     if (row !== undefined) {
       if (row) put('center', `m${e.序号}`, row, e.时间)

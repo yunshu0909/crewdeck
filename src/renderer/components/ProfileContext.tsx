@@ -11,10 +11,10 @@ const GROUPS: Array<{ key: string; 名: string; 节: string[] }> = [
   { key: 'daily', 名: '日报', 节: ['最近的日报'] },
   { key: 'who', 名: '它是谁', 节: ['身份'] },
   { key: 'methods', 名: '方法位置', 节: ['做事方法'] },
-  { key: 'fixed', 名: '固定说明', 节: ['在哪干活', '例行任务', '规矩', '派活'] }
+  { key: 'fixed', 名: '固定说明', 节: ['在哪干活', '例行任务', '在盯', '规矩', '派活'] }
 ]
-const SHORT: Record<string, string> = { 在哪干活: '目录', 例行任务: '例行', 规矩: '规矩', 派活: '派活' }
-export const FIXED_NAMES: Record<string, string> = { 在哪干活: '在哪干活', 例行任务: '怎么记例行任务', 规矩: '基本规矩', 派活: '怎么派活给帮手' }
+const SHORT: Record<string, string> = { 在哪干活: '目录', 例行任务: '例行', 在盯: '在盯', 规矩: '规矩', 派活: '派活' }
+export const FIXED_NAMES: Record<string, string> = { 在哪干活: '在哪干活', 例行任务: '怎么记例行任务', 在盯: '怎么盯行情', 规矩: '基本规矩', 派活: '怎么派活给帮手' }
 
 export function groupSizes(ctx?: ProfileContext) {
   const size = (names: string[]) => ctx?.开场?.块.filter(b => names.includes(b.名)).reduce((a, b) => a + b.字, 0) ?? 0
@@ -83,7 +83,7 @@ export function FixedRules({ ctx }: { ctx?: ProfileContext }) {
     {open && <div className="box">
       {blocks.map(b => <div className="line" key={b.名}><span className="grow">{FIXED_NAMES[b.名]}</span><span className="muted">{n(b.字)} 字</span></div>)}
     </div>}
-    <div className="note">每个员工都有，Crewdeck 自带；分身少一段「怎么记例行任务」</div>
+    <div className="note">每个员工都有，Crewdeck 自带；分身少一段「怎么记例行任务」{blocks.some(b => b.名 === '在盯') ? '。「怎么盯行情」只有在盯行情的员工才有' : ''}</div>
   </section>
 }
 

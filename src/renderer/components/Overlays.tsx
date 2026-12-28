@@ -97,6 +97,34 @@ export function useAnchoredSheet(props: { anchor: HTMLButtonElement; busy: boole
   return { sheet, cancel, position, dismiss }
 }
 
+/** 资料里的确认框：Esc 只关这一层，Tab 在两个按钮之间走。 */
+export function useProfileSheet(props: Parameters<typeof useAnchoredSheet>[0]) {
+  const { busy, onClose } = props
+  const refs = useAnchoredSheet(props)
+  const { cancel, sheet } = refs
+  useLayoutEffect(() => {
+    // 点过说明文字或两个按钮都禁用时，键盘焦点可能已经回到窗口。
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || sheet.current?.closest('[inert]')) return // 被盖住时不抢上面的按键
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!busy) onClose()
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        if (!busy) {
+          const confirm = sheet.current?.querySelector<HTMLButtonElement>('.danger-btn, .pri')
+          if (confirm && document.activeElement === cancel.current) confirm.focus()
+          else cancel.current?.focus()
+        }
+      } else if (busy && e.metaKey) e.stopPropagation()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [busy, onClose, cancel, sheet])
+  return refs
+}
+
 export function CloneCloseSheet(props: {
   question: Extract<CloneCloseResult, { 状态: '空闲' | '在干活' | '等你回答' }>
   anchor: HTMLButtonElement

@@ -105,6 +105,23 @@ it('失败和附件单发都不会清除已有文字待答，确实发送的文�
   expect(queue()).toEqual([])
 })
 
+it('盯盘出事：有题没答也能叫醒，说完那道题还在；它在忙就不行', async () => {
+  const { r, brain, dir } = setup()
+  appendEntry(dir, '你', '帮我选')
+  appendEntry(dir, '标记', '开始')
+  appendEntry(dir, '员工', '用 A 还是 B？')
+  appendEntry(dir, '标记', '结束')
+  expect([r.routineWaiting('甲'), r.routineWaiting('甲', true)]).toEqual([true, false])
+  await r.send('甲', '【盯到了】金价跌满 2%', undefined, { 事: '金价今天跌了 2.5%', 时刻: '2026-11-20T00:00:00.000Z', 盯: '07:35 金价跌满 2%' })
+  expect(r.status('甲')).not.toBe('空闲')
+  brain.say('金价跌到 3,594。')
+  brain.finish()
+  expect(r.queueState('甲').等你回答).toBe(true)
+  await r.submit('甲', '用 A')
+  brain.finish()
+  expect(r.routineWaiting('甲')).toBe(false)
+})
+
 it('用文字回答选项，重试成功后题目收起，交接只带一份原话', async () => {
   const { r, brain, dir, place } = setup()
   const rebuild = (state: string) => new SendQueue(path.join(place.state, state), dir, employeeIdentity(dir))

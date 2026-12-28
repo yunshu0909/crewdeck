@@ -1,3 +1,4 @@
+import type { WatchView } from './watch'
 import type { KeyAction, KeyRow, KeyRequest } from './api-keys'
 // 主进程和页面共用的约定。只放数据的样子，不放逻辑。
 
@@ -346,6 +347,8 @@ export type Live = { 员工: string } & (
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
   | { t: 'page-opened' }
+  /** 「在盯」变了（价、开关、新到的线）；没有「在盯.md」是 null。 */
+  | { t: 'watch'; 在盯: WatchView | null }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
   | { t: 'info'; info: BrainBadge }
   | { t: 'handover'; request: string; 路线?: SwitchRoute }
@@ -434,7 +437,7 @@ export interface LogEntry {
   /** 翻译过的大脑报错：英文原文留在这里（只进原始记录，界面不显示）。 */
   原文?: string
   /** 到点由 Crewdeck 替你发的那一句（例行任务）；补跑的带「补跑」。 */
-  例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }
+  例行任务?: { 事: string; 补跑?: boolean; 时刻?: string; /** 盯盘到了叫醒员工的那一句：写对话里那行小字，空的是前面已经写过。 */ 盯?: string }
   /** 「员工」那条回话里带的选择题（Codex 边干边问的）：题面和可点的选项。 */
   选择?: MessageChoice[]
   /** 问这道题时在用的会话号：答的时候据此认还是不是同一段会话。 */
@@ -574,6 +577,10 @@ export interface CrewdeckApi {
   deleteRoutine(id: string, 任务: string): Promise<{ deleted: boolean; list: RoutineItem[] }>
   /** 例行任务开关：只停用、不删除，记在 Crewdeck 自己的状态里。 */
   setRoutine(id: string, 任务: string, 开着: boolean): Promise<RoutineItem[]>
+  /** 出事就叫你：员工在盯什么、开关一条、删一条（只去掉「在盯.md」里那一行）。 */
+  watch(id: string): Promise<WatchView | null>
+  setWatch(id: string, 线: string, 开着: boolean): Promise<WatchView | null>
+  deleteWatch(id: string, 线: string): Promise<WatchView | null>
   /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
   removeEmployee(id: string, 分身?: string[]): Promise<EmployeeSummary[]>
   /** 把删掉的总管照模板叫回来（没有总管时侧栏底下「+ 总管」用）；已经有「总管」文件夹就认它。新建返回 新建: true。 */

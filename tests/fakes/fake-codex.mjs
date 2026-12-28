@@ -140,6 +140,43 @@ function runTurn(turnId, text) {
   if (cancelled.has(turnId)) return endTurn(turnId, 'interrupted')
   // FAKE_BRAIN_HOLD=1：每一轮都先不说话（演「在想」那一刻），等叫停
   if (process.env.FAKE_BRAIN_HOLD === '1') return
+  // 盯盘叫醒：照要求回三句（交代里有「选择题」「慢」这类字，要先于下面那些关键字）
+  if (process.env.FAKE_WATCH_HOLD && text.includes('刚才网络断了')) {
+    say(turnId, '**金价跌到 3,594。** 接着查完了。')
+    return endTurn(turnId)
+  }
+  if (text.startsWith('【盯到了】')) {
+    // FAKE_WATCH_HOLD 指的文件还在：先说半截，等它没了才说完；里面写着「掉线」「进度」的，演半路断网、只写一行进度就收尾
+    const hold = process.env.FAKE_WATCH_HOLD
+    const how = hold && fs.existsSync(hold) ? fs.readFileSync(hold, 'utf8') : undefined
+    if (how === '进度') {
+      say(turnId, '进度：查找原因')
+      return endTurn(turnId)
+    }
+    if (how === '掉线' || how === '断了') {
+      say(turnId, '我先查看')
+      current.timer = setInterval(() => {
+        if (fs.readFileSync(hold, 'utf8') !== '断了') return
+        clearInterval(current.timer)
+        current = null
+        note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'read ECONNRESET' } } })
+      }, 30)
+      return
+    }
+    if (how !== undefined) {
+      say(turnId, '我先查一下原因。', 'commentary')
+      current.timer = setInterval(() => {
+        if (fs.existsSync(hold)) return
+        clearInterval(current.timer)
+        say(turnId, '**金价跌到 3,594。** 查完了，像是美元走强。')
+        endTurn(turnId)
+      }, 30)
+      return
+    }
+    say(turnId, '**金价跌到 3,594，比上一个收盘低 2.5%。** 像是美元走强，还没找到别的原因。现在不用做什么。')
+    endTurn(turnId)
+    return
+  }
   // 草稿检查的自动提醒：按测试设置真的动一下草稿（模拟总管改好 / 改了但还没过）
   if (text.includes('【Crewdeck 自动检查】')) {
     const fix = process.env.FAKE_BRAIN_FIX_DRAFT

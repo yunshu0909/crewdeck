@@ -8,7 +8,7 @@ import { rootKey, type Place } from './paths'
 
 const FILE = '没看.json'
 
-export type NotifyKind = '等你定' | '做完了' | '例行'
+export type NotifyKind = '等你定' | '做完了' | '例行' | '盯到了'
 
 export interface Shown {
   员工: string
@@ -283,6 +283,16 @@ export class Notifier {
     return true
   }
 
+  /** 盯盘请员工说的那一轮说完了：弹没弹过只有盯盘知道，由它弹；返回空的是别的例行任务。 */
+  watchEnded?: (id: string, 事: string, text: string, seq?: number) => '弹了' | '弹过' | undefined
+
+  /** 盯盘到了：跟「要你回的事」同一个开关，会响一声。 */
+  watchHit(id: string, 标题: string, 正文: string, 序号?: number): void {
+    const shouldDeliver = () => !this.watching(id) && this.d.settings().问了你
+    if (!shouldDeliver()) return
+    this.d.show({ 员工: id, 种类: '盯到了', 标题, 正文: clip(正文), 静音: false, 序号 }, () => this.d.open(id, 序号), shouldDeliver)
+  }
+
   private pop(id: string, 种类: NotifyKind, 正文: string, 序号?: number): void {
     const setting = 种类 === '等你定' ? '问了你' : '做完了'
     const shouldDeliver = () => !this.watching(id) && this.d.settings()[setting]
@@ -311,13 +321,15 @@ export class Notifier {
         this.add({ id, kind: 'done', key })
       }
     }
+    const watch = ctx.routine && last && outcome.结果 !== '出错停住' ? this.watchEnded?.(id, ctx.routine, last, ctx.seq) : undefined
     if (outcome.结果 !== '做完了') {
       const kind = outcome.结果 === '出错停住' ? 'blocked' : ctx.choice ? 'choice' : 'reply'
-      if (this.add({ id, kind, key })) {
+      if (this.add({ id, kind, key }) && watch !== '弹了') {
         this.pop(id, '等你定', last ?? outcome.一句 ?? '它问了你一句', ctx.seq)
       }
       return
     }
+    if (watch) return
     const title = ctx.routine ?? ctx.reports?.map((report) => report.title).join('、')
     this.pop(id, ctx.routine ? '例行' : '做完了', title ? `${title}：${last}` : last!, ctx.seq)
   }

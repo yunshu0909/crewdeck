@@ -116,7 +116,7 @@ export function appendEntry(
   kind: EntryKind,
   content: unknown,
   now: Date = new Date(),
-  extra: { 额度用完?: LogEntry['额度用完']; 交付依据?: LogEntry['交付依据']; 分身开场?: true; 分段?: LogEntry['分段']; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: { 事: string; 补跑?: boolean; 时刻?: string }; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
+  extra: { 额度用完?: LogEntry['额度用完']; 交付依据?: LogEntry['交付依据']; 分身开场?: true; 分段?: LogEntry['分段']; 外部模型?: true; 交接起点?: number; 附件?: Attachment[]; 例行任务?: LogEntry['例行任务']; 选择?: MessageChoice[]; 会话?: string; 轮?: string; 答题?: number; 消息ID?: string; 原文?: string } = {}
 ): LogEntry {
   const at = position(dir)
   const safeContent = redactDeep(content)
@@ -143,7 +143,7 @@ export function appendEntry(
     ...(extra.外部模型 ? { 外部模型: true } : {}),
     ...(extra.交接起点 !== undefined ? { 交接起点: extra.交接起点 } : {}),
     ...(extra.附件?.length ? { 附件: redactDeep(extra.附件) as Attachment[] } : {}),
-    ...(extra.例行任务 ? { 例行任务: redactDeep(extra.例行任务) as { 事: string; 补跑?: boolean; 时刻?: string } } : {}),
+    ...(extra.例行任务 ? { 例行任务: redactDeep(extra.例行任务) as LogEntry['例行任务'] } : {}),
     ...(safeChoices?.length ? { 选择: redactDeep(safeChoices) as MessageChoice[] } : {}),
     ...(extra.会话 ? { 会话: extra.会话 } : {}),
     ...(extra.轮 ? { 轮: extra.轮 } : {}),

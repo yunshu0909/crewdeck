@@ -102,7 +102,7 @@ export type RelayStatus = WorkStatus
 export type RelayEmit = (employee: string, e: LiveEvent) => void
 
 /** 主进程自己发的话带什么：例行任务（到点替老板发），或者草稿检查（不是老板说的）。 */
-type TurnMeta = { 事: string; 补跑?: boolean; 时刻?: string } | { 草稿检查: { 说明?: string } }
+type TurnMeta = NonNullable<LogEntry['例行任务']> | { 草稿检查: { 说明?: string } }
 export type MakeBrain = (employee: string, brain: BrainId) => Brain
 
 /** 点了「停下」多久大脑还不停，就关掉它。 */
@@ -154,7 +154,7 @@ interface Runtime extends Waiting {
   sending?: boolean
   queue?: SendQueue
   queueSending?: string
-  networkTurn?: { 目标: string; 接收方: string; 次数: number; error?: string }
+  networkTurn?: { 目标: string; 接收方: string; 次数: number; 盯?: string; error?: string }
   queueStart?: number
   queueUncertain?: boolean
   buffered?: BrainEvent[]
@@ -874,10 +874,10 @@ export class Relay {
     }
   }
 
-  routineWaiting(id: string): boolean {
+  routineWaiting(id: string, urgent = false): boolean { // urgent：盯盘出事，有题没答也照样叫，那道题留着
     const r = this.runtime(id, conversationDirOf(this.place, id))
     const q = this.queueFor(r)
-    return connectivity.blocked || r.removing === true || this.status(id) !== '空闲' || q.length > 0 || q.waiting || !!r.notices?.wake
+    return connectivity.blocked || r.removing === true || this.status(id) !== '空闲' || q.length > 0 || (q.waiting && !urgent) || !!r.notices?.wake
   }
 
   private queueUpdate(id: string, r: Runtime, change: (queue: SendQueue) => void): void {
@@ -1235,7 +1235,7 @@ export class Relay {
     let stored!: ReturnType<typeof storeAttachments>
     let openError: Error | undefined, halted = false // halted：还在接大脑时你点了停下，这句照样记下、标「还没发给大脑」
     r.turnProvider = target?.providerId
-    r.networkTurn = { 目标: route, 接收方: currentTarget, 次数: queued?.续接?.次数 ?? 0 }
+    r.networkTurn = { 目标: route, 接收方: currentTarget, 次数: queued?.续接?.次数 ?? 0, 盯: queued?.续接?.盯 ?? (meta && '盯' in meta ? meta.事 : undefined) }
     const logUser = () => queued?.续接
       ? this.log(id, '标记', `系统代发：${clean}`, undefined, { 消息ID: queued.id })
       : this.log(id, '你', clean, undefined, {
@@ -1249,7 +1249,7 @@ export class Relay {
     r.queueUncertain = !!internal && hasPendingReport(this.partialFile(r.dir), r.身份)
     r.taskDispatched = undefined
     r.taskReports = undefined
-    r.routineNotice = meta && '事' in meta ? meta.事 : undefined
+    r.routineNotice = meta && '事' in meta ? meta.事 : queued?.续接?.盯
     r.draftCheck = auto
     const direct = !queued && !internal && !meta && !mark
     const preview = direct && !retry ? clean || '附件' : undefined
@@ -2111,7 +2111,7 @@ export class Relay {
       if (r.internal.stuckReminder && r.taskTurn) this.tasks?.retryStuckReminder(r.taskTurn, r.internal.stuckReminder)
     } else if (!r.draftCheck) {
       try {
-        this.queueFor(r).resume({ 目标: turn.目标, 会话: r.sessionId, 次数: turn.次数 + 1 }, turn.接收方, lastSeq(r.dir))
+        this.queueFor(r).resume({ 目标: turn.目标, 会话: r.sessionId, 次数: turn.次数 + 1, 盯: turn.盯 }, turn.接收方, lastSeq(r.dir))
       } catch { return false }
     }
     this.turnMark(id, r, WAIT_CHAT)

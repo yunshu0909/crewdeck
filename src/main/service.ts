@@ -37,6 +37,8 @@ function lastWords(rec: EmployeeRecord): Pick<EmployeeSummary, '最后' | '结�
   }
   const said = [...tail].reverse().find((e) => (e.类 === '你' || e.类 === '员工') && typeof e.内容 === 'string' && ((e.内容 as string).trim() || e.附件?.length))
   const outcome = turnOutcome(tail)
+  // 盯盘叫醒那段话是写给员工看的，这里只说出了什么事
+  if (said?.例行任务?.盯 !== undefined) return { 最后: { 谁: '你', 一句: `盯到了：${said.例行任务.事}` }, ...(outcome ? { 结果: outcome } : {}) }
   return {
     ...(said ? { 最后: { 谁: said.类 as '你' | '员工', 一句: `${said.类 === '你' ? (said.例行任务 ? '例行任务：' : '你：') : ''}${plainLine(said.内容 as string) || (said.附件?.length ? `[附件] ${said.附件.map((a) => a.名字).join('、')}` : '')}` } } : {}),
     ...(outcome ? { 结果: outcome } : {})

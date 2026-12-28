@@ -4,7 +4,9 @@ import { MODELS_FILE } from '../tasks/models'
 import { NOTICE_LIMIT, RECENT_LIMIT, shorten } from '../memory/daily-limits'
 import { pageRules } from '../memory/rules'
 import type { BrainId, PeerAccess } from '../../shared/types'
+import { WATCH_FILE, watchRules } from '../watch/lines'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { dispatchInstructions, peerRule } from '../tasks/instructions'
 import { HELPER_FILE } from '../helpers/roster'
@@ -19,7 +21,7 @@ export interface InstructionSection {
 }
 
 /** 接旧会话时核对这些节。旧版「你记得的事」只供第一次开场用。 */
-const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '帮手名单', '规矩', '派活', '长期页', '最近的日报'] as const
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '在盯', '帮手名单', '规矩', '派活', '长期页', '最近的日报'] as const
 
 interface InstructionOptions {
   协作?: PeerAccess
@@ -35,6 +37,8 @@ interface InstructionOptions {
   日报?: string
   派活?: boolean
   总管?: boolean
+  /** 有「在盯.md」的员工才带「在盯」一节。 */
+  在盯?: boolean
   /** 派活稿和台账写在哪（分身写自己的文件夹）；没写就用员工文件夹。 */
   台账目录?: string
   分身目录?: string
@@ -54,6 +58,7 @@ export function employeeSections(rec: EmployeeRecord, work: string, state: strin
     文件夹: ownerDir, 分身目录: rec.clone?.dir, 工作目录: work,
     方法: userOnlyFiles(ownerDir).filter(f => f.startsWith('方法/')),
     台账目录: rec.dir, 模型表: path.join(state, MODELS_FILE), 大脑: brain,
+    在盯: !rec.clone && fs.existsSync(path.join(ownerDir, WATCH_FILE)),
     ...options
   })
 }
@@ -71,7 +76,7 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       `- 你在 ${o.工作目录} 干活。`,
       o.分身目录
         ? `- 你是临时分身。你的员工文件夹是 ${o.文件夹}，和本人共用身份、做事方法和记忆。这里由 Crewdeck 管理。`
-        : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
+        : `- 你的员工文件夹是 ${o.文件夹}。平时由 Crewdeck 管理。按老板要求可写「例行任务.md」${o.在盯 ? `「${WATCH_FILE}」` : ''}和 ${path.join(o.文件夹, FIXED_BRIEF_FILE)}。固定交代会随每件派活发给帮手，清空或删掉就停用。`,
       o.长期页 !== undefined ? '- 记忆里只许改「记忆/长期要记的.md」，其余文件照旧不改。' : '- 旧记忆文件由 Crewdeck 管理，不自行改写。',
       ...(o.长期页 === undefined && o.记忆.length ? ['- 想让 Crewdeck 帮你记住一件事，单独写一行「记住：……」。'] : []),
       peerRule(o.文件夹, o.协作),
@@ -107,6 +112,7 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
       '- 到点 Crewdeck 会给你发一句「到点了：……。这是例行任务，做完直接告诉老板结果」，你照做并把结果告诉老板。例行任务里遇到要先问老板的事（往外发东西、删东西、拿不准的），照旧先问，没等到老板回答不要做。'
     ].join('\n')
   })
+  if (o.在盯 && !o.分身目录) sections.push({ 名: '在盯', 文: watchRules(path.join(o.文件夹, WATCH_FILE)) })
   sections.push({
     名: '帮手名单',
     文: [

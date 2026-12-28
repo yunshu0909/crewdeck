@@ -1,0 +1,11 @@
+/* 出事就叫你：名字旁那行小字（定稿 specs/出事就叫你/定稿/）；资料里「在盯」那块沿用例行任务的样式 */
+.watchline {
+  margin-left: 10px; height: 28px; padding: 0 8px; border-radius: 8px; font-size: 12px; color: var(--text3);
+  font-variant-numeric: tabular-nums; white-space: nowrap; max-width: 34%; overflow: hidden; text-overflow: ellipsis;
+}
+.watchline:hover { background: var(--hover); color: var(--text2); }
+.watchline.warn { color: #a34a08; }
+@media (prefers-color-scheme: dark) { .watchline.warn { color: #ffb46d; } }
+.watchline:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.watch .line.off .rt-what { color: var(--text3); }
+.watch .line .grow small.bad-text { color: var(--bad); }

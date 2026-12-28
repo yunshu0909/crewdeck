@@ -22,7 +22,8 @@ export interface QueueItem {
   /** 入队时用的接收方（official 或 供应商/模型）；出队时对不上就不发。 */
   接收方?: string
   等联网?: true
-  续接?: { 目标: string; 会话?: string; 次数: number }
+  /** 盯：断的是盯盘叫醒的那一轮，说的是哪件事。 */
+  续接?: { 目标: string; 会话?: string; 次数: number; 盯?: string }
   intent?: true
   reason?: string
   /** 老板写下这句的时刻（ISO）：排队很久才送达时，用它算他是不是已经看过汇报。 */

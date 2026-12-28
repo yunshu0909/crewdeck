@@ -172,7 +172,7 @@ test('整-03/04/05/06/07/09/11/12 大脑报错，重开自动再试，缺一节�
 
 for (const same of [false, true]) test(`整-08/09 ${same ? '本人含普通活' : '两名员工'}整理与日报并列，关闭应用收回整理进程组`, async () => {
   const o = office()
-  const name = same ? '研发员工' : '黄金投资研究员'
+  const name = same ? '研发员工' : '行情盯盘研究员'
   const writer = same ? o.dir : seedEmployee(o.root, '研究', config({ 名字: name }), '隔离资料')
   if (!same) acceptGuard(o, '研究')
   appendEntry(writer, '你', '日报素材', new Date('2026-12-18T01:27:00'))

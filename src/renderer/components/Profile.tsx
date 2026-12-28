@@ -2,9 +2,10 @@ import { DailySection } from './DailySection'
 import { PageSection } from './LongPage'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useAnchoredSheet } from './Overlays'
+import { useProfileSheet } from './Overlays'
 import { ProfileHelpers } from './ProfileHelpers'
 import { ProfileTools } from './ProfileTools'
+import { WatchSection } from './Watch'
 import { BRAIN_NAMES, DEFAULT_PEER_ACCESS, type PeerAccess, type BrainId, type EmployeeDetail, type EmployeeSummary, type RoutineItem } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { rowStatus } from './sidebarModel'
@@ -22,7 +23,7 @@ const Chev = () => (
 )
 
 export function Profile(props: {
-  pageTarget?: { page: string; daily: boolean }
+  pageTarget?: { page: string; daily: boolean | 'watch' }
   writingDaily?: boolean
   detail: EmployeeDetail
   face: EmployeeSummary
@@ -39,8 +40,8 @@ export function Profile(props: {
   onAskChief: () => void
   onPeerAccess: (value: PeerAccess) => void
   onRoutines: (list: RoutineItem[]) => void
-  /** 「创建例行任务」：往输入框预填半句。 */
-  onCreateRoutine?: () => void
+  /** 「新建例行任务」「加一条线」：往输入框预填半句。 */
+  onPrefill: (text: string) => void
   /** 删除这个员工（总管没有这一项）。 */
   onDelete?: () => void
   /** 它在干活或在等你确认：删除按钮灰着。 */
@@ -57,8 +58,8 @@ export function Profile(props: {
   const [refresh, setRefresh] = useState(0)
   const owner = props.face.分身?.本人 ?? props.face.id
   const ctx = useProfileContext(props.face.id, refresh + JSON.stringify(detail.配置?.协作 ?? null))
-  // 侧栏、托盘点进来（长期页、日报）：切到上下文再由各块自己滚过去
-  useEffect(() => { if (props.pageTarget) setTab('context') }, [props.pageTarget])
+  // 侧栏、托盘点进来（长期页、日报）：切到上下文再由各块自己滚过去；名字旁那行小字点进来是资料库的「在盯」
+  useEffect(() => { if (props.pageTarget) setTab(props.pageTarget.daily === 'watch' ? 'library' : 'context') }, [props.pageTarget])
   const sizes = groupSizes(ctx)
   const save = () => {
     if (naming === undefined || !props.onRename) return
@@ -143,7 +144,7 @@ export function Profile(props: {
         </div>
       </section>
       <MethodsSection ctx={ctx} />
-      <DailySection mode="recent" visible={tab === 'context'} refresh={refresh} target={props.pageTarget?.daily ? props.pageTarget : undefined} owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
+      <DailySection mode="recent" visible={tab === 'context'} refresh={refresh} target={props.pageTarget?.daily === true ? props.pageTarget : undefined} owner={props.face.分身?.本人 ?? props.face.id} writing={props.writingDaily} />
       <FixedRules ctx={ctx} />
       </div>
       <div className="ppane" id="pane-library" role="tabpanel" aria-label="资料库" hidden={tab !== 'library'}>
@@ -152,10 +153,11 @@ export function Profile(props: {
         <h4>手上的活</h4>
         <div className="box"><div className="line"><span className="grow">{props.taskCount ? `当前员工这段对话的托盘有 ${props.taskCount} 件活` : '当前员工这段对话的托盘里没有活'}<small>别的员工的整理、日报活动也只在对话下方托盘里显示</small></span></div></div>
       </section>
+      {!props.face.分身 && <WatchSection employee={props.face.id} onAsk={() => props.onPrefill('帮我盯一条线：')} />}
       {!props.face.分身 && (
         <section className="rt-section" aria-label="例行任务">
           <h4>例行任务
-            {props.onCreateRoutine && <button onClick={props.onCreateRoutine}>＋ 新建</button>}
+            <button onClick={() => props.onPrefill('我想要一个例行任务：每天 ')}>＋ 新建</button>
           </h4>
           <div className="box">
             {detail.例行任务.length ? (
@@ -307,33 +309,6 @@ function Collaboration(props: {
         onClose={() => setAnchor(undefined)} onConfirm={() => void save('能改', true)} />}
     </section>
   )
-}
-
-function useProfileSheet(props: Parameters<typeof useAnchoredSheet>[0]) {
-  const { busy, onClose } = props
-  const refs = useAnchoredSheet(props)
-  const { cancel, sheet } = refs
-  useLayoutEffect(() => {
-    // 点过说明文字或两个按钮都禁用时，键盘焦点可能已经回到窗口。
-    const key = (e: KeyboardEvent) => {
-      if (e.isComposing || sheet.current?.closest('[inert]')) return // 被盖住时不抢上面的按键
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        if (!busy) onClose()
-      } else if (e.key === 'Tab') {
-        e.preventDefault()
-        if (!busy) {
-          const confirm = sheet.current?.querySelector<HTMLButtonElement>('.danger-btn, .pri')
-          if (confirm && document.activeElement === cancel.current) confirm.focus()
-          else cancel.current?.focus()
-        }
-      } else if (busy && e.metaKey) e.stopPropagation()
-    }
-    window.addEventListener('keydown', key, true)
-    return () => window.removeEventListener('keydown', key, true)
-  }, [busy, onClose, cancel, sheet])
-  return refs
 }
 
 function PeerEditSheet(props: {

@@ -51,7 +51,9 @@ import { readNotify, writeNotify } from './settings'
 import { explicitHelp, Notifier } from './notify'
 import { SystemNotify } from './system-notify'
 import { hiredList } from './employees/hired'
-import { Routines, routineEnded } from './routines/scheduler'
+import { Routines } from './routines/scheduler'
+import { routineFinished } from './routines/progress'
+import { installWatch, watchIpc } from './watch/wire'
 import { chiefTurnSince, deskHasWriter, DraftWatch } from './employees/draft-watch'
 import { tasksEnabled, tasksOn } from './tasks/enabled'
 import { TaskRunner } from './tasks/runner'
@@ -602,30 +604,19 @@ function start(keys: ApiKeys): void {
       await relay.send(id, text, undefined, meta)
     },
     mark: (id, text) => relay.mark(id, text),
-    finished: (id, 时刻, 事) => {
-      try {
-        const dir = employeeDirOf(place, id)
-        const hit = (e: LogEntry) => e.类 === '你' && e.例行任务?.时刻 === 时刻 && e.例行任务.事 === 事
-        let tail = readTail(dir)
-        let at = tail.findLastIndex(hit)
-        if (at < 0) {
-          // 这一轮输出很多，开头那句落在读的那一截之前：整份对话再找一遍
-          tail = readLog(dir).entries
-          at = tail.findLastIndex(hit)
-        }
-        if (at < 0) return 'none'
-        if (tasksOn()) {
-          const rec = readEmployee(id, dir)
-          if (rec.config && tasksEnabled(relay.effective(rec).脑)) return routineEnded(tail, at) ? 'done' : 'cut'
-        }
-        return tail.slice(at).some((e) => e.类 === '标记' && e.内容 === '结束') ? 'done' : 'cut'
-      } catch {
-        return 'done'
-      }
-    }
+    finished: (id, 时刻, 事) => routineFinished(place, id, 时刻, 事, () => {
+      const rec = tasksOn() ? readEmployee(id, employeeDirOf(place, id)) : undefined
+      return !!rec?.config && tasksEnabled(relay.effective(rec).脑)
+    })
+  })
+  // 出事就叫你：员工「在盯.md」里的线，每 2 分钟看一次行情
+  const watcher = installWatch({
+    place, relay, notifier, now: clock, test: TEST, push: e => send(e),
+    employees: () => { try { return listEmployees(place).filter(r => !r.problems.length) } catch { return [] } },
+    gone: id => quitting || relay.isRemoving(id)
   })
   const tick = async (away = false, startup = false) => {
-    await Promise.all([routines.tick(away), relay.daily.tick(clock(), away || startup)])
+    await Promise.all([routines.tick(away), relay.daily.tick(clock(), away || startup), watcher.tick(away)])
   }
   ;(globalThis as unknown as { __crewdeckTickRoutines: () => Promise<void> }).__crewdeckTickRoutines = () => tick()
 
@@ -776,6 +767,7 @@ function start(keys: ApiKeys): void {
     })
   }
 
+  watchIpc(handle, watcher)
   handle('crewdeck:boot', () => ({ 根: place.root, ...(bootError ? { 错误: bootError } : {}) }))
   // 同一个编号的总管文件夹换了人（同名删了又建、从访达拷回一份新的）：旧例行任务/没看的点/会话不接给新的。
   // 窗口每次重读名册都会经过这里；启动后第一次重读时，文件夹比「总管.json」还新也算换了人。
@@ -792,7 +784,7 @@ function start(keys: ApiKeys): void {
     const changed = lastChiefIdentity !== undefined ? now !== lastChiefIdentity : now !== undefined && chiefFolderIsNewer()
     if (changed) {
       relay.discardStale('总管')
-      routines.forget('总管')
+      watcher.forget('总管'); routines.forget('总管')
       notifier.forget('总管')
     }
     lastChiefIdentity = now
@@ -1226,7 +1218,7 @@ function start(keys: ApiKeys): void {
     service.assertRemovable(place, String(id))
     if (confirmed !== undefined && (!Array.isArray(confirmed) || confirmed.some((clone) => typeof clone !== 'string'))) throw new Error('关闭的分身名单不对')
     await relay.remove(String(id), confirmed)
-    notifier.forget(String(id)) // 它的没看的点不留
+    watcher.forget(String(id)); notifier.forget(String(id)) // 盯盘的记录、没看的点不留
     return withTaskCounts(service.list(place))
   })
   handle('crewdeck:restore-chief', () => {
@@ -1236,7 +1228,7 @@ function start(keys: ApiKeys): void {
     const 换人 = employeeIdentity(dir) !== 原本 // 新文件夹（新建立、或你拷回来的是另一份）
     if (换人) {
       relay.discardStale('总管') // 旧总管还没退干净的会话、卡片、半截不能挂到新总管身上
-      routines.forget('总管') // 旧总管的例行任务停用/队列不接给新总管
+      watcher.forget('总管'); routines.forget('总管') // 旧总管的例行任务停用/队列不接给新总管
       notifier.forget('总管') // 以前那份没看的点不带过来
     }
     const list = withTaskCounts(service.list(place))
@@ -1256,7 +1248,7 @@ function start(keys: ApiKeys): void {
     if (chiefDeskBusy()) throw new Error('总管桌面上还有后台活在写草稿，等它写完再入职')
     relay.forget(String(id)) // 同名的旧员工（移走了）在这一回还起着：先放掉
     const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
-    routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
+    watcher.forget(String(id)); routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
     return withTaskCounts(list)
   })

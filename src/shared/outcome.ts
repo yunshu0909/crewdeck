@@ -447,7 +447,7 @@ export function asksYou(text: string): boolean {
 }
 
 /** 这条员工的话里除了「记住：」「进度：」还有没有别的（只有这两样的，认问句时跳过它往前找）。 */
-const hasWords = (text: string) => text.split('\n').some((l) => l.trim() && !NOTE.test(l))
+export const hasWords = (text: string) => text.split('\n').some((l) => l.trim() && !NOTE.test(l))
 
 const isEnd = (e: LogEntry) => e.类 === '标记' && (e.内容 === '结束' || e.内容 === '被打断')
 const isStart = (e: LogEntry) => e.类 === '标记' && e.内容 === '开始'
