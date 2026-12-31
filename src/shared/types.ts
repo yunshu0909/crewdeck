@@ -667,6 +667,12 @@ export interface CrewdeckApi {
   usageRoster(): Promise<名册结果>
   /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
   usagePage(查询?: 用量查询): Promise<用量页>
+  /** 「员工」页：每位在册员工按天、按月的次数；只有数，没有对话内容。 */
+  usageStaff(): Promise<import('./staff').员工情况>
+  /** 离开「员工」页：正在数的停下。 */
+  usageStaffLeave(): Promise<void>
+  /** 主窗口到前面来、选中这位；已经被删掉的返回 false。 */
+  usageStaffGo(id: string, 身份: string): Promise<boolean>
   /** 补扫写入新证据后，通知用量页自动重查当前展开的一行。 */
   onUsageInvalidated(cb: () => void): () => void
   /** 额度页一家的卡：Claude Code 读它干活时报过的，Codex、Antigravity 当场问它们的官方程序，DeepSeek 不查（按它配置的套餐或按量）；没装的是「没装」。 */

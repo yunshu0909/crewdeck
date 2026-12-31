@@ -5,6 +5,7 @@ import { ApiKeysTab } from './ApiKeysTab'
 import { NotifyTab } from './NotifyTab'
 import { QuotaTab } from './QuotaTab'
 import { SkillsTab } from './SkillsTab'
+import { StaffTab } from './StaffTab'
 import { UsageTab } from './UsageTab'
 
 // 设置窗口（像 Mac 系统设置）：左边各分区，右边一张卡。窗口用 hiddenInset 标题栏：
@@ -12,10 +13,11 @@ import { UsageTab } from './UsageTab'
 
 const api = window.crewdeck
 
-type Tab = 'usage' | 'quota' | 'provider' | 'skills' | 'apiKeys' | 'notify' | 'about'
+type Tab = 'usage' | 'staff' | 'quota' | 'provider' | 'skills' | 'apiKeys' | 'notify' | 'about'
 
 const TABS: Array<[Tab, string]> = [
   ['usage', '用量'],
+  ['staff', '员工'],
   ['quota', '额度'],
   ['provider', '大脑接入'],
   ['skills', '技能与插件'],
@@ -78,6 +80,7 @@ export function SettingsWindow() {
       </nav>
       <section className="sw-main">
         {tab === 'usage' && <UsageTab />}
+        {tab === 'staff' && <StaffTab />}
         {tab === 'quota' && <QuotaTab />}
         {tab === 'provider' && <AccessTab />}
         {tab === 'skills' && <SkillsTab />}

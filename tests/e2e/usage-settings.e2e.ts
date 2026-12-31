@@ -105,7 +105,7 @@ async function openNotify(settings: Page): Promise<void> {
   await expect(settings.getByRole('button', { name: '发一条试试' })).toBeVisible()
 }
 
-test('W1 打开：侧栏「设置」出单独窗口、停在用量、七个分区；主窗口没有设置弹层；再点还是同一个窗口', async () => {
+test('W1 打开：侧栏「设置」出单独窗口、停在用量、八个分区；主窗口没有设置弹层；再点还是同一个窗口', async () => {
   const root = tmp('root')
   const state = tmp('state')
   L = await launch({ root, state })
@@ -113,14 +113,15 @@ test('W1 打开：侧栏「设置」出单独窗口、停在用量、七个分�
   const settings = await openSettings(s)
   const nav = settings.locator('.sw-nav button')
   // #62 用量下面多了一项「额度」；#87 去掉「键盘」
-  await expect(nav).toHaveCount(7)
+  await expect(nav).toHaveCount(8)
   await expect(nav.nth(0)).toHaveText('用量')
-  await expect(nav.nth(1)).toHaveText('额度')
-  await expect(nav.nth(2)).toHaveText('大脑接入')
-  await expect(nav.nth(3)).toHaveText('技能与插件')
-  await expect(nav.nth(4)).toHaveText('API 密钥')
-  await expect(nav.nth(5)).toHaveText('通知')
-  await expect(nav.nth(6)).toHaveText('关于')
+  await expect(nav.nth(1)).toHaveText('员工')
+  await expect(nav.nth(2)).toHaveText('额度')
+  await expect(nav.nth(3)).toHaveText('大脑接入')
+  await expect(nav.nth(4)).toHaveText('技能与插件')
+  await expect(nav.nth(5)).toHaveText('API 密钥')
+  await expect(nav.nth(6)).toHaveText('通知')
+  await expect(nav.nth(7)).toHaveText('关于')
   await expect(settings.locator('.sw-main')).toContainText('用量')
   await expect(s.page.locator('.sheet')).toHaveCount(0)
   await settings.getByRole('button', { name: '关于', exact: true }).click()
@@ -356,8 +357,8 @@ test('W9 快捷键：主窗口 ⌘, 打开设置、默认落在用量；中文�
   await settings.waitForSelector('.sw-win')
   await expect(settings.locator('.sw-main')).toContainText('用量')
   const nav = settings.locator('.sw-nav button')
-  await expect(nav).toHaveCount(7)
-  await expect(nav).toHaveText(['用量', '额度', '大脑接入', '技能与插件', 'API 密钥', '通知', '关于'])
+  await expect(nav).toHaveCount(8)
+  await expect(nav).toHaveText(['用量', '员工', '额度', '大脑接入', '技能与插件', 'API 密钥', '通知', '关于'])
   await expect(settings.getByRole('button', { name: '键盘', exact: true })).toHaveCount(0)
 
   await settings.close()

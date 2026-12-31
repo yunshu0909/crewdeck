@@ -7,7 +7,6 @@ import { installMainLog } from './main-log'
 import { firstPageLimit } from './memory/first-page'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
@@ -15,7 +14,7 @@ import { checkUnpackagedIsolation, crewdeckRoot, employeeDirOf, resolveWorkDir, 
 import { missingModules } from '../shared/skills'
 import { scanCatalog } from './skills/catalog'
 import * as service from './service'
-import { evidenceVersion, findClone, isClone, listClones } from './clones/store'
+import { findClone, isClone, listClones } from './clones/store'
 import { conversationDirOf, conversationRecord } from './conversation/target'
 import { employeeEnvironment } from './employees/environment'
 import { BRAIN_IDS, BRAIN_NAMES, type BrainId, type EmployeeSummary, type LogEntry, type SwitchRoute, type TextResult } from '../shared/types'
@@ -65,9 +64,7 @@ import { SidebarState } from './sidebar'
 import { readTray } from './tasks/progress'
 import { ModelCatalog } from './tasks/models'
 import { createUsageStatistics, type ScanResult } from './usage'
-import { UsagePageReader } from './usage/page-reader'
-import { rosterOf } from './usage/roster'
-import type { 名册结果, 用量查询 } from '../shared/usage'
+import { usagePagesIpc } from './usage/page-ipc'
 import type { WatchProcess } from './tasks/processes'
 import { WhatsNew } from './whats-new'
 import { ModelVersions } from './brains/model-versions'
@@ -298,6 +295,7 @@ function start(keys: ApiKeys): void {
     settingsWindow = w
     w.on('closed', () => {
       if (settingsWindow === w) settingsWindow = undefined
+      usagePages.leave()
     })
     if (!TEST) w.once('ready-to-show', () => w.show())
     void w.loadURL(`${ORIGIN}/settings.html${hash}`)
@@ -417,7 +415,6 @@ function start(keys: ApiKeys): void {
     nowOverride = iso ? new Date(iso).getTime() : undefined
   }
   const usage = createUsageStatistics({ place, now: clock, spawnScan: spawnUsageScan })
-  const usagePage = new UsagePageReader(path.join(here, 'usagePage.js'))
   // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新（问到列表后以列表报的为准）
   const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本: { ...版本, ...claudeModels.get().版本 } }))
   // 每家大脑程序升级没有：比程序文件的指纹
@@ -716,7 +713,7 @@ function start(keys: ApiKeys): void {
     const commandsStopped = tasks.stopTaking()
     const brainsStopped = Promise.allSettled([stopDepartments(), relay.shutdown()])
     usage.stop()
-    usagePage.stop()
+    usagePages.stop()
     stopQuotaChildren()
     // 空闲员工也可能有预热进程。等主对话、后台活和上次异常退出的残留都收过再退出。
     ev.preventDefault()
@@ -1156,30 +1153,7 @@ function start(keys: ApiKeys): void {
     mainWindow?.webContents.send('crewdeck:skill-request', `把${item.name}补装到${targets.join('、')}`)
   })
   handle('crewdeck:open-settings', (tab) => openSettings(tab))
-  // 名册单独取：只读员工文件夹的名字、文件夹身份和已记下的 头像.json / 总管.json，不读对话。
-  // 读不出来（不是「名册是空的」）时窗口不标已离职。
-  let usageRoster: 名册结果 | undefined
-  handle('crewdeck:usage-roster', () => {
-    try {
-      usageRoster = rosterOf(place)
-    } catch {
-      usageRoster = { 读不出: true, 名单: [] }
-    }
-    return usageRoster
-  })
-  handle('crewdeck:usage-page', async (查询) => {
-    const q = (查询 && typeof 查询 === 'object' ? 查询 : {}) as 用量查询
-    const roster = usageRoster
-    // 发布碰上查询时丢弃旧结果。连续补写时稍等再重试，让扫库先往前走。
-    for (const wait of [0, 50, 150, 350, 750]) {
-      if (wait) await delay(wait)
-      if (quitting) throw new Error('Crewdeck 正在退出')
-      const reply = await usagePage.read(q, roster)
-      if ('error' in reply) throw new Error(reply.error)
-      if (reply.version === evidenceVersion(place)) return reply.page
-    }
-    throw new Error('用量正在补读，请稍后再试')
-  })
+  const usagePages = usagePagesIpc(handle, place, { dir: here, now: clock, go: (id) => { showWindow(); send({ 员工: id, t: 'go' }) } })
   handle('crewdeck:quota', (脑) => quotaOf(脑))
   handle('crewdeck:note-quota', (id, brain) => relay.noteQuota(String(id), brain))
   handle('crewdeck:quota-preview', (脑) => quotaPreview(脑))

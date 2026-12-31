@@ -91,6 +91,9 @@ const api: CrewdeckApi = {
   providerTest: (id, modelName) => ipcRenderer.invoke('crewdeck:provider-test', id, modelName),
   usageRoster: () => ipcRenderer.invoke('crewdeck:usage-roster'),
   usagePage: (查询) => ipcRenderer.invoke('crewdeck:usage-page', 查询),
+  usageStaff: () => ipcRenderer.invoke('crewdeck:usage-staff'),
+  usageStaffLeave: () => ipcRenderer.invoke('crewdeck:usage-staff-leave'),
+  usageStaffGo: (id, 身份) => ipcRenderer.invoke('crewdeck:usage-staff-go', id, 身份),
   onUsageInvalidated: (cb: () => void) => {
     const fn = () => cb()
     ipcRenderer.on('crewdeck:usage-invalidated', fn)

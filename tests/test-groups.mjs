@@ -51,8 +51,8 @@ export const groups = {
   quota: group('quota-labels quota-progress quota-settings brain-chat-quota brain-chat v08-panel',
     /^(quota|chat-quota|v097-quota)/,
     /^(main\/quota\/(agy|available|children|claude|codex|dsh|index|last|store|why)\.ts|renderer\/(components\/useChatQuota\.ts|settings\/QuotaTab\.tsx)|shared\/(chatQuota|quota)\.ts)$/),
-  usage: group('usage-settings usage-tail clones-lifecycle quota-labels',
-    /^usage/, /^(main\/usage\/(agy|claude|codex|day|dedupe|dsh|family|gc|index|ledger|page-process|page-reader|processes|receipts|roster|scan-process|scan|selfcheck|types|view|zstd)\.ts|renderer\/settings\/(UsageChart|UsageTab|EmployeeRows)\.tsx|shared\/usage\.ts)$/),
+  usage: group('usage-settings usage-tail staff-page clones-lifecycle quota-labels',
+    /^(usage|staff-page)/, /^(main\/usage\/(agy|claude|codex|day|dedupe|dsh|family|gc|index|ledger|page-ipc|page-process|page-reader|processes|receipts|roster|scan-process|scan|selfcheck|staff|staff-process|types|view|zstd)\.ts|renderer\/(settings\/(UsageChart|UsageTab|EmployeeRows|StaffTab)\.tsx|styles\/staff\.css)|shared\/(usage|staff)\.ts)$/),
   notify: group('v08-notify v08-panel v0919-keys-page-removed',
     /^(v08-notify|system-notify|dock-badge)/,
     /^(main\/(notify\.ts|system-notify\.ts|native\/notification-permission\.mm)|renderer\/settings\/Notify(Cards|Tab)\.tsx|shared\/notify-badge\.ts)$/),
@@ -164,7 +164,7 @@ function wiringGroups(hunks) {
 
 const packaging = /^(scripts\/(pack-app|make-icon)\.mjs|tests\/(e2e\/pack\.e2e\.ts|fakes\/pack-signing\.mjs)|src\/shared\/mac-signing\.json|assets\/.*|VERSION)$/
 const infrastructure = /^(package(-lock)?\.json|.*\.config\.ts|tsconfig\.json|scripts\/test-.*\.mjs|tests\/(test-groups\.mjs|e2e\/helpers\.ts|unit\/(setup|helpers|test-tiers\.test)\.ts|run-tmp.*\.ts))$/
-const critical = /^src\/main\/(cleanup|paths|settings|brains\/(sessions|pids)|quota\/(children|store)|tasks\/(processes|scheduler|runner|ledger)|routines\/scheduler|usage\/(ledger|processes|page-process|scan-process)|employees\/(store|moved|writer)|clones\/store|memory\/store|provider\/store|api-keys\/(store|vault)|native\/api-keys)\./
+const critical = /^src\/main\/(cleanup|paths|settings|brains\/(sessions|pids)|quota\/(children|store)|tasks\/(processes|scheduler|runner|ledger)|routines\/scheduler|usage\/(ledger|processes|page-process|scan-process|staff-process)|employees\/(store|moved|writer)|clones\/store|memory\/store|provider\/store|api-keys\/(store|vault)|native\/api-keys)\./
 const dangerous = /before-quit|will-quit|window-all-closed|quitting|beforeQuit|closeAll|stopAll|scheduleNext|scheduler|shutdown|\.on\(['"]close[d]?['"]|\b(quit|exit|shutdown|kill|killpg|reap|terminate|dispose|spawn|fork)\s*\(|SIG(KILL|TERM|INT)|reclaim|killTree|killGroup|waitGone|shuttingDown|keychain|safeStorage|SecItem|migrat(e|ion)|schemaVersion|钥匙串|数据迁移|进程回收/i
 
 export function impact({ file, hunks = [] }) {

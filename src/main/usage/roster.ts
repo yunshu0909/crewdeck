@@ -39,6 +39,12 @@ function nameOf(dir: string): string | undefined {
 }
 
 export function rosterOf(place: Place): 名册结果 {
+  const { 读不出, 名单 } = foldersOf(place)
+  return { 读不出, 名单: 名单.map((x) => x.项) }
+}
+
+/** 同一份名册，每位带上文件夹名和位置。 */
+export function foldersOf(place: Place): { 读不出: boolean; 名单: Array<{ id: string; dir: string; 项: 名册项 }> } {
   const base = rootDirs(place.root).employees
   try {
     const st = fs.lstatSync(base)
@@ -61,7 +67,7 @@ export function rosterOf(place: Place): 名册结果 {
   const chiefAll = readObject(path.join(place.state, '总管.json')) ?? {}
   const chief = typeof chiefAll[key] === 'string' ? chiefAll[key] : undefined
 
-  const 名单: 名册项[] = entries
+  const 名单 = entries
     .filter((e) => !e.name.startsWith('.') && e.isDirectory() && !e.isSymbolicLink())
     .sort((a, b) => a.name.localeCompare(b.name, 'zh'))
     .map((e) => {
@@ -69,12 +75,13 @@ export function rosterOf(place: Place): 名册结果 {
       const identity = employeeIdentity(dir)
       const name = nameOf(dir)
       const look = lookOf(looks[e.name])
-      return {
+      const 项: 名册项 = {
         身份: identity,
         ...(name ? { 名字: name } : {}),
         ...(look ? { 外形: look } : {}),
         ...(e.name === chief ? { 总管: true } : {})
       }
+      return { id: e.name, dir, 项 }
     })
   return { 读不出: false, 名单 }
 }
