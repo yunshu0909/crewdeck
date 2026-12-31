@@ -50,6 +50,8 @@
 .rail-mid.up { mask-image: linear-gradient(transparent, #000 26px); }
 .rail-mid.dn { mask-image: linear-gradient(#000 calc(100% - 26px), transparent); }
 .rail-mid.up.dn { mask-image: linear-gradient(transparent, #000 26px, #000 calc(100% - 26px), transparent); }
+.rail.taking .rail-mid { mask-image: none; } /* 边上那格绿了也要看得见 */
+.rail.taking button { transition: none; } /* 换格当场变色：渐变没走完就松手，看着绿的还是旧格 */
 /* 上下拖：拿起来的浮在上面跟着鼠标，经过的让出一格 */
 .rail-mid button:not([data-tab="none"]) { cursor: grab; }
 .rail-mid.sorting { mask-image: none; padding-bottom: 11px; margin-bottom: -10px; }

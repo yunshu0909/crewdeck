@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { demoBadge, confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, demoBadge, confirmBrainSwitch, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.12 #32：大脑是 DeepSeek Harness、模型选第三方供应商时，思考等级下拉要列出这个模型真正支持的档位；
 // 查不到要有中文说明；面板「实际在用」跟着真正用上的模型和档位变。
@@ -83,7 +83,7 @@ test('D3 员工设置里原来只存了第三方模型：打开面板就能补�
   await page.locator('.row[data-emp="甲"]').click()
   await expect(menu(page)).toContainText('DeepSeek Harness')
   await openPanel(page)
-  await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'medium', 'high'])
+  await expect.poll(() => effortOptions(page), BRAIN_UP).toEqual(['', 'off', 'low', 'medium', 'high'])
   expect(turns()).toHaveLength(0)
 })
 
@@ -120,7 +120,7 @@ test('D5 已存的旧档位供应商已经取消：下拉里标「已下架」�
   await page.locator('.row[data-emp="甲"]').click()
   await expect(menu(page)).toContainText('DeepSeek Harness')
   await openPanel(page)
-  await expect.poll(() => effortOptions(page)).toEqual(['', 'off', 'low', 'medium', 'high', 'max'])
+  await expect.poll(() => effortOptions(page), BRAIN_UP).toEqual(['', 'off', 'low', 'medium', 'high', 'max'])
   await expect(effortSelect(page).locator('option[value="max"]')).toBeDisabled()
   await expect(effortSelect(page).locator('option[value="max"]')).toHaveText('最高（已下架）')
   await expect(panel(page)).toContainText('这个思考等级已下架，下一句起先用 DeepSeek Harness 自己的思考等级。')

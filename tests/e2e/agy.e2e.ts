@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
+import { BRAIN_UP, demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 // 用例 U1～U4、U9（任务材料 cd-antigravity/计划.md）：在窗口里把演练员工换成 Antigravity，选模型和思考等级、对话、确认卡；没登录时说清怎么登。
 // 大脑是照 agy acp 格式说话的假程序（tests/fakes/fake-agy.mjs）。
@@ -12,7 +12,6 @@ test.afterEach(async () => {
   L = undefined
 })
 
-const BRAIN_UP = { timeout: 30_000 }
 const menu = (page: Page) => page.getByRole('button', { name: '大脑', exact: true })
 const panel = (page: Page) => page.getByRole('dialog', { name: '大脑详情' })
 const agyLog = (l: Launched) => l.fake.read().filter((x) => x.脑 === 'agy')

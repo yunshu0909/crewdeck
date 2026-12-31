@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 let L: Launched
 test.afterEach(async () => { await L?.app.close() })
@@ -143,7 +143,7 @@ for (const brain of ['codex', 'dsh', 'claude', 'agy']) test(brain + ' 真起替�
   const s = await tab()
   await add(s, randomUUID())
   await send(page, '你好')
-  await expect.poll(() => L.fake.read().some(row => (Array.isArray(row.环境) ? row.环境 : Array.isArray(row.名字) ? row.名字 : []).includes(variable))).toBe(true)
+  await expect.poll(() => L.fake.read().some(row => (Array.isArray(row.环境) ? row.环境 : Array.isArray(row.名字) ? row.名字 : []).includes(variable)), BRAIN_UP).toBe(true)
 })
 
 test('拒绝读取后可重试，员工照常干活', async () => {

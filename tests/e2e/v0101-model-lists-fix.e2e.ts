@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // cd-model-lists 收尾（意见 23）：接头建好时桌面版还没配千帆；之后第一次配好，打开面板那次刷新就要带上它，
 // 不重开 Crewdeck，下一句就走千帆；重开的 ACP 进程也带上桌面层，同一段会话只多一条请求。
@@ -41,7 +41,7 @@ test('M27 DeepSeek 第一次新增桌面配置：刷新带上它，已开的 Cre
   const input = page.getByLabel('输入框')
   await input.fill('一')
   await input.press('Enter')
-  await expect(page.locator('.say').last()).toHaveText('收到：一')
+  await expect(page.locator('.say').last()).toHaveText('收到：一', BRAIN_UP)
   expect(turns()).toHaveLength(1)
   expect(turns()[0]).toMatchObject({ 供应商: 'deepseek-official', 模型: 'deepseek-flash' })
   // 等主进程真的回到空闲再开面板：面板打开那次刷新只在空闲时才跑（说了话和回到空闲之间有一小段收尾）
@@ -61,7 +61,7 @@ test('M27 DeepSeek 第一次新增桌面配置：刷新带上它，已开的 Cre
 
   await input.fill('二')
   await input.press('Enter')
-  await expect(page.locator('.say').last()).toHaveText('收到：二', { timeout: 30_000 })
+  await expect(page.locator('.say').last()).toHaveText('收到：二', BRAIN_UP)
   expect(turns()).toHaveLength(2)
   expect(turns()[1]).toMatchObject({ 供应商: 'baiduqianfan', 模型: 'deepseek-v4.1-flash-1017', 思考: 'medium' })
   // 接回同一段会话

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
+import { BRAIN_UP, demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -10,7 +10,7 @@ async function reply(page: Page, text: string) {
   if (await panel(page).isVisible()) await menu(page).click()
   await page.getByLabel('输入框').fill(text)
   await page.getByLabel('输入框').press('Enter')
-  await expect(page.locator('.say').last()).toHaveText('收到：' + text)
+  await expect(page.locator('.say').last()).toHaveText('收到：' + text, BRAIN_UP)
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
 }
 
@@ -28,7 +28,7 @@ test('DeepSeek 原会话只选官方模型和等级，两项都能恢复', async
   await menu(page).click()
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
   await expect(page.getByLabel('切换模型', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: '切换到 DeepSeek' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '切换到 DeepSeek' })).toBeEnabled(BRAIN_UP)
   const afterPreview = fake.read().length
   await confirmBrainSwitch(page)
   await expect(menu(page)).toContainText('DeepSeek Harness')

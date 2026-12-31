@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Departments } from '../../src/main/employees/departments'
 import { DeptPage } from '../../src/renderer/components/departments/DeptPage'
 import { DeptDesk, NEW, PLAN } from '../../src/renderer/components/departments/desk'
-import { deptOf, dropAt, doingShown, findDepts, findPeople, likeDept, marks, NONE, reordered, searchOrder, twoLines } from '../../src/renderer/components/departments/model'
+import { deptOf, dropAt, doingShown, dropMissed, findDepts, findPeople, likeDept, marks, NONE, reordered, searchOrder, twoLines } from '../../src/renderer/components/departments/model'
 import type { DeptAsk, DeptDraft } from '../../src/shared/departments'
 import type { EmployeeSummary } from '../../src/shared/types'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
@@ -743,10 +743,80 @@ test('拖放只有三种结果；坐标落在哪由一处说了算', () => {
   expect(dropAt(30, 260, at)).toBeUndefined() // 没分部门
   expect(dropAt(30, 420, at)).toBeUndefined() // 滚出去看不见的
   expect(dropAt(30, 100, at)).toBeUndefined() // 总管、全部
+  // 推过头：格子左边的空白、窗口外面，都按高度认部门；高度不对的照旧不算
+  expect([4, 0, -12, -400].map(x => dropAt(x, 210, at))).toEqual(Array(4).fill({ 部门: 'b' }))
+  expect([[4, 170], [-12, 260], [-12, 420], [-12, 100], [-12, 900]].map(([x, y]) => dropAt(x!, y!, at))).toEqual(Array(5).fill(undefined))
+  // 滚到一半：完全裁掉的、只露一条边的，隔着缝也够不着
+  const cut = { ...at, tabs: [{ id: 'b', box: { left: 8, right: 62, top: 348, bottom: 390 } }, { id: 'c', box: { left: 8, right: 62, top: 401, bottom: 443 } }, { id: 'd', box: { left: 8, right: 62, top: 110, bottom: 152 } }] }
+  expect([399, 400, 151].map(y => dropAt(-12, y, cut))).toEqual(Array(3).fill(undefined))
   expect(dropAt(200, 300, at)).toEqual({ 排: true })
   expect(dropAt(200, 20, at)).toEqual({ 排: true })
   expect(dropAt(400, 300, at)).toBeUndefined()
   expect(dropAt(30, 300, { ...at, rail: undefined, column: { left: 0, right: 268, top: 0, bottom: 700 }, tabs: [] })).toEqual({ 排: true })
+})
+
+test('往部门那边拖却没放成才算没放进去：进了部门那条就算，从头像边上起手也一样；上下排、放回去、往右拖出去都不算', () => {
+  const at = { side: { left: 0, right: 312, top: 0, bottom: 700 }, column: { left: 62, right: 312, top: 52, bottom: 700 }, rail: { left: 0, right: 68, top: 150, bottom: 400 },
+    tabs: [{ id: 'a', box: { left: 8, right: 62, top: 150, bottom: 192 } }, { id: 'b', box: { left: 8, right: 62, top: 198, bottom: 240 } }], now: 'a' }
+  const miss = (x: number, y: number, from = 150, more = {}) => dropMissed(from, x, y, { ...at, ...more })
+  for (const from of [76, 80, 150, 290]) expect([miss(30, 100, from), miss(-12, 100, from), miss(59, 300, from), miss(59, 210, from)]).toEqual(Array(4).fill(true)) // 总管那格、下面空白、绿着被打断
+  expect([miss(64, 210), miss(72, 210), miss(64, 210, 80)]).toEqual([true, true, true]) // 差一点没碰到
+  expect([miss(30, 170), miss(-12, 170), miss(30, 170, 80)]).toEqual([false, false, false]) // 他本来就在这
+  expect([miss(100, 400), miss(150, 500), miss(500, 210), miss(255, 180, 290), miss(70, 400, 80)]).toEqual(Array(5).fill(false)) // 上下拖偏了一点、往右出去
+  expect(miss(30, 100, 150, { rail: undefined })).toBe(false) // 没分过部门
+})
+
+test('拖着的时候他还是不是按下时那样：重读一遍没变就接着拖，换了部门、换了人、部门多了少了就不算', async () => {
+  await build('研发', '甲')
+  await build('设计', '丙')
+  const [dev, art] = desk.view.state.部门.map(d => d.id) as [string, string]
+  const who = desk.who('乙'), tabs = desk.order
+  await desk.load()
+  expect([desk.same(who, tabs), desk.same(undefined, tabs)]).toEqual([true, true])
+  expect(desk.same({ ...who!, 身份: '别人' }, tabs)).toBe(false)
+  await desk.move(who, dev)
+  expect(desk.same(who, tabs)).toBe(false)
+  const now = desk.who('乙')
+  expect(desk.same(now, tabs)).toBe(true)
+  await desk.remove(desk.view.state.部门.find(d => d.id === art))
+  expect(desk.same(now, tabs)).toBe(false)
+})
+
+test('一次拖放只剩这一次的结果：上次没成的收掉，还能撤销的留着，别的提示不动', async () => {
+  await build('研发', '甲')
+  await build('设计', '丙')
+  const [dev, art] = desk.view.state.部门.map(d => d.id) as [string, string]
+  const talk = () => desk.view.tips.话?.话
+  desk.hush('撤销')
+  desk.missed()
+  expect(talk()).toBe('没放进去，拖到部门名字上，亮了再松手')
+  // 三种没成：没碰到、刚才换过部门、没存上；再放成了只剩成了那句
+  const stale = desk.who('乙')
+  await desk.move(desk.who('乙'), dev)
+  expect(talk()).toBeUndefined()
+  expect(desk.view.tips.撤销?.话).toContain('放到「研发」了')
+  await desk.move(stale, art)
+  expect(talk()).toMatch(/^这次没放成：.*刚才换过部门/)
+  await desk.move(desk.who('乙'), art)
+  expect([talk(), desk.view.tips.撤销?.话]).toEqual([undefined, expect.stringContaining('放到「设计」了')])
+  const dir = path.join(place.state, '部门')
+  fs.chmodSync(dir, 0o500)
+  await desk.move(desk.who('乙'), dev)
+  fs.chmodSync(dir, 0o700)
+  expect(talk()).toContain('没存上')
+  await desk.move(desk.who('乙'), dev)
+  expect(talk()).toBeUndefined()
+  // 先成了再没放进去：说清是这一次，上一次的还能撤
+  desk.missed()
+  expect(talk()).toBe('这次没放进去，拖到部门名字上，亮了再松手')
+  await desk.undo()
+  expect(home('乙')).toBe('设计')
+  // 无关的提示不跟着清
+  desk.tip({ 话: '还没有员工可以分' })
+  desk.tip({ 话: '新部门还没建完', 接着: NEW })
+  desk.forget()
+  await desk.move(desk.who('乙'), dev)
+  expect([talk(), desk.view.tips.接着?.话]).toEqual(['还没有员工可以分', '新部门还没建完'])
 })
 
 test('规-05 在部门里排先后：别人的位置一个不动，分身跟着本人', () => {

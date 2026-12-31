@@ -12,6 +12,9 @@ export const FAKE_DSH = path.join(REPO, 'tests', 'fakes', 'fake-dsh.mjs')
 export const FAKE_CLAUDE = path.join(REPO, 'tests', 'fakes', 'fake-claude.mjs')
 export const FAKE_AGY = path.join(REPO, 'tests', 'fakes', 'fake-agy.mjs')
 
+/** 等假大脑起好、回第一句：电脑忙时光起进程、开会话就可能超过默认 5 秒。只给「该出现」的等待用，「不该出现」的别用。 */
+export const BRAIN_UP = { timeout: 30_000 }
+
 export const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), `crewdeck-e2e-${tag}-`))
 
 /** 假大脑的进程记号放在测试临时根目录外面、按「这次测试」分文件夹：临时文件夹删掉也还找得到。 */

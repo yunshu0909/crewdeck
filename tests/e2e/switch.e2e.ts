@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, REPO, launch, tmp, type Launched } from './helpers'
+import { BRAIN_UP, confirmBrainSwitch, REPO, launch, tmp, type Launched } from './helpers'
 
 // 0.2 第二件：在窗口上换大脑、看交接要点、搬家后先只读。大脑都是假程序。
 
@@ -31,7 +31,7 @@ test('W1 W2 标签里换大脑：标签跟着变，下一句交给新大脑并�
   await shot(page, '换大脑-标签面板')
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
   await expect(page.getByRole('button', { name: '大脑' })).toContainText('Codex')
-  await expect(page.getByRole('button', { name: '切换到 DeepSeek', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '切换到 DeepSeek', exact: true })).toBeEnabled(BRAIN_UP)
   await expect(page.getByRole('button', { name: '大脑', exact: true })).toContainText('Codex')
   await expect(page.locator('.handoff-card')).toHaveCount(0)
   await shot(page, '换大脑-先选模型')

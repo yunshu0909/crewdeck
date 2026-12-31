@@ -728,3 +728,297 @@ test('没分部门：每个人右边有「放到」，点一下选部门；拖�
   await expect(tab(page, '没分部门')).toHaveCount(0) // 分完了就没有这一格，回到「全部」
   await expect(tab(page, '全部')).toHaveAttribute('aria-pressed', 'true')
 })
+
+test('拖人进部门：推过头、从「放到」上起手都放得进；没放进去说一声，自己取消的不说', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await page.evaluate(async (people) => {
+    const now = await window.crewdeck.departments()
+    const names = [...new Set(people.map(p => p[2]))]
+    await window.crewdeck.departmentsAct({ 做: '分好', 部门: names.map(名字 => ({ 名字, 名单: now.在册.filter(p => !['思考搭档', '读书参谋', '目标官'].includes(p.员工) && people.some(x => x[0] === p.员工 && x[2] === 名字)) })) })
+  }, o.people)
+  await page.reload()
+  await tab(page, '没分部门').click()
+  const row = (id: string) => page.locator(`.row[data-emp="${id}"]`)
+  const missed = toast(page).filter({ hasText: '没放进去，拖到部门名字上，亮了再松手' })
+  const money = await center(tab(page, '钱'))
+  const sel = await page.locator('.pill-name').textContent()
+
+  // 差一点没碰到、停在「全部」上、拖到一半切走：都没放进去，都说一声
+  const order = await names(page)
+  for (const to of [{ x: 64, y: (await center(row('思考搭档'))).y }, await center(tab(page, '全部'))]) {
+    await drag(page, row('思考搭档'), to)
+    await expect(missed).toBeVisible()
+    await page.reload()
+    await tab(page, '没分部门').click()
+  }
+  await drag(page, row('思考搭档'), money, false)
+  await expect(tab(page, '钱')).toHaveClass(/tgt/)
+  await shot(page, '36-对着部门')
+  await page.evaluate(() => { window.dispatchEvent(new Event('blur')) })
+  await expect(page.locator('.dept-ghost')).toHaveCount(0)
+  await page.mouse.up()
+  await expect(missed).toBeVisible()
+  await shot(page, '37-没放进去')
+  expect(deptFile(o)['钱']).not.toContain('思考搭档')
+
+  // 推过头到窗口外面：一样绿、一样放进去，刚才那句收掉
+  await drag(page, row('思考搭档'), { x: -12, y: money.y }, false)
+  await expect(tab(page, '钱')).toHaveClass(/tgt/)
+  await shot(page, '38-推过头')
+  await page.mouse.up()
+  await expect.poll(() => deptFile(o)['钱']).toContain('思考搭档')
+  await expect(toast(page)).toHaveCount(1)
+  await expect(toast(page)).toContainText('思考搭档 放到「钱」了')
+
+  // 从「放到」上起手拖；拖完不弹菜单，单击照旧弹，键盘也照旧
+  const put = row('读书参谋').getByRole('button', { name: /放到/ })
+  await drag(page, put, { x: 4, y: money.y }, false)
+  await expect(page.locator('.dept-ghost')).toHaveText('读书参谋')
+  await page.mouse.up()
+  await expect.poll(() => deptFile(o)['钱']).toContain('读书参谋')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  const last = row('目标官').getByRole('button', { name: /放到/ })
+  const p = await center(last)
+  await drag(page, last, { x: p.x, y: p.y + 60 }) // 拖了一下又放下，不弹菜单
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await last.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await last.click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await page.locator('.pill-name').textContent()).toBe(sel) // 都不算点开这个人
+
+  // 自己取消的不说：按 Esc、往右拖出去、放回他本来的部门
+  await page.reload()
+  await tab(page, '钱').click()
+  const quiet = async () => { await page.waitForTimeout(150); await expect(missed).toHaveCount(0); expect(await names(page)).toHaveLength(4) }
+  await drag(page, row('思考搭档'), await center(tab(page, '生活')), false)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await quiet()
+  await drag(page, row('思考搭档'), { x: 700, y: 300 })
+  await quiet()
+  await drag(page, row('思考搭档'), { x: -12, y: money.y })
+  await quiet()
+  expect(order).toHaveLength(3)
+})
+
+/** 松手那一刻照屏幕上的底色记：哪几格是看得见的实心绿，有没有正在褪、正在变的。 */
+const watchUp = (page: Page) => page.evaluate(() => {
+  const probe = document.querySelector('.rail')!.appendChild(document.createElement('i'))
+  probe.style.background = 'var(--accent)'
+  const solid = getComputedStyle(probe).backgroundColor
+  probe.remove()
+  window.addEventListener('pointerup', () => {
+    const rail = document.querySelector('.rail-mid')!.getBoundingClientRect()
+    const tabs = [...document.querySelectorAll<HTMLElement>('.rail-mid [data-tab]')].map(b => {
+      const r = b.getBoundingClientRect(), bg = getComputedStyle(b).backgroundColor
+      const alpha = Number(/\/ ([\d.e-]+)\)|rgba\(.*, ([\d.]+)\)/.exec(bg)?.slice(1).find(Boolean) ?? 1)
+      return { name: b.title, seen: Math.min(r.bottom, rail.bottom) - Math.max(r.top, rail.top), green: bg === solid, half: bg !== solid && alpha > 0.2 && !b.classList.contains('on') }
+    })
+    if (document.querySelector('.row.dragging')) Object.assign(window, { up: { green: tabs.filter(t => t.green && t.seen > 0).map(t => t.name), cut: tabs.some(t => t.green && t.seen < 8), half: tabs.filter(t => t.half).map(t => t.name) } })
+  }, true)
+})
+/** 同一口气里连发几下，中间不让页面喘气：滚一下就松手、一下甩过去就松手，都是真会有的先后。 */
+const inOneGo = (page: Page, who: string, x: number, y: number, more: { move?: boolean; scroll?: number }) => page.evaluate(({ who, x, y, more }) => {
+  const el = document.querySelector(`.row[data-emp="${who}"]`)!
+  const send = (type: string, buttons: number) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: 'mouse', button: type === 'pointermove' ? -1 : 0, buttons, clientX: x, clientY: y }))
+  if (more.move) send('pointermove', 1)
+  if (more.scroll) document.querySelector('.rail-mid')!.scrollTop += more.scroll
+  send('pointerup', 0)
+}, { who, x, y, more })
+const atUp = (page: Page) => page.evaluate(() => (window as unknown as { up: { green: string[]; cut: boolean; half: string[] } }).up)
+
+test('部门多得要滚：松手前绿着哪个就进哪个，没有看得见的绿就不换', async () => {
+  test.setTimeout(60_000)
+  const o = office()
+  o.people.splice(0, o.people.length, ...PEOPLE.map((p, i): [string, string, string] => [p[0], p[1], `组${i + 1}`]))
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await watchUp(page)
+  const rail = page.locator('.rail-mid')
+  const box = (await rail.boundingBox())!
+  const who = '机票价格研究员'
+  const home = Object.entries(deptFile(o)).find(([, l]) => l.includes(who))![0]
+  let put = 0
+  for (const [x, end, from, wait, wheel] of [[-12, 'bottom', 5, 60, 0], [-12, 'bottom', 5, 75, 0], [30, 'bottom', 5, 90, 0], [-12, 'top', 200, 65, 0], [30, 'top', 200, 85, 0], [30, 'mid', 0, 0, 48], [30, 'mid', 90, 20, -48], [-12, 'bottom', 5, 40, 0]] as const) {
+    await rail.evaluate((el, top) => { el.scrollTop = top }, from)
+    const y = end === 'bottom' ? box.y + box.height - 1 : end === 'top' ? box.y + 1 : box.y + box.height / 2
+    await drag(page, page.locator(`.row[data-emp="${who}"]`), { x: 100, y }, false)
+    await page.mouse.move(x, y)
+    if (wheel) {
+      await page.waitForTimeout(160) // 先让这一格绿稳了
+      const was = await rail.evaluate(el => el.scrollTop)
+      await page.mouse.wheel(0, wheel)
+      await expect.poll(() => rail.evaluate(el => el.scrollTop), { intervals: [5] }).not.toBe(was)
+    }
+    if (wait) await page.waitForTimeout(wait)
+    await page.mouse.up()
+    const { green, cut, half } = await atUp(page)
+    expect({ cut, half, many: green.length > 1 }, `${x} ${end} ${wait}`).toEqual({ cut: false, half: [], many: false })
+    const seen = green[0]
+    await expect(toast(page)).toHaveCount(1)
+    const now = Object.entries(deptFile(o)).find(([, l]) => l.includes(who))![0]
+    expect(now, `${x} ${end} ${wait}`).toBe(seen ?? home)
+    if (seen) {
+      put++
+      await expect(toast(page)).toContainText(`放到「${seen}」了`)
+      await toast(page).getByRole('button', { name: '撤销' }).click()
+      await expect.poll(() => deptFile(o)[home]).toContain(who)
+    } else await expect(toast(page)).toContainText('没放进去')
+  }
+  expect(put).toBeGreaterThan(3)
+  // 刚滚过一格、屏幕还没重画就松手：认的是刚才绿着的那格
+  await rail.evaluate(el => { el.scrollTop = 0 })
+  const mid = box.y + box.height / 2
+  await drag(page, page.locator(`.row[data-emp="${who}"]`), { x: 30, y: mid }, false)
+  await page.waitForTimeout(100)
+  const lit = await page.locator('.rail .tgt').getAttribute('title')
+  await inOneGo(page, who, 30, mid, { scroll: 48 })
+  await expect(toast(page)).toContainText(`放到「${lit}」了`)
+  expect(deptFile(o)[lit!]).toContain(who)
+  await page.mouse.up()
+})
+
+test('从一格划到旁边一格马上松手：屏幕上绿着哪个就进哪个', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await watchUp(page)
+  const row = page.locator('.row[data-emp="电脑巡检员"]')
+  for (const [from, to] of [['设计', '钱'], ['钱', '设计'], ['', '生活']] as const) {
+    const at = await center(tab(page, to))
+    if (from) {
+      await drag(page, row, await center(tab(page, from)), false)
+      await page.waitForTimeout(160)
+    } else { // 一下甩过去：头一次挪动就到了
+      const r = await center(row)
+      await page.mouse.move(r.x, r.y)
+      await page.mouse.down()
+    }
+    if (from) await page.mouse.move(at.x, at.y)
+    else await inOneGo(page, '电脑巡检员', at.x, at.y, { move: true })
+    await page.mouse.up()
+    expect(await atUp(page), `${from}→${to}`).toEqual({ green: [to], cut: false, half: [] })
+    await expect(toast(page)).toContainText(`放到「${to}」了`)
+    expect(deptFile(o)[to]).toContain('电脑巡检员')
+    await toast(page).getByRole('button', { name: '撤销' }).click()
+    await expect.poll(() => deptFile(o)['电脑']).toContain('电脑巡检员')
+  }
+})
+
+test('拖到一半部门变了：当场放下，绿的撤掉，说清原因；再拖一次就进', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  const row = page.locator('.row[data-emp="电脑巡检员"]')
+  const changed = toast(page).filter({ hasText: '部门刚才变过，没放进去，再拖一次' })
+  await drag(page, row, await center(tab(page, '设计')))
+  await expect(toast(page)).toContainText('放到「设计」了')
+  // 只是重读一遍、什么都没变：不打断
+  await drag(page, row, await center(tab(page, '钱')), false)
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await page.waitForTimeout(150)
+  await expect(tab(page, '钱')).toHaveClass(/tgt/)
+  // 他原来在的部门变了（撤销了上一次）
+  await toast(page).getByRole('button', { name: '撤销' }).evaluate(b => (b as HTMLElement).click())
+  await expect(page.locator('.dept-ghost, .rail .tgt')).toHaveCount(0)
+  await expect(changed).toBeVisible()
+  await page.mouse.up()
+  await expect.poll(() => deptFile(o)['电脑']).toContain('电脑巡检员')
+  await drag(page, row, await center(tab(page, '钱')))
+  await expect.poll(() => deptFile(o)['钱']).toContain('电脑巡检员')
+  await expect(toast(page)).toHaveCount(1)
+  // 对着的那个部门被删了：不落到顶上来的那格
+  await drag(page, row, await center(tab(page, '设计')), false)
+  await page.evaluate(async () => {
+    const d = (await window.crewdeck.departments()).部门.find(x => x.名字 === '设计')!
+    await window.crewdeck.departmentsAct({ 做: '删', id: d.id, 原名: d.名字, 名单: d.名单 })
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(tab(page, '设计')).toHaveCount(0)
+  await expect(page.locator('.dept-ghost, .rail .tgt')).toHaveCount(0)
+  await page.mouse.up()
+  await expect(changed).toBeVisible()
+  expect(deptFile(o)['钱']).toContain('电脑巡检员')
+})
+
+test('拖到一半部门变了：往唯一的部门拖、它没了也说一声；只在名单里排先后的不说', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  const undo = () => page.locator('.dept-toast').getByRole('button', { name: '撤销' }).evaluate(b => (b as HTMLElement).click())
+  const row = page.locator('.row[data-emp="电脑巡检员"]')
+  // 唯一的部门：建好、拖过去亮着的时候撤销
+  await page.evaluate(() => window.crewdeck.departments())
+  await page.getByRole('button', { name: '分部门' }).click()
+  await page.getByRole('button', { name: '我自己建' }).click()
+  await page.getByRole('textbox', { name: /名字/ }).fill('唯一')
+  await page.getByRole('button', { name: '建好' }).click()
+  await expect(tab(page, '唯一')).toBeVisible()
+  await tab(page, '全部').click()
+  await drag(page, row, await center(tab(page, '唯一')), false)
+  await expect(tab(page, '唯一')).toHaveClass(/tgt/)
+  await undo()
+  await expect(page.locator('.rail, .dept-ghost')).toHaveCount(0)
+  await expect(toast(page)).toHaveText(['部门刚才变过，没放进去'])
+  await page.mouse.up()
+  await expect(page.locator('.list .row')).toHaveCount(17)
+
+  // 只在名单里上下拖：他的部门这时变了，放下，但不说没放进去
+  await splitUp(page, o)
+  await drag(page, row, await center(tab(page, '钱')))
+  await expect(toast(page)).toContainText('放到「钱」了')
+  const a = await center(row), before = await names(page)
+  await page.mouse.move(a.x, a.y)
+  await page.mouse.down()
+  await page.mouse.move(a.x, a.y - 125, { steps: 6 })
+  await expect(page.locator('.drop-line')).toBeVisible()
+  await undo()
+  await expect(page.locator('.dept-ghost, .drop-line')).toHaveCount(0)
+  await page.mouse.up()
+  await page.waitForTimeout(100)
+  await expect(toast(page)).toHaveCount(0)
+  expect(await names(page)).toEqual(before)
+  expect(deptFile(o)['电脑']).toContain('电脑巡检员')
+})
+
+test('没放进去说不说，看鼠标进没进部门那条：从头像边上起手也说，名单里上下拖被打断不说', async () => {
+  const o = office()
+  L = await launch({ root: o.root, state: o.state, env: o.env })
+  const { page } = L
+  await splitUp(page, o)
+  await tab(page, '生活').click()
+  const row = page.locator('.row[data-emp="读书参谋"]')
+  const b = (await row.boundingBox())!, money = await center(tab(page, '钱')), all = await center(tab(page, '全部'))
+  const missed = toast(page).filter({ hasText: '没放进去，拖到部门名字上，亮了再松手' })
+  const go = async (from: number, x: number, y: number, how: '松手' | '切走') => {
+    await page.mouse.move(from, b.y + 20)
+    await page.mouse.down()
+    await page.mouse.move((from + x) / 2, (b.y + 20 + y) / 2, { steps: 3 })
+    await page.mouse.move(x, y, { steps: 3 })
+    await expect(page.locator('.dept-ghost')).toBeVisible()
+    await expect(missed).toHaveCount(0) // 又拖起来了，上次那句不留着
+    if (how === '切走') await page.evaluate(() => { window.dispatchEvent(new Event('blur')) })
+    await page.mouse.up()
+  }
+  for (const from of [b.x + 12, b.x + 120, b.x + b.width - 20]) {
+    for (const how of ['松手', '切走'] as const) {
+      await go(from, 59, all.y, how)
+      await expect(missed, `${from} ${how}`).toHaveCount(1)
+    }
+    await go(from, 59, money.y, '切走')
+    await expect(missed, `${from} 绿着切走`).toHaveCount(1)
+    await go(from, Math.max(from - 35, b.x + 12), b.y + 8, '切走') // 名单里上下拖，偏了一点
+    await page.waitForTimeout(80)
+    await expect(missed, `${from} 上下拖`).toHaveCount(0)
+  }
+  expect(deptFile(o)['生活']).toContain('读书参谋')
+})

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 不再支持 ZCode：老员工自动换到别的大脑、说明一次；状态目录里的 zcode 副本清掉，绝不动家目录里的。
 
@@ -42,7 +42,7 @@ test('E1 老员工主脑是 zcode：能打开、换成能换成里第一个大�
 
   await expect(page.getByText(/ZCode 不再支持，换成了 DeepSeek Harness/).first()).toBeVisible()
   await say(page, '你好')
-  await expect(page.locator('.say').last()).toHaveText('收到：你好')
+  await expect(page.locator('.say').last()).toHaveText('收到：你好', BRAIN_UP)
 })
 
 test('E2 启动清掉 Crewdeck 状态目录里的 zcode 副本，临时家目录的 .zcode 一字不差还在', async () => {

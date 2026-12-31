@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
+import { flushSync } from 'react-dom'
 import { bossTodoClassName, type DraftSummary, type EmployeeSummary, type SidebarAction, type SidebarInfo, type UnseenState } from '../../shared/types'
 import { Avatar } from './Avatar'
 import { SidebarReleaseUpdate } from './ReleaseUpdateButton'
@@ -8,7 +9,7 @@ import { Ghost } from './departments/DeptPage'
 import { DeptRail, DeptToast, Left } from './departments/DeptRail'
 import { Lens } from './departments/icons'
 import type { DeptMove } from '../../shared/departments'
-import { deptOf, dropAt, NONE, ownerOf, type Box } from './departments/model'
+import { deptOf, dropAt, dropMissed, NONE, ownerOf, reordered, type Box } from './departments/model'
 import { actionsFor, agoText, doingLine, rowStatus, shortDuration, waitingFor, workload } from './sidebarModel'
 
 /** 在忙的时长：只到分钟（刚开始 / N 分 / N 小时 / N 天），满 2 小时变橙；半分钟刷新一次就够。 */
@@ -110,11 +111,15 @@ export function Sidebar(props: {
     if (see.id) list.current?.querySelector(`.row[data-emp="${CSS.escape(see.id)}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [see.n, see.id])
   const [menu, setMenu] = useState<MenuAt>()
-  const press = useRef<{ id: string; who?: DeptMove; pid: number; x: number; y: number; moved: boolean; el: HTMLElement } | undefined>(undefined)
+  const press = useRef<{ id: string; who?: DeptMove; tabs: string; pid: number; x: number; y: number; moved: boolean; el: HTMLElement } | undefined>(undefined)
   const last = useRef({ x: 0, y: 0 })
   const swallow = useRef<string | undefined>(undefined)
   const [drag, setDrag] = useState<{ id: string }>()
   const [drop, setDrop] = useState<{ over: number; top: number } | { dept: string }>()
+  // 屏幕上正绿着的部门：松手就认它，不再重新量
+  const lit = useRef<string>(undefined)
+  // 指针最后停的地方像不像要放进部门：部门那条后来没了，也还答得出他当时往哪拖
+  const toward = useRef(false)
   // 跟着指针走的那个人：只有分了部门、能拖到别处时才画
   const [at, setAt] = useState<{ x: number; y: number }>()
   const inside = (x: number, y: number): boolean => {
@@ -160,23 +165,35 @@ export function Sidebar(props: {
     const shown = Math.max(lr.top + 1, Math.min(edge, lr.bottom - 3))
     return { over, top: shown - lr.top + el.scrollTop, only: rows.length < 2 }
   }
-  // 这会儿松手算什么：换部门、排先后，还是不算（预览和松手都问它）
-  const meaning = (x: number, y: number) => {
+  // 部门格子、名单这一列现在各在哪
+  const spots = () => {
     const p = press.current
     if (!p || !side.current || !column.current) return undefined
     const rail = side.current.querySelector<HTMLElement>('.rail-mid')
     const box = (el: Element): Box => el.getBoundingClientRect()
-    return dropAt(x, y, {
+    return {
       side: box(side.current), column: box(column.current), now: deptOf(desk.view.state, p.id),
       ...(rail ? { rail: box(rail) } : {}),
       tabs: rail ? [...rail.querySelectorAll<HTMLElement>('[data-tab]')].map(el => ({ id: el.dataset.tab!, box: box(el) })) : []
-    })
+    }
+  }
+  // 这会儿松手算什么：换部门、排先后，还是不算（预览和松手都问它）
+  const meaning = (x: number, y: number) => {
+    const at = spots()
+    const what = at && dropAt(x, y, at)
+    return what && '部门' in what && !press.current?.who ? undefined : what // 认不出他是谁就换不了，不给绿
   }
   // 每一帧照指针现在的纵坐标、现在的滚动位置重算一次；滚轮滚动、按住不动也会跟上
   const refreshDrop = () => {
     const what = meaning(last.current.x, last.current.y)
+    const dept = what && '部门' in what ? what.部门 : undefined
+    toward.current = fellShort(last.current.x, last.current.y)
+    if (dept !== lit.current) {
+      lit.current = dept
+      return flushSync(() => setDrop(dept ? { dept } : undefined)) // 当场画出来：看到的绿和松手放进去的永远是同一个
+    }
     if (!what) return setDrop(undefined)
-    if ('部门' in what) return setDrop((cur) => (cur && 'dept' in cur && cur.dept === what.部门 ? cur : { dept: what.部门 }))
+    if ('部门' in what) return
     const next = spotAt(last.current.y)
     if (next.only) return setDrop(undefined) // 就他一个，没有先后可排，不画线
     setDrop((cur) => (cur && 'over' in cur && cur.over === next.over && cur.top === next.top ? cur : next))
@@ -185,55 +202,78 @@ export function Sidebar(props: {
     if (e.button !== 0 || !props.onReorder) return
     swallow.current = undefined // 新的一次按下：上一次拖动留下的「吞一次点击」不再算数
     last.current = { x: e.clientX, y: e.clientY }
-    press.current = { id, who: desk.who(id), pid: e.pointerId, x: e.clientX, y: e.clientY, moved: false, el: e.currentTarget }
+    toward.current = false
+    press.current = { id, who: desk.who(id), tabs: desk.order, pid: e.pointerId, x: e.clientX, y: e.clientY, moved: false, el: e.currentTarget }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
   const onMove = (e: ReactPointerEvent<HTMLElement>) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
-    if (!e.buttons) return letGo() // 键早松了，那一下没传进来
+    if (!e.buttons) return letGo(true) // 键早松了，那一下没传进来
     last.current = { x: e.clientX, y: e.clientY }
     if (!p.moved) {
       // 有部门那条时横着也能拖出去
       if ((desk.rail ? Math.hypot(e.clientX - p.x, e.clientY - p.y) : Math.abs(e.clientY - p.y)) < 4) return
       p.moved = true
+      desk.forget()
       setDrag({ id: p.id })
     }
     if (desk.rail) setAt(last.current)
     refreshDrop()
   }
+  // 在名单里松手会不会真的换了先后
+  const sorting = (x: number, y: number) => {
+    const what = meaning(x, y)
+    const group = press.current?.el.closest('section')
+    if (!group || !what || !('排' in what)) return undefined
+    const ids = Array.from(group.querySelectorAll<HTMLElement>('.employee-family > .row'), row => row.dataset.emp!)
+    const { over } = spotAt(y)
+    return reordered(props.emps, press.current!.id, over, ids) && { over, ids }
+  }
+  // 在这松手，像是要放进部门却没放成
+  const fellShort = (x: number, y: number) => {
+    const at = spots()
+    return !!at && dropMissed(press.current!.x, x, y, at) && !sorting(x, y)
+  }
   const endDrag = (e: ReactPointerEvent<HTMLElement>, commit: boolean) => {
     const p = press.current
     if (!p || p.pid !== e.pointerId) return
-    const what = meaning(e.clientX, e.clientY)
-    const over = spotAt(e.clientY).over
-    const group = p.el.closest('section')
+    if (!commit) return letGo(true)
+    const dept = lit.current
+    const sort = sorting(e.clientX, e.clientY)
+    const missed = !dept && fellShort(e.clientX, e.clientY)
     press.current = undefined
+    lit.current = undefined
     if (p.el.hasPointerCapture(e.pointerId)) p.el.releasePointerCapture(e.pointerId)
     setDrag(undefined)
     setDrop(undefined)
     setAt(undefined)
     if (!p.moved) return
     // 拖到侧栏外面（右边对话区、窗口外）松手算取消；拖到总管身上算插到列表最上面，总管还是第一
-    if (commit && what && '部门' in what) void desk.move(p.who, what.部门)
-    else if (commit && group && what) {
-      const ids = Array.from(group.querySelectorAll<HTMLElement>('.employee-family > .row'), row => row.dataset.emp!)
-      props.onReorder?.(p.id, over, ids)
-    }
+    if (dept) void desk.move(p.who, dept)
+    else if (sort) props.onReorder?.(p.id, sort.over, sort.ids)
+    else if (missed && p.who) desk.missed()
+    else if (missed) void desk.move(undefined, '') // 他的文件夹读不出来，本来就换不了：说这个原因
     // 拖完松手浏览器可能还会补一个 click：吞掉；没有补也没关系，下一次按下会清掉
     swallow.current = p.id
   }
-  /** 不拖了，什么都不改：按 Esc、切去别的软件、松手那一下没传进来，都走这里。 */
-  const letGo = () => {
+  /** 不拖了，什么都不改：按 Esc、切去别的软件、松手那一下没传进来，都走这里。broken：不是老板自己取消的，正往部门拖就说一声。 */
+  const letGo = (broken = false) => {
     const p = press.current
     if (!p) return
+    const missed = broken && p.moved && toward.current
     press.current = undefined
+    lit.current = undefined
     if (p.el.hasPointerCapture(p.pid)) p.el.releasePointerCapture(p.pid)
     setDrag(undefined)
     setDrop(undefined)
     setAt(undefined)
-    if (p.moved) swallow.current = p.id
+    if (!p.moved) return
+    swallow.current = p.id
+    if (missed) desk.missed()
   }
+  const latest = useRef(letGo)
+  latest.current = letGo // 下面只挂一次的监听要用最新的名单
   // 拖动中按 Esc：当场取消，松手也不保存；松手补的 click 也不许选中它
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -241,13 +281,14 @@ export function Sidebar(props: {
       e.preventDefault()
       // 这次 Esc 只用来取消拖动：别传下去让主窗口顺手把文件卡关了
       e.stopPropagation()
-      letGo()
+      latest.current()
     }
     window.addEventListener('keydown', onKey, { capture: true })
-    window.addEventListener('blur', letGo)
+    const away = () => latest.current(true)
+    window.addEventListener('blur', away)
     return () => {
       window.removeEventListener('keydown', onKey, { capture: true })
-      window.removeEventListener('blur', letGo)
+      window.removeEventListener('blur', away)
     }
   }, [])
   // 名单长的时候拖到上下边：按住不动也自己滚；滚轮滚了也每一帧重算落点
@@ -260,7 +301,7 @@ export function Sidebar(props: {
       const { x, y } = last.current
       const rail = side.current?.querySelector<HTMLElement>('.rail-mid')
       const el = rail && column.current && x < column.current.getBoundingClientRect().left ? rail : list.current
-      if (el && inside(x, y)) {
+      if (el && (el === rail || inside(x, y))) {
         const r = el.getBoundingClientRect()
         const d = y < r.top + 24 ? -8 : y > r.bottom - 24 ? 8 : 0
         if (d) el.scrollTop += d
@@ -271,9 +312,17 @@ export function Sidebar(props: {
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [dragging])
+  // 拖到一半他换了部门、部门多了少了：绿的那格已经不作数了，当场放下
+  useLayoutEffect(() => {
+    const p = press.current
+    if (!p || desk.same(p.who, p.tabs)) return
+    const missed = p.moved && toward.current
+    letGo()
+    if (missed) desk.shifted()
+  })
   // 分组变化会卸载原来的按钮，指针捕获随之失效，不能再提交旧落点。
   useEffect(() => {
-    if (press.current && !press.current.el.isConnected) letGo()
+    if (press.current && !press.current.el.isConnected) letGo(true)
   })
   // 从折叠钮按下的这一次：哪怕在钮外面松手，浏览器把点击发给员工行，也不算选人
   const fromFold = useRef(false)
@@ -380,16 +429,24 @@ export function Sidebar(props: {
           onPointerMove={onMove}
           onPointerUp={(ev) => endDrag(ev, true)}
           onPointerCancel={(ev) => endDrag(ev, false)}
-          onLostPointerCapture={letGo}
+          onLostPointerCapture={() => letGo(true)}
           onDragStart={(ev) => ev.preventDefault()}
           data-emp={e.id}
         >
           {contents(e, fold)}
           {tab === NONE && (
             <button type="button" className="put" aria-haspopup="menu" aria-label={`把${e.名字}放到部门里`}
-              onPointerDown={(ev) => ev.stopPropagation()}
+              onPointerDown={(ev) => {
+                // 从这两个字上起手也能拖人；挪动、松手由外面那一行接着处理
+                ev.stopPropagation()
+                fromFold.current = false
+                onDown(ev, e.id)
+              }}
               onClick={(ev) => {
                 ev.stopPropagation()
+                const dragged = swallow.current === e.id
+                swallow.current = undefined
+                if (dragged && ev.detail) return // 拖完补的那一下；键盘按的不算
                 const r = ev.currentTarget.getBoundingClientRect()
                 askDept({ preventDefault: () => ev.preventDefault(), clientX: r.left, clientY: r.bottom + 4 }, e)
               }}>放到</button>

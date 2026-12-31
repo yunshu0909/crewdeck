@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, tmp, type Launched, profileTab } from './helpers'
+import { BRAIN_UP, confirmBrainSwitch, launch, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched
 test.afterEach(async () => { await run?.app.close().catch(() => undefined) })
@@ -45,7 +45,7 @@ for (const theme of ['light', 'dark'] as const) {
     await pop.getByLabel('切换思考等级').selectOption('high')
     await shot(page, theme + '-预选')
     await pop.getByRole('button', { name: '切换到 DeepSeek' }).click()
-    await expect(pop).toBeHidden()
+    await expect(pop).toBeHidden(BRAIN_UP)
     await expect(menu.locator('.brain-provider')).toHaveText('千帆')
     await expect(menu.locator('.brain-dot')).toHaveCount(0)
     await expect(menu.locator('.brain-icon')).toHaveCSS('width', '18px')

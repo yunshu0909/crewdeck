@@ -349,7 +349,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (delay) setTimeout(() => out({ id: m.id, result }), delay)
     else out({ id: m.id, result })
   } catch (e) {
-    out({ id: m.id, error: e.code ? e : { code: -32603, message: String(e?.message ?? e) } })
+    const fail = () => out({ id: m.id, error: e.code ? e : { code: -32603, message: String(e?.message ?? e) } })
+    // FAKE_AGY_ERROR_FILE 里写「等」：先不回，等测试把字改掉再报错（演「切走以后才失败」，不靠抢时间）
+    const held = () => {
+      try { return m.method === 'session/new' && fs.readFileSync(process.env.FAKE_AGY_ERROR_FILE, 'utf8') === '等' } catch { return false }
+    }
+    const wait = () => held() ? setTimeout(wait, 30) : fail()
+    wait()
   }
 })
 process.stdin.on('end', () => process.exit(0))

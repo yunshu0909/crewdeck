@@ -6,6 +6,9 @@ import { answerAsk, config, launch, seedEmployee, tmp, type Launched } from './h
 
 // 0.8.6：干活那一行说清在干什么——长 heredoc 只露摘要；两步之间写刚做完的一步和过了多久
 
+// 假大脑每次开工要先后起好几个进程，电脑忙时头一步要等好几秒：等它开工放宽，之后照旧
+const START = { timeout: 25_000 }
+
 let L: Launched | undefined
 test.afterEach(async () => {
   await L?.app.close().catch(() => undefined)
@@ -33,7 +36,7 @@ test('E1 窄窗口 + 几十行 heredoc 写长文件名：那一行最多两行�
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(904, 640))
   await say(page, '写脚本')
   const typing = page.locator('.typing')
-  await expect(typing).toContainText('写 空间')
+  await expect(typing).toContainText('写 空间', START)
   await expect(typing).toContainText('第 1 步')
   await expect(typing).not.toContainText('import collections')
   await expect(typing).not.toContainText('<<')
@@ -56,7 +59,7 @@ test('E2 一步做完停一会儿再开下一步：对话写「刚跑完…（�
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(904, 640))
   await say(page, '两步')
   const typing = page.locator('.typing')
-  await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
+  await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步', START)
   await expect(typing).toContainText(/已经 [1-9]\d* 秒/)
   const row = page.locator('.row[data-emp="甲"]')
   await expect(row).not.toContainText('npm test')
@@ -77,7 +80,7 @@ test('E3 同轮点选项不算开新的一轮：答题后仍写着刚跑完的�
   const { page } = await setup('codex')
   await say(page, '先做再问')
   const typing = page.locator('.typing')
-  await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
+  await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步', START)
   await answerAsk(page, '狗')
   await expect(typing).toContainText('刚跑完命令 npm test · 第 1 步')
   await expect(page.locator('.say').last()).toHaveText('你选了：狗', { timeout: 10000 })

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, FAKE_CLAUDE, FAKE_CODEX, FAKE_DSH, launch, tmp, type Launched } from './helpers'
+import { BRAIN_UP, confirmBrainSwitch, FAKE_CLAUDE, FAKE_CODEX, FAKE_DSH, launch, tmp, type Launched } from './helpers'
 
 const brains = {
   codex: { name: 'Codex', fake: FAKE_CODEX },
@@ -71,7 +71,7 @@ async function send(page: Page, text: string) {
 
 async function say(page: Page, text: string) {
   await send(page, text)
-  await expect(page.locator('.say').last()).toHaveText('收到：' + text)
+  await expect(page.locator('.say').last()).toHaveText('收到：' + text, BRAIN_UP)
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
 }
 

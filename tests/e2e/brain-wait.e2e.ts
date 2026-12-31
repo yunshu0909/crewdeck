@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { appendEntry } from '../../src/main/conversation/log'
-import { config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // #118 等大脑：新建会话的等待行（S1～S3）、换大脑的路线和状态字（S5～S10），逐态截图并量核心尺寸。
 // 设 BW_EVIDENCE=<目录> 时截图和尺寸写到那里（定稿对照用），不设就写进这次测试自己的输出目录。
@@ -232,7 +232,7 @@ test('S4 同一家换模型：打开当前大脑时右上角不显示字（R7 �
 async function startSwitch(page: Page, to: string, short: string) {
   await box(page).fill('0.9.31 的定版测试在跑，大概 25 分钟。')
   await box(page).press('Enter')
-  await expect(page.locator('.say').last()).toContainText('收到')
+  await expect(page.locator('.say').last()).toContainText('收到', BRAIN_UP)
   await expect(page.locator('.typing')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => window.crewdeck.runtime('研发员工').then((r: { 状态?: string }) => r.状态))).toBe('空闲')
   await brain(page).click()

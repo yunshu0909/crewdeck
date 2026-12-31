@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, FAKE_DSH, launch, type Launched } from './helpers'
+import { BRAIN_UP, demoBadge, FAKE_DSH, launch, type Launched } from './helpers'
 
 // 0.2 第一件：主脑是 DeepSeek Harness 的员工，在窗口里对话、确认、拒绝。大脑是照 ACP 格式说话的假程序。
 
@@ -10,9 +10,6 @@ test.afterEach(async () => {
   await L?.app.close().catch(() => undefined)
   L = undefined
 })
-
-// 要等 Crewdeck 起假大脑程序（问版本、开会话）的那几处：电脑忙时起一个进程就可能超过默认 5 秒
-const BRAIN_UP = { timeout: 30_000 }
 
 async function dshDemo(page: Page, root: string) {
   await page.getByRole('button', { name: '建演练员工' }).click()

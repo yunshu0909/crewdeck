@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { clearSession, loadSession } from '../../src/main/brains/sessions'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, seedEmployee, launch, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, seedEmployee, launch, tmp, type Launched } from './helpers'
 
 let app: Launched
 test.afterEach(async () => { await app?.app.close() })
@@ -63,7 +63,7 @@ for (const [width, height] of [[1100, 720], [904, 560]] as const) {
     await expect(button('现在用 Codex')).toContainText('在用')
     await expect(button('换成 DeepSeek Harness')).toHaveAttribute('aria-pressed', 'true')
     await expect(pop).not.toContainText(/管理接入|详情/)
-    await expect(button('切换到 DeepSeek')).toBeEnabled()
+    await expect(button('切换到 DeepSeek')).toBeEnabled(BRAIN_UP)
     await shot(page, width + '-预选')
     expect(await layout()).toEqual(base)
     await button('切换到 DeepSeek').click()
@@ -123,7 +123,7 @@ test('同家改档、四家往返、慢结果不盖新选择、草稿光标与�
     await menu.click()
     await button('换成 ' + name).click()
     const go = button('切换到 ' + name.replace(' Harness', ''))
-    await expect(go).toBeEnabled()
+    await expect(go).toBeEnabled(BRAIN_UP)
     if (name === 'Codex') {
       await expect(pop.getByLabel('切换模型')).toHaveValue('gpt-fake-big')
       await expect(pop.getByLabel('切换思考等级')).toHaveValue('low')
@@ -145,7 +145,7 @@ test('同家改档、四家往返、慢结果不盖新选择、草稿光标与�
   await button('换成 DeepSeek Harness').click()
   await expect(pop).toContainText('正在更新模型')
   await pop.getByLabel('切换模型').selectOption('deepseek-v4-pro')
-  await expect(pop).toContainText('已更新模型列表')
+  await expect(pop).toContainText('已更新模型列表', BRAIN_UP)
   await expect(pop.getByLabel('切换模型')).toHaveValue('deepseek-v4-pro')
 })
 
@@ -274,7 +274,7 @@ test('重开窗口先展示已存目录和本员工选择，核实前禁止提�
   await expect(page.getByLabel('切换思考等级')).toHaveValue('low')
   await expect(go).toBeDisabled()
   await page.getByLabel('切换模型').selectOption('old')
-  await expect(page.locator('.brain-pop')).toContainText('请重选')
+  await expect(page.locator('.brain-pop')).toContainText('请重选', BRAIN_UP)
   await expect(go).toBeDisabled()
   await page.getByLabel('切换模型').selectOption('deepseek-flash')
   await expect(go).toBeEnabled()
@@ -296,11 +296,16 @@ test('切走员工后连接失败，仅在原员工的弹窗重开时看到，�
   await page.getByRole('button', { name: '换成 Antigravity' }).click()
   const go = page.getByRole('button', { name: '切换到 Antigravity' })
   await expect(go).toBeEnabled()
-  fs.writeFileSync(flag, '1')
+  // 先扣着不回，切走以后才放它失败：不然电脑慢时还没切走就失败了，提示当场看过，重开自然没有
+  fs.writeFileSync(flag, '等')
   await go.click()
+  await expect(page.getByRole('button', { name: '正在连接…' })).toBeDisabled()
   await page.locator('.row[data-emp="乙"]').click()
   await menu.click()
-  await expect.poll(() => page.evaluate(async () => (await window.crewdeck.runtime('甲')).状态)).toBe('空闲')
+  const status = () => page.evaluate(async () => (await window.crewdeck.runtime('甲')).状态)
+  expect(await status()).not.toBe('空闲')
+  fs.writeFileSync(flag, '1')
+  await expect.poll(status).toBe('空闲')
   await expect(page.locator('.brain-pop')).not.toContainText('无法连接')
   await page.locator('.row[data-emp="甲"]').click()
   await menu.click()
@@ -317,8 +322,8 @@ test('第三方提醒和档位提示同处可见，按钮不移动', async () =>
   await pop.getByLabel('切换思考等级').selectOption('high')
   await pop.getByLabel('切换模型').selectOption('other-vendor/other-model')
   await expect(pop).toContainText('会收到记忆、共享进展和交接原话。长对话用本机简版。')
-  await expect(pop).toContainText('由模型自动决定')
-  await expect(button('切换到 DeepSeek')).toBeEnabled()
+  await expect(pop).toContainText('由模型自动决定', BRAIN_UP)
+  await expect(button('切换到 DeepSeek')).toBeEnabled(BRAIN_UP)
   expect(await layout()).toEqual(base)
 })
 
@@ -341,7 +346,7 @@ test('员工存过的官方模型下架后必须重选，不清空设置，兼�
   const original = JSON.stringify({ dsh: { 模型: 'deepseek-gone', 思考: 'high' } })
   fs.writeFileSync(file, original)
   await button('换成 DeepSeek Harness').click()
-  await expect(pop).toContainText('已更新模型列表')
+  await expect(pop).toContainText('已更新模型列表', BRAIN_UP)
   await expect(pop).toContainText('请重选')
   await expect(pop.getByLabel('切换模型')).toHaveValue('')
   await expect(button('切换到 DeepSeek')).toBeDisabled()

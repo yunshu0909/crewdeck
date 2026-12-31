@@ -109,19 +109,37 @@ export function marks(text: string, query: string): { t: string; on: boolean }[]
 export interface Box { left: number; right: number; top: number; bottom: number }
 const within = (x: number, y: number, b: Box) => x >= b.left && x <= b.right && y >= b.top && y <= b.bottom
 
+interface DropSpots { side: Box; column: Box; rail?: Box; tabs: { id: string; box: Box }[]; now: string }
+
+/** 指针对着哪个部门。只看高度：小卡片画在鼠标右边，照着卡片对准时鼠标常常已经推过头，到了格子左边甚至窗口外面。 */
+function tabAt(y: number, at: DropSpots): string | undefined {
+  const rail = at.rail
+  if (!rail || y < rail.top || y > rail.bottom) return undefined
+  // 两格中间的缝一边算一半，划过去不会一闪一闪；滚到只剩一条边、看不出绿的那格不算
+  return at.tabs.find(t => y >= t.box.top - 3 && y <= t.box.bottom + 3 && Math.min(t.box.bottom, rail.bottom) - Math.max(t.box.top, rail.top) >= 8)?.id
+}
+
 /**
- * 拖着一个人，指针这会儿算什么：在能去的部门上 → 换部门；在名单这一列 → 排先后；别处 → 不算。
+ * 拖着一个人，指针这会儿算什么：在名单这一列左边 → 换到高度对着的那个部门；在名单这一列 → 排先后；别处 → 不算。
  * 预览和松手都问这一个，不会看着是一回事、松手是另一回事。
  */
-export function dropAt(x: number, y: number, at: { side: Box; column: Box; rail?: Box; tabs: { id: string; box: Box }[]; now: string }):
-  { 部门: string } | { 排: true } | undefined {
-  if (!within(x, y, at.side)) return undefined
+export function dropAt(x: number, y: number, at: DropSpots): { 部门: string } | { 排: true } | undefined {
   if (at.rail && x < at.column.left) {
-    // 两格中间的缝一边算一半，划过去不会一闪一闪
-    const hit = within(x, y, at.rail) ? at.tabs.find(t => within(x, y, { left: t.box.left, right: t.box.right, top: t.box.top - 3, bottom: t.box.bottom + 3 })) : undefined
-    return hit && hit.id !== NONE && hit.id !== at.now ? { 部门: hit.id } : undefined
+    const id = tabAt(y, at)
+    return id && id !== NONE && id !== at.now ? { 部门: id } : undefined
   }
-  return { 排: true }
+  return within(x, y, at.side) ? { 排: true } : undefined
+}
+
+const NEAR = 16
+
+/**
+ * 先后没变、也没换成部门的一次松手（或被打断），是不是想放进部门却没放成。看鼠标到没到部门那条：
+ * 到了就算，放回他本来的部门除外；差一点没碰到的，得是从右边挪过来的才算，上下拖偏一点不算。
+ */
+export function dropMissed(from: number, x: number, y: number, at: DropSpots): boolean {
+  if (!at.rail) return false
+  return x < at.column.left ? tabAt(y, at) !== at.now : x < at.column.left + NEAR && from - x >= NEAR
 }
 
 /** 拖完一行之后的整份名册；没动就返回 undefined。to 是拖之前这一组里的落点。 */

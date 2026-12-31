@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp } from './helpers'
+import { BRAIN_UP, config, launch, seedEmployee, tmp } from './helpers'
 
 test('DeepSeek 后台轮不说话时托盘跟上工具步骤，主动进度优先，结案照旧', async () => {
   const root = tmp('dsh-task-progress')
@@ -39,7 +39,7 @@ test('DeepSeek 后台轮不说话时托盘跟上工具步骤，主动进度优�
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
     }
 
-    await expect.poll(() => fake.read().find((event) => event.类 === '一轮' && /\n---\n\s*后台步骤演练$/.test(String(event.内容)))?.内容)
+    await expect.poll(() => fake.read().find((event) => event.类 === '一轮' && /\n---\n\s*后台步骤演练$/.test(String(event.内容)))?.内容, BRAIN_UP)
       .toContain('做完一段，单独写一行「进度：……」')
     await status('在核对资料', '01-读资料.png')
     await step('测试')

@@ -8,7 +8,8 @@ import { deptOf, deptTabs, NONE } from './model'
 export type DeptPageData = { 类: '部门'; id?: string; 名字: string; 原名: string; 加: DeptMove[]; 减: DeptPerson[]; 找: string; 错?: string; 说?: string }
 export type PlanRow = { key: string; 名字: string; 名单: DeptPerson[] }
 export type PlanPageData = { 类: '分'; 步: '问' | '等' | '没成' | '看'; 号: number; 发给?: string; 凭据?: string; 人数?: number; 读不出?: number; 原因?: string; 行: PlanRow[]; 坏?: { key: string; 话: string }; 错?: string }
-export type DeptTip = { 话: string; 撤销?: number; 接着?: string; 知道了?: boolean }
+/** 挪：把人换部门没成的那句，再试一次就收掉。 */
+export type DeptTip = { 话: string; 撤销?: number; 接着?: string; 知道了?: boolean; 挪?: boolean }
 /** 底下那几句各占一格：能撤销的、能接着弄的、要点「知道了」的、普通的，谁也不顶谁。 */
 export type TipSlot = '撤销' | '接着' | '知道了' | '话'
 const slotOf = (t: DeptTip): TipSlot => t.撤销 !== undefined ? '撤销' : t.接着 ? '接着' : t.知道了 ? '知道了' : '话'
@@ -312,13 +313,33 @@ export class DeptDesk {
 
   /** 拖过去、右键换过去。 */
   async move(who: DeptMove | undefined, to: string) {
-    if (!who) return this.tip({ 话: '他的文件夹这会儿读不出来，没换成' })
+    this.forget()
+    if (!who) return this.failed('他的文件夹这会儿读不出来，没换成')
     if (deptOf(this.view.state, who.员工) === to) return
     const name = this.nameOf(to)
     const reply = await this.act({ 做: '挪', 人: who, 到: to })
-    if (reply.没成) return this.tip({ 话: reply.没成 })
+    if (reply.没成) return this.failed(reply.没成)
     this.done(`${this.emps.find(e => e.id === who.员工)?.名字 ?? who.员工} 放到「${name}」了`, reply)
   }
+
+  /** 换部门没成。上一次成了的还能撤销、还挂着，就说清没成的是这一次。 */
+  private failed(话: string, again = `这次没放成：${话}`) { this.tip({ 话: this.view.tips.撤销 ? again : 话, 挪: true }) }
+  /** 又动手换了：上次没成的那句收掉，别的提示不动。 */
+  forget() { if (this.view.tips.话?.挪) this.hush('话') }
+  /** 往部门那边拖，没放进去。 */
+  missed() { this.failed('没放进去，拖到部门名字上，亮了再松手', '这次没放进去，拖到部门名字上，亮了再松手') }
+  /** 拖到一半，他换了部门，或者部门多了少了。 */
+  shifted() {
+    if (this.view.state.存档 !== '好') return // 读不出来另有一句说了
+    this.tip({ 话: `部门刚才变过，没放进去${this.rail ? '，再拖一次' : ''}`, 挪: true })
+  }
+
+  /** 拖着的这个人还是不是按下时那样：同一个人、在同一个部门、部门也还是那几个。 */
+  same(who: DeptMove | undefined, tabs: string) {
+    const now = who && this.who(who.员工)
+    return tabs === this.order && (!who || (!!now && samePerson(now, who) && now.从 === who.从))
+  }
+  get order() { return this.view.state.部门.map(d => d.id).join('\n') }
 
   /** 部门换先后：放到谁前面，null 是最后。 */
   async sort(id: string, before: string | null) {

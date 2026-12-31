@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, logLines, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, launch, logLines, seedEmployee, tmp, type Launched } from './helpers'
 
 let opened: Launched | undefined
 
@@ -195,7 +195,7 @@ for (const [brain, enabled] of [['claude', false], ['codex', false], ['dsh', fal
     fs.writeFileSync(pending, JSON.stringify({ 版本: 1, 操作: '派出', 标题: '旧', 交代: '旧事', 方式: '只读' }))
     const { page, fake } = await start(f, enabled)
     await say(page, '关态对照确认')
-    await expect(page.locator('.say').last()).toContainText('关态对照确认')
+    await expect(page.locator('.say').last()).toContainText('关态对照确认', BRAIN_UP)
     await say(page, '慢')
     await expect(page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
     await say(page, '忙时照样排队')

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.2 第 1 件：发图片和文件。加号选、拖进来、粘贴；发之前输入框上面看得到、能去掉；发出去后气泡里有小图和文件名；
 // 假大脑收到图和位置；只发附件；原文件被挪走有提示；干活时附件留在框里；切走再回来还在。
@@ -184,14 +184,14 @@ test('DeepSeek Flash 可收到图，切到只收文字的 Pro 后只交文件位
   const a = files()
   await pick(page, [a.png])
   await send(page, 'Flash 看附件')
-  await expect(page.locator('.say').last()).toContainText('Flash 看附件')
+  await expect(page.locator('.say').last()).toContainText('Flash 看附件', BRAIN_UP)
   const brain = page.getByRole('button', { name: '大脑', exact: true })
   await brain.click()
   await page.getByRole('dialog', { name: '大脑详情' }).getByLabel('模型').selectOption('deepseek-v4-pro')
   await brain.click()
   await pick(page, [a.png])
   await send(page, 'Pro 看附件')
-  await expect(page.locator('.say').last()).toContainText('Pro 看附件')
+  await expect(page.locator('.say').last()).toContainText('Pro 看附件', BRAIN_UP)
   const [flash, pro] = fake.read().filter((l) => l.类 === '一轮')
   expect(flash).toMatchObject({ 模型: 'deepseek-flash', 块: [expect.objectContaining({type: 'text'}), expect.objectContaining({type: 'image'})] })
   expect(pro).toMatchObject({ 模型: 'deepseek-v4-pro', 块: [expect.objectContaining({type: 'text'})] })
