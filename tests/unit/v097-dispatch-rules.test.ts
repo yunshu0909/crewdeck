@@ -55,6 +55,21 @@ describe('派活说明：通用规则和员工自己的分工', () => {
     }
   })
 
+  it('员工、分身和帮手跑命令都拆开写，删东西单独一条，不为躲确认换写法', () => {
+    const own = buildInstructions(employee)
+    const clone = buildInstructions({ ...employee, 分身目录: '/临时/分身' })
+    for (const said of [own, clone, childInstructions(employee.文件夹, '任务', '只读', []), childInstructions(employee.文件夹, '任务', '会改', [])]) {
+      expect(said).toMatch(/命令拆开写.*改内容、写脚本、跑检查各自一条/)
+      expect(said).toMatch(/删东西单独一条.*完整路径/)
+      expect(said).toMatch(/该问老板的照旧问.*不许换个写法躲开/)
+    }
+  })
+
+  it('帮手被拒绝后：只有本来就许做、单纯写太绕的才重跑，别的交回', () => {
+    for (const mode of ['只读', '会改'] as const)
+      expect(childInstructions(employee.文件夹, '任务', mode, [])).toMatch(/会被直接拒绝.*交代许做.*不删东西.*拆简单再跑.*要删东西、另要授权或原因不明.*交回主员工/)
+  })
+
   it('D6 分工和调度限制放在名单的负责栏，栏内不再分段', () => {
     const roster = instructions.split('## 帮手名单')[1]!.split('## 规矩')[0]!
     expect(roster).toMatch(/分工.*调度限制.*帮手名单\.md.*自己 · 负责什么.*帮手.*「负责什么」/)

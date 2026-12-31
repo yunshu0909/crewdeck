@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { clearSession, loadSession } from '../../src/main/brains/sessions'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { BRAIN_UP, config, seedEmployee, launch, tmp, type Launched } from './helpers'
+import { BRAIN_UP, config, FAKE_CLAUDE, seedEmployee, launch, tmp, type Launched } from './helpers'
 
 let app: Launched
 test.afterEach(async () => { await app?.app.close() })
@@ -67,6 +67,10 @@ for (const [width, height] of [[1100, 720], [904, 560]] as const) {
     await shot(page, width + '-预选')
     expect(await layout()).toEqual(base)
     await button('切换到 DeepSeek').click()
+    await expect(pop).toBeHidden({ timeout: 500 })
+    await expect(menu).toContainText('正在切到 DeepSeek')
+    await expect(input).toBeFocused()
+    await menu.click()
     await expect(button('正在连接…')).toBeDisabled()
     expect(await layout()).toEqual(base)
     await shot(page, width + '-连接')
@@ -134,7 +138,8 @@ test('同家改档、四家往返、慢结果不盖新选择、草稿光标与�
       await expect(pop).toContainText('由模型自动决定')
     }
     await go.click()
-    await expect(pop).toBeHidden({ timeout: 15000 })
+    await expect(pop).toBeHidden({ timeout: 500 })
+    await expect(menu).not.toContainText('正在切到', { timeout: 15000 })
     await expect(menu).toContainText(name)
     await expect(input).toBeFocused()
     await expect(input).toHaveValue('这是一段草稿')
@@ -157,6 +162,8 @@ test('确认时连接失败，重试沿用预选，只有一次交接', async ()
   await pop.getByLabel('切换模型').selectOption('gemini-4-hydrogen')
   fs.writeFileSync(flag, '1')
   await button('切换到 Antigravity').click()
+  await expect(menu).toContainText('未切换，仍用', BRAIN_UP)
+  await menu.click()
   await expect(pop).toContainText('无法连接 Antigravity')
   expect(await layout()).toEqual(base)
   await shot(page, '连接失败')
@@ -198,6 +205,7 @@ test('Codex 没有旧会话号，长对话换到 Antigravity 时通知并交本�
   await button('换成 Antigravity').click()
   await button('切换到 Antigravity').click()
   await expect(pop).toBeHidden()
+  await expect(menu).not.toContainText('正在切到', BRAIN_UP)
   await expect(menu).toContainText('Antigravity')
   expect(await handovers.jsonValue()).toEqual(['演练员工:整理交接摘要'])
   expect(app.fake.read().filter(e => e.类 === '交接代写')).toHaveLength(0)
@@ -225,6 +233,7 @@ test('交接已开始，只能收起，重开仍在原位，焦点移出后不�
   try {
     await button('切换到 Antigravity').click()
     await expect.poll(() => app.fake.read().filter(e => e.类 === '交接代写').map(e => e.会话)).toEqual([session])
+    await menu.click()
     await expect(button('正在交接…')).toBeDisabled()
     expect(await layout()).toEqual(base)
     await shot(page, '交接')
@@ -257,7 +266,7 @@ test('交接已开始，只能收起，重开仍在原位，焦点移出后不�
   await expect(page.getByRole('dialog', { name: '交接要点' })).toContainText('交接演练。')
 })
 
-test('重开窗口先展示已存目录和本员工选择，核实前禁止提交', async () => {
+test('重开窗口先展示已存目录和本员工选择，更新前就能换，选了下架的要重选', async () => {
   await start()
   const { state, root } = app
   await app.app.close()
@@ -272,7 +281,8 @@ test('重开窗口先展示已存目录和本员工选择，核实前禁止提�
   await page.getByRole('button', { name: '换成 DeepSeek Harness' }).click()
   const go = page.getByRole('button', { name: '切换到 DeepSeek' })
   await expect(page.getByLabel('切换思考等级')).toHaveValue('low')
-  await expect(go).toBeDisabled()
+  await expect(go).toBeEnabled({ timeout: 500 })
+  await expect(page.locator('.brain-pop')).toContainText('正在更新模型')
   await page.getByLabel('切换模型').selectOption('old')
   await expect(page.locator('.brain-pop')).toContainText('请重选', BRAIN_UP)
   await expect(go).toBeDisabled()
@@ -299,7 +309,7 @@ test('切走员工后连接失败，仅在原员工的弹窗重开时看到，�
   // 先扣着不回，切走以后才放它失败：不然电脑慢时还没切走就失败了，提示当场看过，重开自然没有
   fs.writeFileSync(flag, '等')
   await go.click()
-  await expect(page.getByRole('button', { name: '正在连接…' })).toBeDisabled()
+  await expect(menu).toContainText('正在切到 Antigravity')
   await page.locator('.row[data-emp="乙"]').click()
   await menu.click()
   const status = () => page.evaluate(async () => (await window.crewdeck.runtime('甲')).状态)
@@ -310,9 +320,56 @@ test('切走员工后连接失败，仅在原员工的弹窗重开时看到，�
   await page.locator('.row[data-emp="甲"]').click()
   await menu.click()
   await expect(page.locator('.brain-pop')).toContainText('无法连接 Antigravity')
+  // 重试又失败：还是原来那家，按钮上不能留着「正在切到」
+  const now = (id: string) => page.evaluate(async (x) => (await window.crewdeck.runtime(x)).现在, id)
+  const cards = (id: string) => fs.existsSync(path.join(root, '员工', id, '交接')) ? fs.readdirSync(path.join(root, '员工', id, '交接')).length : 0
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(menu).toContainText('正在切到')
+  await expect(menu).not.toContainText('正在切到', BRAIN_UP)
+  expect([await now('甲'), cards('甲')]).toEqual(['codex', 0])
+  await menu.click()
+  await expect(page.locator('.brain-pop')).toContainText('无法连接 Antigravity')
   fs.unlinkSync(flag)
   await page.getByRole('button', { name: '重试' }).click()
+  await expect.poll(() => now('甲'), BRAIN_UP).toBe('agy')
+  await expect(menu).not.toContainText('正在切到')
   await expect(menu).toContainText('Antigravity')
+  expect([cards('甲'), await now('乙'), cards('乙')]).toEqual([1, 'codex', 0])
+})
+
+test('#156 动-01.4 Claude 的列表还在更新就按了切换：先收起，问完发现选的已下架就不换，话留着；重选有的才换', async () => {
+  const wait = path.join(tmp('wait'), '等'), list = path.join(tmp('list'), 'models.json')
+  const model = (value: string) => ({ value, resolvedModel: 'claude-' + value + '-4-8', displayName: value, supportedEffortLevels: ['low', 'high'] })
+  fs.writeFileSync(list, JSON.stringify([model('opus'), model('sonnet')]))
+  const { page, menu, pop, input, button } = await start({ CREWDECK_BRAIN_CLAUDE: FAKE_CLAUDE, FAKE_CLAUDE_MODELS_FILE: list, FAKE_CLAUDE_LIST_WAIT: wait })
+  const now = () => page.evaluate(async () => (await window.crewdeck.runtime('演练员工')).现在)
+  const select = pop.getByLabel('切换模型')
+  await button('换成 Claude Code').click()
+  await expect(select.locator('option[value="opus"]')).toHaveCount(1)
+  await expect(pop).not.toContainText('正在更新模型')
+  await page.keyboard.press('Escape')
+  fs.writeFileSync(wait, '')
+  fs.writeFileSync(list, JSON.stringify([model('sonnet')]))
+  await menu.click()
+  await button('换成 Claude Code').click()
+  await select.selectOption('opus')
+  await button('切换到 Claude Code').click()
+  await expect(pop).toBeHidden({ timeout: 500 })
+  await input.fill('换的时候说的')
+  await input.press('Enter')
+  await page.waitForTimeout(1500)
+  await expect(menu).toContainText('正在切到')
+  fs.rmSync(wait)
+  await expect(menu).not.toContainText('正在切到', BRAIN_UP)
+  expect(await now()).toBe('codex')
+  await expect(page.getByLabel('待发消息')).toContainText('还没发')
+  await expect(page.locator('.handoff-card')).toHaveCount(0)
+  await menu.click()
+  await expect(pop).toContainText('已经不在列表里')
+  await select.selectOption('sonnet')
+  await button('切换到 Claude Code').click()
+  await expect.poll(now, BRAIN_UP).toBe('claude')
+  await expect(page.locator('.handoff-card')).toHaveCount(1)
 })
 
 test('第三方提醒和档位提示同处可见，按钮不移动', async () => {
@@ -328,9 +385,10 @@ test('第三方提醒和档位提示同处可见，按钮不移动', async () =>
 })
 
 test('连接迟迟不回，取消立即释放员工且不提交', async () => {
-  const { page, button, pop, input } = await start({ FAKE_DSH_NEW_DELAY: '8000' })
+  const { page, button, pop, input, menu } = await start({ FAKE_DSH_NEW_DELAY: '8000' })
   await button('换成 DeepSeek Harness').click()
   await button('切换到 DeepSeek').click()
+  await menu.click()
   await expect(button('正在连接…')).toBeDisabled()
   await button('取消').click()
   await expect(pop).toBeHidden({ timeout: 1500 })
@@ -354,4 +412,77 @@ test('员工存过的官方模型下架后必须重选，不清空设置，兼�
   await expect(pop.getByLabel('切换思考等级')).toHaveValue('high')
   await button('取消').click()
   expect(fs.readFileSync(file, 'utf8')).toBe(original)
+})
+
+/** 一起来就不出声的 Claude：「不回」这个文件在时谁都等不到它。 */
+function deafClaude() {
+  const dir = tmp('deaf'), hang = path.join(dir, '不回'), file = path.join(dir, 'claude.mjs')
+  fs.writeFileSync(hang, '')
+  fs.writeFileSync(file, `#!/usr/bin/env node\nimport fs from 'node:fs'\nwhile (fs.existsSync(${JSON.stringify(hang)})) await new Promise(r => setTimeout(r, 50))\nawait import(${JSON.stringify(FAKE_CLAUDE)})\n`, { mode: 0o755 })
+  return { hang, file }
+}
+const saved = { codex: { 模型: [{ id: 'gpt-fake-big', 名字: 'Fake Big', 思考: ['low', 'high'], 默认: true }] },
+  dsh: { 模型: [{ id: 'deepseek-flash', 名字: 'DeepSeek V4.1 Flash', 思考: ['low', 'high'], 默认: true }] } }
+async function stuck(env: Record<string, string> = {}) {
+  const root = tmp('employees'), state = tmp('state'), claude = deafClaude()
+  seedEmployee(root, '甲', config({ 名字: '甲', 主脑: 'claude', 能换成: ['codex', 'dsh', 'agy'] }), '临时员工')
+  acceptGuard({ root, state }, '甲')
+  fs.writeFileSync(path.join(state, '大脑可选模型.json'), JSON.stringify(saved))
+  app = await launch({ root, state, env: { CREWDECK_BRAIN_CLAUDE: claude.file, ...env } })
+  const { page } = app
+  const menu = page.locator('.comp .brain'), pop = page.locator('.brain-pop'), input = page.getByLabel('输入框')
+  await page.locator('.row[data-emp="甲"]').click()
+  await menu.click()
+  return { ...claude, page, menu, pop, input, button: (name: string) => pop.getByRole('button', { name, exact: true }) }
+}
+
+test('动-01 Claude 一直没连上：打开就能点别家、马上能按切换、按下就收起，这时发的话换好自动发给 Codex', async () => {
+  const { page, menu, pop, input, button } = await stuck({ FAKE_CODEX_ACCOUNT_DELAY: '1500' })
+  await expect(button('换成 Codex')).toBeEnabled({ timeout: 1000 })
+  await button('换成 Codex').click()
+  await expect(button('切换到 Codex')).toBeEnabled({ timeout: 1000 })
+  await button('切换到 Codex').click()
+  await expect(pop).toBeHidden({ timeout: 500 })
+  await expect(menu).toContainText('正在切到 Codex')
+  await expect(input).toBeFocused()
+  await page.keyboard.type('换的时候说一句')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.say').last()).toContainText('收到：换的时候说一句', { timeout: 10_000 })
+  await expect(menu).toContainText('Codex')
+  await expect(menu).not.toContainText('正在切到')
+  await expect(page.locator('.handoff-card')).toHaveCount(1)
+})
+
+test('动-01.3a 收起后点开能取消：还是 Claude，它好了照样说话', async () => {
+  const { page, hang, menu, pop, input, button } = await stuck({ FAKE_CODEX_ACCOUNT_DELAY: '60000' })
+  await button('换成 Codex').click()
+  await button('切换到 Codex').click()
+  await expect(pop).toBeHidden({ timeout: 500 })
+  await menu.click()
+  await button('取消').click()
+  await expect(pop).toBeHidden()
+  await expect(menu).not.toContainText('正在切到')
+  fs.rmSync(hang)
+  await input.fill('取消以后说一句')
+  await input.press('Enter')
+  await expect(page.locator('.say').last()).toContainText('取消以后说一句', BRAIN_UP)
+  await expect(page.locator('.handoff-card')).toHaveCount(0)
+})
+
+test('留-02 存着的列表里默认是官方、连上才知道默认是单独收费的：不换，点开先看到提醒，再按才换', async () => {
+  const file = path.join(tmp('default'), 'default.json')
+  fs.writeFileSync(file, JSON.stringify({ provider: 'baiduqianfan', model: 'deepseek-v4.1-flash-1017', reasoningEffort: 'medium' }))
+  const { page, menu, pop, button } = await stuck({ FAKE_DSH_DEFAULT_FILE: file, FAKE_DSH_NEW_DELAY: '700' })
+  await button('换成 DeepSeek Harness').click()
+  await button('切换到 DeepSeek').click()
+  await expect(menu).toContainText('未切换，仍用 Claude Code', BRAIN_UP)
+  await expect(page.locator('.handoff-card')).toHaveCount(0)
+  await menu.click()
+  await expect(pop).toContainText('单独收费')
+  await button('重试').click()
+  await expect(pop).toContainText('单独计费', BRAIN_UP)
+  await expect(button('切换到 DeepSeek')).toBeEnabled(BRAIN_UP)
+  await button('切换到 DeepSeek').click()
+  await expect(page.locator('.handoff-card')).toHaveCount(1, BRAIN_UP)
+  await expect(menu).toContainText('千帆')
 })

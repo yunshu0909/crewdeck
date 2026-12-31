@@ -4,7 +4,7 @@ import { candidate, fit, own, reconcile, type Draft } from './brainChoice'
 
 export const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-/** 预览只用于展示，最后一次核实成功之前不能提交。 */
+/** 有存着的列表就能提交，后台接着更新；换的时候主进程会照实再核一次模型和收费（#156）。 */
 export function useBrainDraft(employee: string, open: boolean) {
   const [draft, setDraft] = useState<Draft>()
   const cache = useRef(new Map<BrainId, SwitchOptions>())
@@ -20,12 +20,12 @@ export function useBrainDraft(employee: string, open: boolean) {
     if (!to) return setDraft(undefined)
     const cached = cache.current.get(to)
     const initial = keep ?? (cached && reconcile(to, cached)) ?? { to, models: [], setting: {}, model: '', effort: '' }
-    setDraft({ ...initial, checking: true, retrySwitch: false, error: undefined, guidance: false })
+    setDraft({ ...initial, checking: true, early: !keep && !!cached, retrySwitch: false, error: undefined, guidance: false })
     if (!keep) {
       void window.crewdeck.switchPreview(employee, to).then(options => {
         if (request.current !== seq) return
         const preview = cached ? { ...cached, setting: options.setting } : options
-        setDraft(old => old?.edited ? old : { ...reconcile(to, preview), checking: true })
+        setDraft(old => old?.edited ? old : { ...reconcile(to, preview), checking: true, early: !!preview.models.length })
       }, () => undefined)
     }
     void window.crewdeck.switchOptions(employee, to, keep?.model).then(options => {
@@ -45,7 +45,8 @@ export function useBrainDraft(employee: string, open: boolean) {
   }
 
   function changeModel(d: Draft, model: string) {
-    const next = { ...d, edited: true, model, retrySwitch: false }
+    // 「已经不在列表里，请重选」：重选了就能直接切，不用先点重试
+    const next = { ...d, edited: true, model, retrySwitch: false, error: d.error?.includes('请重选') ? undefined : d.error }
     const m = candidate(next)
     const fitted = fit(m, d.effort, d.versions)
     const updated = { ...next, effort: model === own && !m ? '' : fitted.effort, note: fitted.note }

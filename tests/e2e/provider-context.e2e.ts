@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { confirmBrainSwitch, REPO, launch, tmp } from './helpers'
+import { BRAIN_UP, confirmBrainSwitch, REPO, launch, tmp } from './helpers'
 
 // P3：同一次运行里连发两条，必须复用同一段第三方会话；不能每条消息都新起一个进程。
 const FAKE_PROVIDER = path.join(REPO, 'tests', 'fakes', 'fake-claude-provider.mjs')
@@ -199,6 +199,7 @@ async function verifying(scenario: { delay?: number; silent?: boolean; model?: s
     await page.getByLabel('切换思考等级').selectOption({ label: '最高' })
     await page.locator('.brain-pop').getByRole('button', { name: /^切换到 / }).click()
     await page.locator('.brain-pop').waitFor({ state: 'hidden' })
+    await expect(brain).not.toContainText('正在切到', BRAIN_UP)
     return { ...L, input, events, send, configure, changeEffort }
   } catch (err) {
     await L.app.close()
@@ -347,5 +348,35 @@ test('从 Codex 切到第三方 Claude，压缩交接时不能换 Key，交接�
   } finally {
     fs.rmSync(wait, { force: true })
     await L.app.close().catch(() => undefined)
+  }
+})
+
+test('#156 动-01.4 切到单独收费的模型时发的话，换好自动发给它；换回官方也一样', async () => {
+  const L = await launch({ env: { CREWDECK_BRAIN_CLAUDE: FAKE_PROVIDER, FAKE_CLAUDE_LOGIN: 'none', FAKE_CODEX_ACCOUNT_DELAY: '1500' } })
+  const { page } = L
+  const brain = page.locator('.comp .brain'), pop = page.locator('.brain-pop'), input = page.getByLabel('输入框')
+  try {
+    await page.evaluate(() => window.crewdeck.providerSetKey('deepseek', 'sk-' + crypto.randomUUID()))
+    await expect.poll(async () => (await page.evaluate(() => window.crewdeck.providerList())).retesting.length, { timeout: 20000 }).toBe(0)
+    await page.getByRole('button', { name: '建演练员工' }).click()
+    const change = async (name: string, model: string, text: string) => {
+      await brain.click()
+      await pop.getByRole('button', { name: '换成 ' + name }).click()
+      await page.getByLabel('切换模型').selectOption(model)
+      await pop.getByRole('button', { name: /^切换到 / }).click()
+      await expect(pop).toHaveCount(0)
+      // 不等画面，跟按切换同一刻发出去：换得再快也算「换的时候发的」
+      await input.fill(text)
+      await input.press('Enter')
+    }
+    await change('Claude Code', 'deepseek/deepseek-flash', '发给收费的那家')
+    await expect(page.locator('.say').last()).toContainText('收到', BRAIN_UP)
+    await expect(page.locator('.me').last()).toHaveText('发给收费的那家')
+    await expect(page.getByLabel('待发消息')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(async () => (await window.crewdeck.runtime('演练员工')).状态)).toBe('空闲')
+    await change('Codex', '$default', '换回来再说一句')
+    await expect(page.locator('.say').last()).toContainText('换回来再说一句', BRAIN_UP)
+  } finally {
+    await L.app.close()
   }
 })

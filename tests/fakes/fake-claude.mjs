@@ -138,7 +138,7 @@ function finish(subtype = 'success') {
   out({ type: 'result', subtype, is_error: subtype !== 'success', session_id: session, result: '' })
   current = null
 }
-function ask(tool, input, onAnswer) {
+function ask(tool, input, onAnswer, why = {}) {
   const tid = `toolu_${crypto.randomUUID().slice(0, 8)}`
   const rid = crypto.randomUUID()
   out({ type: 'assistant', session_id: session, message: { id: msgId(), role: 'assistant', content: [{ type: 'tool_use', id: tid, name: tool, input }] } })
@@ -156,6 +156,7 @@ function ask(tool, input, onAnswer) {
       input,
       tool_use_id: tid,
       description: input.description ?? '',
+      ...why,
       permission_suggestions: [{ type: 'addRules', rules: [{ toolName: tool }], behavior: 'allow', destination: 'localSettings' }]
     }
   })
@@ -383,6 +384,21 @@ function runTurn(text) {
     }, 300)
     return
   }
+  // 真 Claude Code 2.1.354 权限全开时仍会拦的几种（理由照它的原文）
+  const blocked = {
+    拦下没看懂: "Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal. Read the command, and don't go ahead if you can't tell what it does.",
+    拦下要删: 'Dangerous rm operation detected: the target is the output of a command substitution (`$(...)` or backticks) and cannot be checked before the command runs. This requires explicit approval and cannot be auto-allowed by permission rules.',
+    拦下没查全: 'This command could not be fully checked for dangerous rm operations: not all of its nested commands or function substitutions could be analyzed',
+    拦下别的: 'Some other check asked for a person.',
+    拦下长的: `Some other check stopped at /tmp/${'a'.repeat(155)}.txt. ${'It explains the check. '.repeat(20)}LAST-WARNING`
+  }[text.match(/拦下(没看懂|没查全|要删|别的|长的)/)?.[0]]
+  if (blocked) {
+    ask('Bash', { command: text.includes('拦下要删') ? 'rm -r "$(cat dir.txt)"' : 'echo 1; echo 2', description: '改小毛病' }, (r, tid) => {
+      toolResult(tid, r.behavior === 'allow' ? '1' : 'denied', r.behavior !== 'allow')
+      speak('好。', () => finish())
+    }, { decision_reason: blocked, decision_reason_type: 'safetyCheck', classifier_approvable: false })
+    return
+  }
   if (text.includes('后台')) {
     ask('Bash', { command: 'sleep 100', description: '后台等着', run_in_background: true, dangerouslyDisableSandbox: true }, (r, tid) => {
       toolResult(tid, 'x', r.behavior !== 'allow')
@@ -446,7 +462,7 @@ function runTurn(text) {
 }
 
 let firstSettings = true
-readline.createInterface({ input: process.stdin }).on('line', (line) => {
+const rl = readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return
   let m
   try {
@@ -484,6 +500,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     const file = process.env.FAKE_CLAUDE_MODELS_FILE
     const models = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : FAKE_MODELS
     const response = process.env.FAKE_CLAUDE_NO_MODELS === '1' || (!file && process.env.FAKE_CLAUDE_LIST !== '1') ? { commands: [] } : { commands: [], models }
+    // FAKE_CLAUDE_LIST_WAIT：这个文件在时先不回列表（演「列表还在更新」），删掉就回当时的那份
+    const held = process.env.FAKE_CLAUDE_LIST_WAIT
+    if (held && fs.existsSync(held)) return void setTimeout(() => rl.emit('line', line), 50)
     out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response } })
     return
   }

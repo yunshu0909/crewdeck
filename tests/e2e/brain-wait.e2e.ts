@@ -239,6 +239,9 @@ async function startSwitch(page: Page, to: string, short: string) {
   await panel(page).getByRole('button', { name: `换成 ${to}` }).click()
   await page.getByLabel('切换模型', { exact: true }).selectOption('$default')
   await panel(page).getByRole('button', { name: `切换到 ${short}` }).click()
+  // 按下就收起（#156）；点开看进度
+  await expect(panel(page)).toHaveCount(0)
+  await brain(page).click()
 }
 
 for (const look of [

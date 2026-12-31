@@ -62,6 +62,9 @@ export function peerRule(ownerDir: string, access: PeerAccess = DEFAULT_PEER_ACC
     : '；不要改。')
 }
 
+/** 员工、分身和后台帮手共用。Claude Code 的防误删检查权限全开也会停下来问，看不懂的命令一律当可疑。 */
+export const PLAIN_COMMANDS = '命令拆开写：改内容、写脚本、跑检查各自一条，别揉成一大条；长脚本先用写入工具存好，再单独跑。只用 bash 和 zsh 都认的简单写法，不用 ${(f)…} 这类只有 zsh 认的。删东西单独一条，写完整路径，不拿变量或别的命令的输出拼要删的路径。这样大脑自带的防误删检查看得懂，不会为不删东西的命令停下来。真有删除或别的该问老板的照旧问，被拦下的删除不许换个写法躲开。'
+
 export function childInstructions(
   dir: string, uuid: string, mode: TaskMode, methods: readonly string[], methodDir = dir,
   fixed?: { brief?: string; continuing: boolean; access?: PeerAccess }
@@ -74,6 +77,7 @@ export function childInstructions(
   return [
     '你是 Crewdeck 的独立子活，只领本件交代和原会话的业务续话。',
     'API 密钥只用 $变量名，不许打印密钥、贴进回复或写进文件。缺密钥时请主员工在对话里发起存一把密钥，只交名称和变量名。',
+    `${PLAIN_COMMANDS}后台没人能点确认，要确认的命令会被直接拒绝：交代许做、不删东西、只是写得太绕的，拆简单再跑；要删东西、另要授权或原因不明的，写清要做什么、为什么，交回主员工决定。`,
     '后台帮手不能改员工的记忆/长期要记的.md。',
     peerRule(methodDir, mode === '只读' ? { ...access, 能改: false } : access),
     mode === '只读' ? '在原工作目录做只读查询。除了结案文件，不修改文件。' : '在原工作目录只改交代允许的范围。',

@@ -1,7 +1,7 @@
 import { KeyCard } from './components/KeyCard'
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BRAIN_IDS, BRAIN_NAMES, type CloneCloseResult, type DraftSummary, type EmployeeDetail, type EmployeeSummary, type LogEntry, type Live, type Runtime, type TextResult, type UnseenState } from '../shared/types'
-import type { Transfer } from './components/brainChoice'
+import { externalOf, type Transfer } from './components/brainChoice'
 import { BrainLine } from './components/BrainLine'
 import { Profile } from './components/Profile'
 import { FileCard, type CardView } from './components/FileCard'
@@ -212,7 +212,7 @@ export function App() {
       (d) => { if (selNow.current === sel) setDetail((old) => keepEarlier(old, d)) },
       (e) => { if (selNow.current === sel) setError(errText(e)) }
     )
-    api.runtime(sel).then((r) => setRuntimes((m) => ({ ...m, [sel]: r })), () => undefined)
+    for (const now of [true, false]) api.runtime(sel, now).then((r) => setRuntimes((m) => now && m[sel] ? m : { ...m, [sel]: r }), () => undefined) // 先画出来，再等大脑起来
   }, [sel, emps, notice])
 
   // 「手上的活」只在换员工时取一次，之后靠主进程推的变化；不跟着侧栏状态刷新反复读盘。
@@ -1012,7 +1012,7 @@ export function App() {
                           update('connecting')
                           try {
                             await pendingBrainSettings.current.get(id)
-                            const result = await api.switchBrain(id, draft.to, setting, request)
+                            const result = await api.switchBrain(id, draft.to, setting, request, externalOf(draft) ?? '')
                             if (result === 'cancelled') return update('cancelled')
                           } catch (e) {
                             return update('failed', errText(e))

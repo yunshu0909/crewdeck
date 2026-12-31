@@ -605,7 +605,8 @@ export interface CrewdeckApi {
   readText(href: string, id?: string, from?: string, exact?: boolean): Promise<TextResult>
   /** 文件卡真把这一版摆上了：在员工对话里记一笔（指纹 + 文件改于；同一份同一版不重复）。 */
   noteOpened(id: string, file: string, 指纹: string, 改于: string): Promise<void>
-  runtime(id: string): Promise<Runtime>
+  /** now：手上有什么先给什么，不等大脑起来（面板先画出来用）。 */
+  runtime(id: string, now?: boolean): Promise<Runtime>
   /** 打开大脑面板时：让现在的大脑重新问一次能选的模型，问完给最新的。 */
   refreshModels(id: string): Promise<Runtime>
   /** 这位员工（含分身）手上的后台活：对话页输入框上方那块托盘。 */
@@ -621,7 +622,7 @@ export interface CrewdeckApi {
   stop(id: string, 留?: boolean): Promise<void>
   switchPreview(id: string, to: BrainId): Promise<SwitchOptions>
   switchOptions(id: string, to: BrainId, model?: string): Promise<SwitchOptions>
-  switchBrain(id: string, to: BrainId, setting?: SwitchOptions['setting'], request?: string): Promise<'cancelled' | void>
+  switchBrain(id: string, to: BrainId, setting?: SwitchOptions['setting'], request?: string, shown?: string): Promise<'cancelled' | void>
   cancelConnection(id: string, request: string): Promise<boolean>
   /** 同一个员工原地新开一段对话；发第一句之前能撤回。 */
   newChat(id: string): Promise<void>

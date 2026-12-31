@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AskDetail, AskAnswer, Brain, BrainEvent } from '../../src/main/brains/types'
+import { askReason } from '../../src/main/brains/claude-ask-reason'
 import { appendEntry, readLog } from '../../src/main/conversation/log'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { Relay, type LiveEvent } from '../../src/main/relay'
@@ -71,6 +72,19 @@ describe('保密题答完，员工接着干：每个出口都遮，照常能答�
     const all = () => fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, String(f))).filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f, 'utf8')).join('\n')
     return { dir, live, answers, sent, card, all, on: (e: BrainEvent) => on(e), relay }
   }
+
+  it.each([['连着空格', 'Syn  thetic 77Pin'], ['跨第 300 字', 'Zq7'.repeat(11)]])('确认卡上官方的长理由（%s）：界面、对话、内部轮存档都不留半截', async (_name, secret) => {
+    const s = await asked(secret)
+    const token = `sk-ant-${'Ab3'.repeat(12)}`
+    const ask = { 种类: '命令' as const, 命令: 'ls', 可允许: true, ...askReason(`${'x'.repeat(280)} ${secret} password="${token}" 结尾`) }
+    s.on({ t: 'ask', key: 'k9', turnId: 't1', ask })
+    const inner = s.relay as unknown as { rt: Map<string, unknown>; archiveInternal(r: unknown, k: string, v: unknown): void }
+    inner.archiveInternal(inner.rt.get('甲'), 'ask', { ask })
+    const shown = s.live.flatMap((e) => e.t === 'entry' && e.entry.类 === '确认' ? [e.entry.内容 as Record<string, unknown>] : []).at(-1)!
+    expect(shown).toMatchObject({ 状态: '等你', 卡: expect.stringMatching(/^[0-9a-f-]{36}$/), 问你的原因: expect.stringMatching(/［已打码］.*结尾$/) })
+    const everywhere = JSON.stringify(s.live) + JSON.stringify(readLog(s.dir).entries) + s.all()
+    for (const part of [secret.slice(0, 10), token.slice(0, 14)]) expect(everywhere).not.toContain(part)
+  })
 
   it.each(['蓝鲸', 'K9x', 'Synthetic77'])('%s：进度、工作记录、边干边问的题面选项说明，都没有原字', async (secret) => {
     const s = await asked(secret)

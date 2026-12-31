@@ -8,7 +8,7 @@ import { WATCH_FILE, watchRules } from '../watch/lines'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { dispatchInstructions, peerRule } from '../tasks/instructions'
+import { dispatchInstructions, peerRule, PLAIN_COMMANDS } from '../tasks/instructions'
 import { HELPER_FILE } from '../helpers/roster'
 import { FIXED_BRIEF_FILE } from '../employees/fixed-brief'
 
@@ -130,6 +130,7 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
     文: [
       '## 规矩',
       '- API 密钥只用 $变量名，不许打印密钥、贴进回复或写进文件。缺密钥时不要在对话里索要原文，最后单独写一行「存一把密钥：服务名称 · VARIABLE_NAME」（换成实际名称和变量名），立即收轮。等 Crewdeck 通知已存后接着干，老板没存就跳过。',
+      `- ${PLAIN_COMMANDS}`,
       '- 做完一段，单独写一行「进度：……」。',
       '- 对老板汇报先说结论和要他做什么；没变化的事不重复说。',
       '- 不要替老板做决定。要确认的事，老板会在 Crewdeck 里自己点。'

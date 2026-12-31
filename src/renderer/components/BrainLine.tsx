@@ -63,7 +63,6 @@ interface Props {
 function useTransfer(props: Props) {
   const { transfer, open, employee } = props
   const { draft, setDraft, load, changeModel } = useBrainDraft(employee, open)
-  const focus = useRef<HTMLTextAreaElement | null>(null)
   const phase = transfer?.phase
   const active = phase === 'connecting' || phase === 'handover' || phase === 'done'
   const close = useRef(props.onOpen)
@@ -72,7 +71,6 @@ function useTransfer(props: Props) {
   dismiss.current = props.dismiss
 
   useEffect(() => {
-    if (!open) focus.current = null
     if (!transfer || (phase === 'failed' && !open) || phase === 'connecting' || phase === 'handover') return
     if (phase === 'failed') {
       setDraft({ ...transfer.draft, edited: true, error: transfer.error, retrySwitch: transfer.retry })
@@ -86,17 +84,15 @@ function useTransfer(props: Props) {
     const timer = setTimeout(() => {
       dismiss.current()
       close.current(false)
-      const input = focus.current
-      if (input?.isConnected && (document.activeElement === document.body || document.activeElement?.closest('.brain-wrap'))) {
-        input.focus({ preventScroll: true })
-      }
     }, phase === 'done' ? 450 : 0)
     return () => clearTimeout(timer)
   }, [open, transfer, phase, setDraft])
 
   function submit(d: Draft) {
-    focus.current = document.querySelector<HTMLTextAreaElement>('.comp textarea')
-    void props.onSwitch(d, settingFor(d), crypto.randomUUID())
+    void props.onSwitch({ ...d, checking: false }, settingFor(d), crypto.randomUUID())
+    // 按下就收起、光标回输入框；胶囊上写「正在切到」，点开能看进度、能取消
+    props.onOpen(false)
+    document.querySelector<HTMLTextAreaElement>('.comp textarea')?.focus({ preventScroll: true })
   }
   return { d: active ? transfer?.draft : draft, active, phase, submit, load, setDraft, changeModel }
 }
@@ -384,7 +380,7 @@ export function BrainLine(props: Props) {
               } else props.onOpen(false)
             }}>{phase === 'handover' || phase === 'done' ? '收起' : '取消'}</button>}
             <button type="button" className={'btn pri' + (d ? '' : ' small')} onClick={confirm}
-              disabled={busy || active || !!(d && (blocked || d.checking || (!error && (!d.model || !list.length))))}>
+              disabled={busy || active || !!(d && (blocked || (d.checking && !d.early) || (!error && (!d.model || !list.length))))}>
               {action}
             </button>
           </div>

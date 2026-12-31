@@ -244,7 +244,7 @@ export class SendQueue {
   }
 
   /** 你点了「发出」：照你现在选的模型发，把接收方改成现在的。 */
-  retarget(item: QueueItem, 接收方: string): void {
+  retarget(item: QueueItem, 接收方?: string): void {
     this.replace(item, { 接收方, 续接: undefined })
   }
 

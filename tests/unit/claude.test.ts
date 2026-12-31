@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import { ClaudeBrain } from '../../src/main/brains/claude'
+import { askReason } from '../../src/main/brains/claude-ask-reason'
 import { forgetLogin } from '../../src/main/brains/wait'
 import type { BrainEvent } from '../../src/main/brains/types'
 import { fakeEnv, until } from './brain-helpers'
@@ -235,6 +236,40 @@ describe('Claude Code 首审补的', () => {
     await brain!.send('后台')
     await until(() => asks(events).length === 1)
     expect(asks(events)[0]!.ask.额外权限).toMatch(/脱离沙箱.*后台跑/)
+  })
+
+  it.each([
+    ['拦下没看懂', /没能看懂整条命令.*排除不了误删/],
+    ['拦下没查全', /没能看懂整条命令.*排除不了误删/],
+    ['拦下要删', /有删除动作.*怕删错/],
+    ['拦下别的', /原话：Some other check asked for a person\./]
+  ])('权限全开仍被官方拦下（%s）：卡上写清为什么问，员工写的用途分开留着，仍由老板点', async (say, why) => {
+    const { f, events } = await boot()
+    await brain!.send(say)
+    await until(() => asks(events).length === 1)
+    expect(asks(events)[0]!.ask).toMatchObject({ 种类: '命令', 理由: '改小毛病', 问你的原因: expect.stringMatching(why), 可允许: true })
+    expect(f.read().some((l) => l.类 === '回卡')).toBe(false)
+    brain!.answer(asks(events)[0]!.key, { 允许: false })
+    await until(() => ends(events).length === 1)
+  })
+
+  it('官方理由：查明有删除才说删除，没查成的说排除不了，别的原样照抄、一个字不少', () => {
+    const why = (s: unknown) => askReason(s).问你的原因
+    for (const s of ['Dangerous rm operation on drive root: /', 'Dangerous rmdir operation on mounted drive path: /x', 'Dangerous rm operation detected: the target cannot be checked before the command runs.'])
+      expect(why(s)).toMatch(/有删除动作/)
+    for (const s of ['This command could not be checked for dangerous rm operations: the shell may read it differently than it was parsed',
+      'This command passes a shell -c script that runs rm, and Claude Code could not check the script for dangerous removals. Approve only if you have read the script.'])
+      expect(why(s)).toMatch(/排除不了误删/)
+    const other = `The dangerous rm check is off.  ${'长'.repeat(400)}\n结尾`
+    expect(why(other)).toContain(other)
+    expect([why(undefined), why(' '), why(3)]).toEqual([undefined, undefined, undefined])
+  })
+
+  it('官方没给理由的卡不多编一句', async () => {
+    const { events } = await boot()
+    await brain!.send('越界')
+    await until(() => asks(events).length === 1)
+    expect(asks(events)[0]!.ask).not.toHaveProperty('问你的原因')
   })
 
   it('C19 额度用完时它合成的报错不当员工说的话', async () => {

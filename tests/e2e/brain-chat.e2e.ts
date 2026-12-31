@@ -126,6 +126,8 @@ test('查不到额度不猜，连接失败收起仍有提示，附件草稿保�
   await expect(go).toBeEnabled()
   fs.writeFileSync(flag, '1')
   await go.click()
+  await expect(menu).toContainText('未切换，仍用 Codex')
+  await menu.click()
   await expect(pop).toContainText('无法连接')
   await page.keyboard.press('Escape')
   await expect(menu).toContainText('未切换，仍用 Codex')

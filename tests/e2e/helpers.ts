@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 
 export const REPO = fileURLToPath(new URL('../..', import.meta.url))
 export const MAIN = path.join(REPO, 'out', 'main', 'index.js')
@@ -130,6 +130,8 @@ export async function confirmBrainSwitch(page: Page, model = '$default'): Promis
   await page.getByLabel('切换模型', { exact: true }).selectOption(model)
   await page.locator('.brain-pop').getByRole('button', { name: /^切换到 / }).click()
   await page.locator('.brain-pop').waitFor({ state: 'hidden' })
+  // 按下就收起了：等胶囊不再写「正在切到」才算换完
+  await expect(page.locator('.comp .brain')).not.toContainText('正在切到', BRAIN_UP)
 }
 
 /** 弹窗收起了详情，保留对实际程序、计费、模型和等级的核对。 */

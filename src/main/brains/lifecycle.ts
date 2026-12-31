@@ -67,6 +67,15 @@ export function signalZCode(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
 }
 
 // 取消只打断候选连接的等待。由 switchBrain 的 finally 关闭候选，旧大脑继续工作。
+/** 原来的取消之外，再加一个最多等多久。 */
+export const capped = (signal: AbortSignal, ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)])
+
+/** 换大脑时，旧的那家最多用这么久写交接，写不完由新的那家写（规-02）。 */
+export const OLD_WRITER = { ms: 30000 }
+
+/** 换大脑时，等新的那家开空会话、报模型列表最多这么久。 */
+export const LIST_WAIT = { ms: 25000 }
+
 export async function waitConnection<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return pending
   let abort: () => void

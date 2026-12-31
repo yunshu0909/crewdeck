@@ -544,7 +544,7 @@ function start(keys: ApiKeys): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices,
+  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices, claudeListed: () => claudeModels.listed(),
     makeDaily: (id, b) => makeBrain(id, b, undefined, undefined, undefined, true) })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
   scrubHooks.f = relay.scrubFor.bind(relay)
@@ -882,8 +882,8 @@ function start(keys: ApiKeys): void {
   handle('crewdeck:progress', id => trayFor(String(id)))
   handle('crewdeck:daily', (id, enabled, all) => relay.daily.profile(String(id), clock(), enabled, all === true))
   handle('crewdeck:daily-report', (id, day) => relay.daily.read(String(id), String(day)))
-  const runtimeOf = async (id: unknown) => {
-    const info = relay.info(String(id)) ?? (await relay.prepare(String(id)))
+  const runtimeOf = async (id: unknown, now?: unknown) => { // now：先画面板，不等大脑起来（#156）
+    const info = relay.info(String(id)) ?? (now === true ? undefined : await relay.prepare(String(id)))
     let eff: ReturnType<Relay['effective']> | undefined
     let chosen: BrainSetting = {}
     try {
@@ -952,14 +952,14 @@ function start(keys: ApiKeys): void {
     current.controller.abort()
     return true
   })
-  handle('crewdeck:switch', async (id, to, draft, request) => {
+  handle('crewdeck:switch', async (id, to, draft, request, shown) => {
     const employee = String(id)
     if (draft !== undefined && (!draft || typeof draft !== 'object' || Array.isArray(draft))) throw new Error('请先选好模型')
     const selected = draft as Record<string, unknown> | undefined
     if (selected && (['模型', '思考'].some((key) => selected[key] !== undefined && typeof selected[key] !== 'string'))) throw new Error('模型或思考等级格式不对')
     if (connections.has(employee)) throw new Error('正在换大脑')
     const connection = typeof request === 'string' ? {
-      request, controller: new AbortController(),
+      request, controller: new AbortController(), shown: typeof shown === 'string' ? shown : undefined,
       handover(路线?: SwitchRoute) { // #118：connecting 只报走哪条路，交接阶段起就不能再取消
         if (路线?.阶段 !== 'connecting') connections.delete(employee)
         send({ t: 'handover', 员工: employee, request, ...(路线 ? { 路线 } : {}) })

@@ -52,6 +52,8 @@ export interface AskDetail {
   命令?: string
   目录?: string
   理由?: string
+  /** 大脑自己的安全检查为什么停下来问（「理由」是员工写的用途，两样分开）。 */
+  问你的原因?: string
   /** 要访问的网络地址（它申请联网时）。 */
   网络?: string
   /** 它顺带要的额外权限（原样列出）。 */

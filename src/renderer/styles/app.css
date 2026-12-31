@@ -241,7 +241,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-
 .card-ask .h .meta { font-weight: 400; color: var(--text3); font-size: 12px; }
 .card-ask .b { padding: 8px 14px; display: flex; flex-direction: column; gap: 6px; user-select: text; }
 .card-ask .cmd { margin: 0; font-family: var(--mono); font-size: 12.5px; background: var(--bubble); padding: 6px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; }
-.card-ask .k { color: var(--text2); font-size: 13px; }
+.card-ask .k { color: var(--text2); font-size: 13px; overflow-wrap: anywhere; }
+/* 六行半：露出半行，看得出下面还有 */
+.card-ask .why { max-height: 130px; overflow: auto; }
 .card-ask .f { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 14px 12px; }
 .card-ask .f .btn { min-width: 96px; }
 .card-ask .q { display: flex; flex-direction: column; gap: 6px; }

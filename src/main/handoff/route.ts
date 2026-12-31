@@ -1,7 +1,7 @@
 import { BRAIN_NAMES, type BrainId, type SwitchRoute } from '../../shared/types'
 import type { BrainSetting } from '../employees/brain-settings'
 import { parsePick } from '../provider/guard'
-import { waitConnection, withTimeout } from '../brains/lifecycle'
+import { LIST_WAIT, waitConnection, withTimeout } from '../brains/lifecycle'
 import type { Brain, BrainInfo } from '../brains/types'
 import { noteLoginStatus } from '../brains/login-status'
 import { setReady } from '../brains/wait'
@@ -59,6 +59,34 @@ export function previewExternal(employee: string, target: BrainId, pick: BrainSe
   return externalModel(target, pick, known)
 }
 
+/**
+ * 面板用存着的列表就能按切换，所以换之前照刚问到的再核一遍（#156）。对不上就抛错，什么都不变。
+ * shown：面板上写着要单独收费的那个，'' 是没写；不是从面板来的（undefined）只看选的模型还在不在。
+ * 返回要单独收费的那个，官方是 undefined。
+ */
+export function confirmSwitch(target: BrainId, model: string | undefined, external: string | undefined,
+  list: { models?: Array<{ id: string }>; read: boolean }, shown?: string): string | undefined {
+  if (shown !== undefined && (!list.read || !list.models?.length || external === 'dsh/未核实')) {
+    throw new Error(`没读到 ${BRAIN_NAMES[target]} 现在能选的模型，先没换，请重试`)
+  }
+  if (model && list.models?.length && !list.models.some((m) => m.id === model)) throw new Error('这个模型已经不在列表里，请重选')
+  if (external && external !== 'dsh/未核实' && shown !== undefined && external !== shown) {
+    throw new Error('这个模型由别家单独收费，刚才面板上没写明，先没换；看过提醒再按一次切换')
+  }
+  return external
+}
+
+/** 排队的话真要发给 DeepSeek 前：它实际用的那个（目录里标「确认」的）和排队时记的不是同一家，就先停住。返回实际发给谁。 */
+export function sameReceiver(queued: string | undefined, info?: BrainInfo): string {
+  const id = info?.可选模型?.find((m) => m.确认)?.id
+  const now = id?.includes('/') ? id : 'official'
+  if (queued && queued !== now) {
+    throw new Error(now === 'official' ? '这句排队时的模型和现在不一样；先停住，没把它发给别家'
+      : `现在会发给「${now}」，它由别家单独收费，排队时没写明；先停住，确认后点「发出去」`)
+  }
+  return now
+}
+
 /** 起候选大脑、查登录、DeepSeek/Antigravity 再开空会话拿目录。 */
 export async function openSwitchCandidate(candidate: Brain, cwd: string, signal?: AbortSignal): Promise<BrainInfo> {
   const target = candidate.id
@@ -68,7 +96,7 @@ export async function openSwitchCandidate(candidate: Brain, cwd: string, signal?
   let probeError: string | undefined
   if (candidate.probe) {
     try {
-      await withTimeout(waitConnection(candidate.probe(cwd), signal), 25000, '它没回话')
+      await withTimeout(waitConnection(candidate.probe(cwd), signal), LIST_WAIT.ms, '它没回话')
       setReady(candidate, 'session', true) // 空会话已开好，换过去后第一句不再画「准备对话」
       info = await waitConnection(candidate.open(), signal)
     } catch (err) {

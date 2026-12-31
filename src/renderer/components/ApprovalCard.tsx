@@ -10,6 +10,7 @@ export interface CardContent {
   命令?: string
   目录?: string
   理由?: string
+  问你的原因?: string
   网络?: string
   额外权限?: string
   可允许?: boolean
@@ -55,11 +56,12 @@ export function ApprovalCard(props: { seq?: number; c: CardContent; who: string;
             </div>
           ))}
         {c.种类 === '看不清' && <div>它要做一件 Crewdeck 看不清具体是什么的事，为安全起见只能拒绝。</div>}
+        {c.问你的原因 && <div className="k why">为什么问你：{c.问你的原因}</div>}
         {c.网络 && <div className="k">要联网：{c.网络}</div>}
         {c.额外权限 && <div className="k">另外要的权限：{c.额外权限}</div>}
         {c.目录 && <div className="k">在：{c.目录}</div>}
         {c.可允许 === false && <div className="k">它没有给「只这一次允许」的选项，为安全起见这里只能拒绝。</div>}
-        {c.理由 && <div className="k">为什么：{c.理由}</div>}
+        {c.理由 && <div className="k">{c.问你的原因 ? '它说要做的事' : '为什么'}：{c.理由}</div>}
         {err && <div className="bad-text">{err}</div>}
       </div>
       <div className="f">

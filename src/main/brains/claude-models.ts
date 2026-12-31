@@ -122,6 +122,8 @@ export class ClaudeModels {
   private asked?: { 列表: ClaudeChoice[]; 版本: Record<string, string> }
   private last?: { stamp?: string }
   private running?: Promise<void>
+  /** 最近一次问到了没有。 */
+  private ok = false
   private file: string
 
   constructor(
@@ -184,6 +186,7 @@ export class ClaudeModels {
         const raw = await askClaudeModels(program, this.opts.env ?? process.env, this.stateDir)
         this.last = { stamp }
         const got = parseClaudeModels(raw)
+        this.ok = !!got
         if (!got) return
         const changed = JSON.stringify(got) !== JSON.stringify(this.asked)
         this.asked = got
@@ -195,6 +198,12 @@ export class ClaudeModels {
       }
     })()
     return this.running
+  }
+
+  /** 换大脑前核模型用：正在问就等它问完，上次没问到就再问一次；返回列表是不是刚问到的。 */
+  async listed(): Promise<boolean> {
+    if (this.running || !this.ok) await this.refresh()
+    return this.ok
   }
 
   private save(raw: unknown): void {

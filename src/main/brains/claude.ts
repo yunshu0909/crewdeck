@@ -20,6 +20,7 @@ import type { ProviderStore, ProviderModelEntry } from '../provider/store'
 import { PickBlocked, ProviderSwitch, checkPick, parsePick } from '../provider/guard'
 import { settingsOverlay, thirdPartyEnv, markProviderManaged, resolveProviderLaunch } from '../provider/launch'
 import { ProviderRefused, ProviderVerificationError, modelMatches } from '../provider/verify'
+import { askReason } from './claude-ask-reason'
 
 // Claude Code 接头：原样起你电脑上的 `claude`，用它官方的自动化入口（stream-json，开发工具包走的同一条路）。
 // 权限全开（--permission-mode bypassPermissions，和你在终端里一样）：什么事要停下问你，由员工自己的说明和插件定。
@@ -883,7 +884,7 @@ export class ClaudeBrain implements Brain {
       const input = (req.input ?? {}) as Json
       const { ask, questions } = askOf(String(req.tool_name ?? ''), input, this.cwd)
       this.asks.set(rid, { requestId: rid, input, canAllow: ask.可允许 !== false, ...(questions ? { questions } : {}) })
-      this.emit({ t: 'ask', key: rid, turnId: this.turnId, ask })
+      this.emit({ t: 'ask', key: rid, turnId: this.turnId, ask: questions ? ask : { ...ask, ...askReason(req.decision_reason) } })
       return
     }
     if (type === 'result') {

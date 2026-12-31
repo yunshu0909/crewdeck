@@ -1,5 +1,5 @@
 import { connectivity, connectionError, WAIT_START } from './connectivity'
-import { startTime, waitConnection, waitGone, withTimeout } from './brains/lifecycle'
+import { capped, OLD_WRITER, startTime, waitGone, waitConnection, withTimeout } from './brains/lifecycle'
 import { Halted, orStopped, stopWaiting, type Waiting } from './brains/give-up'
 export { waitGone }
 import { chatQuota } from '../shared/chatQuota'
@@ -73,7 +73,7 @@ import { InternalWork } from './internal-work'
 import type { StuckReminder, TaskReport, TaskScheduler, TaskTurn } from './tasks/scheduler'
 import { forgetLogin, setReady, WAIT_FILE, WaitHub, WaitStats } from './brains/wait'
 import { BrainPids } from './brains/pids'
-import { externalModel, handoffWriters, noteCandidate, openSwitchCandidate, previewExternal, switchRoute } from './handoff/route'
+import { externalModel, handoffWriters, noteCandidate, openSwitchCandidate, previewExternal, confirmSwitch, sameReceiver, switchRoute } from './handoff/route'
 
 // 带话：你说一句 → 叫员工的大脑 → 把它说的、做的、要确认的原样记下、原样递给你。
 // 壳从不替你答；大脑断了就标「被打断」，不自动重跑。
@@ -149,7 +149,7 @@ interface Runtime extends Waiting {
   launchVersion?: string
   upgrade?: { kind: BrainId; retiringPid?: number; marker?: string }
   /** 正在起大脑（握手、查登录）：预启动和发话共用这一次，不重复起。 */
-  opening?: Promise<Brain>
+  opening?: Promise<Brain>; unreachable?: boolean // 现在这家最近一次没连上（换大脑时不找它写交接）；连上或换了别家就清掉
   turnOpen: boolean
   sending?: boolean
   queue?: SendQueue
@@ -183,7 +183,7 @@ interface Runtime extends Waiting {
   handoffPick?: BrainSetting
   handoffDraft?: { controller: AbortController; provider?: ProviderId }
   /** 正在换大脑：停下不管用、旧大脑的消息不收。 */
-  switching?: boolean
+  switching?: boolean; switchTo?: string // 正在换去的接收方：换的时候发的话，就是要发给它的
   /** 这次会话带了换大脑时写的交接，第一句发出去后清掉待交接。 */
   handoffSent?: boolean
   /** 开着的这个会话是哪一段对话的（新开对话的号）。发话前对一下，不是现在这段的就放下。 */
@@ -216,7 +216,7 @@ export class Relay {
   private refresh?: BrainRefresh
   private tasks?: TaskScheduler
   private usage?: UsageHooks
-  private claudeModels?: () => ClaudeChoices
+  private claudeModels?: () => ClaudeChoices; private claudeListed?: () => Promise<boolean>
   private waits: WaitHub
   readonly thinking = (id: string) => !!this.rt.get(id)?.turnOpen && this.waits.thinking(id)
   private pids: BrainPids
@@ -228,7 +228,8 @@ export class Relay {
     private place: Place,
     private make: MakeBrain,
     private emit: RelayEmit,
-    opts: { makeDaily?: MakeBrain; keys?: ApiKeys; stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh; tasks?: TaskScheduler; usage?: UsageHooks; /** Claude Code 报的模型列表（下架判断用）。 */ claudeModels?: () => ClaudeChoices } = {}
+    opts: { makeDaily?: MakeBrain; keys?: ApiKeys; stopTimeoutMs?: number; /** 把一个文件夹挪进废纸篓（真运行是系统废纸篓；测试给临时文件夹）。 */ trash?: (dir: string) => Promise<void>; refresh?: BrainRefresh; tasks?: TaskScheduler; usage?: UsageHooks; /** Claude Code 报的模型列表（下架判断用）。 */ claudeModels?: () => ClaudeChoices;
+      /** 等这次问 Claude Code 模型列表问完，问到了没有。 */ claudeListed?: () => Promise<boolean> } = {}
   ) {
     this.stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS
     this.trash = opts.trash
@@ -236,7 +237,7 @@ export class Relay {
     this.refresh = opts.refresh
     this.tasks = opts.tasks
     this.usage = opts.usage
-    this.claudeModels = opts.claudeModels
+    this.claudeModels = opts.claudeModels; this.claudeListed = opts.claudeListed
     this.waits = new WaitHub(new WaitStats(path.join(place.state, WAIT_FILE)))
     this.pids = new BrainPids(place.state)
     this.firstPages = new FirstPages(place.state, opts.makeDaily ?? make, id => this.pushStatus(id), this.pids)
@@ -557,7 +558,7 @@ export class Relay {
       await this.openBrain(id, r, rec)
       this.agyDown.delete(id)
     } catch (err) {
-      if (this.effective(rec).脑 === 'agy') this.agyDown.set(id, (err as Error).message)
+      if (this.effective(rec).脑 === 'agy' && !(err instanceof Halted)) this.agyDown.set(id, (err as Error).message)
       return undefined
     }
     try {
@@ -631,11 +632,11 @@ export class Relay {
         r.info = await withTimeout(orStopped(r, brain.open()), 30000, '大脑 30 秒没响应')
         if (this.rt.get(id) !== r || r.removing && isClone(id)) throw new Error('大脑已关掉')
         if (this.waits.opened(id, brain)) this.pushStatus(id)
-        r.launchStamp = stamp
+        r.launchStamp = stamp; r.unreachable = false
         r.launchVersion = this.refresh?.opened(kind, stamp, r.info.版本)
       } catch (err) {
         r.brain = undefined
-        if (!(err instanceof Halted)) forgetLogin(kind) // R6：任何一步出错就清掉记着的登录（你停下的不算出错）
+        if (!(err instanceof Halted)) r.unreachable = true, forgetLogin(kind) // R6：任何一步出错就清掉记着的登录（你停下的不算出错）
         if (this.rt.get(id) === r) this.track(id, brain) // 握手没成就放掉的进程也记着：删除时等它退出
         brain.close()
         throw err
@@ -644,7 +645,7 @@ export class Relay {
       this.emit(id, { t: 'info', info: this.shownInfo(r, r.info) })
       const thirdParty = kind === 'claude' ? parsePick(readBrainSettings(rec.dir).claude?.模型) : undefined
       if (!thirdParty && r.info.登录 === '没登录') {
-        r.brain = undefined
+        r.brain = undefined; r.unreachable = true
         brain.close()
       }
       return brain
@@ -1104,7 +1105,7 @@ export class Relay {
       }
     }
     const text = scrubText(messageText(raw), r.secrets)
-    q.enqueue(text, checkAttachments(files), lastSeq(rec.dir), this.receiver(rec))
+    q.enqueue(text, checkAttachments(files), lastSeq(rec.dir), r.switching ? r.switchTo : this.receiver(rec))
     this.deferClose(id, r, false)
     this.queueUpdate(id, r, () => undefined)
     this.releaseQueue(id, r)
@@ -1133,10 +1134,10 @@ export class Relay {
     await this.deliverQueued(id, r, q.get(key))
   }
 
-  /** 现在发话会发给谁：official（官方大脑）或「供应商/模型」（Claude Code 接的第三方）。 */
-  private receiver(rec: EmployeeRecord): string {
-    const pick = this.effective(rec).脑 === 'claude' ? parsePick(readBrainSettings(rec.dir).claude?.模型) : undefined
-    return pick ? `${pick.providerId}/${pick.modelName}` : 'official'
+  /** 现在发话会发给谁：official（官方大脑）或「供应商/模型」（单独收费的那家）；DeepSeek 还没报目录时说不准，是 undefined。 */
+  private receiver(rec: EmployeeRecord, kind = this.effective(rec).脑, set = readBrainSettings(rec.dir)[kind] ?? {}): string | undefined {
+    const info = this.rt.get(rec.id)?.info, paid = externalModel(kind, set, info?.脑 === kind ? info : undefined)
+    return paid === 'dsh/未核实' ? undefined : paid ?? 'official'
   }
 
   private async deliverQueued(id: string, r: Runtime, item: QueueItem): Promise<void> {
@@ -1201,7 +1202,7 @@ export class Relay {
     const route = JSON.stringify([kind, pick.模型])
     if (queued?.续接 && queued.续接.目标 !== route) throw new Error('模型已经换了，没有自动接着做')
     if (queued?.续接?.会话 && !target) mark = { 要求会话: queued.续接.会话 }
-    if (queued?.接收方 && queued.接收方 !== currentTarget) throw new Error('这句排队时的模型和现在不一样；先停住，没把它发给别家')
+    if (kind !== 'dsh' && queued?.接收方 && queued.接收方 !== currentTarget) throw new Error('这句排队时的模型和现在不一样；先停住，没把它发给别家')
     // 旧版排的队没记下发给谁：现在要发给第三方的，先停住等你点「发出」确认
     if (queued && !queued.接收方 && target) throw new Error('这句是更早排的队，没记下当时发给哪家；现在选的是第三方模型，先停住，确认后点「发出」')
     if (target) r.providerFailure?.checkRetry(pick)
@@ -1330,6 +1331,7 @@ export class Relay {
           const fit = kind === 'claude' && this.claudeModels ? fitClaudePick(pick, this.claudeModels()) : { pick, gone: {} }
           r.turnGone = fit.gone
           await brain.setTurnSettings(fit.pick, () => r.stopping)
+          if (kind === 'dsh' && !r.stopping) r.networkTurn!.接收方 = sameReceiver(queued?.接收方, r.info) // 它这时才说得准发给谁
           if (!r.stopping) this.noteDelisted(id, r, kind, pick, r.turnGone)
           r.turnGone = undefined
         }
@@ -1792,7 +1794,7 @@ export class Relay {
       const active = r.brain
       const brain = kind === next.id ? next : active?.id === kind ? active : this.make(id, kind)
       try {
-        return await brain.draftHandoff?.(prompt, { cwd: work, setting, session, signal: controller.signal })
+        return await brain.draftHandoff?.(prompt, { cwd: work, setting, session, signal: onFallback && session ? capped(controller.signal, OLD_WRITER.ms) : controller.signal })
       } finally {
         if (brain !== next && brain !== active) brain.close()
       }
@@ -2558,7 +2560,7 @@ export class Relay {
 
   /** 切换只占用主对话。后台帮手照各自的会话继续，结果等主对话空闲再交。 */
   async switchBrain(id: string, to: unknown, setting?: BrainSetting,
-    connection?: { controller: AbortController; handover(route?: SwitchRoute): void }
+    connection?: { controller: AbortController; shown?: string; handover(route?: SwitchRoute): void }
   ): Promise<void> {
     const rec = assertUsable(this.place, id)
     this.notice(rec)
@@ -2576,7 +2578,7 @@ export class Relay {
     const chosen = setting ?? picks[target] ?? {}
     const 身份 = employeeIdentity(rec.dir)
     r.turnOpen = true // 换的全程占住：中间不能发话、不能再换
-    r.switching = true // 停下对换大脑不管用；旧大脑这时冒出来的卡直接回绝
+    r.switchTo = (connection?.shown ?? this.receiver(rec, target, chosen)) || 'official'; r.switching = true // 停下对换大脑不管用；旧大脑这时冒出来的卡直接回绝
     this.pushStatus(id)
     const signal = connection?.controller.signal
     let fresh: Brain | undefined
@@ -2585,7 +2587,7 @@ export class Relay {
       const 段 = chatNow(rec.dir).号, last = chatSession(this.place.state, rec.dir, 段)
       const source = last?.设置 ?? picks[eff.脑] ?? {}
       const sourcePick = { ...source, 模型: source.模型 ?? (r.brain?.id === eff.脑 ? r.info?.模型 : undefined) }
-      const currentSession = !last?.已失效 && last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) &&
+      const away = !!r.opening || !!r.unreachable, currentSession = !away && !last?.已失效 && last?.脑 === eff.脑 && (!last.工作目录 || last.工作目录 === work) &&
         (last.身份 ? last.身份 === 身份 : !sessionOlderThanFolder(this.place.state, rec.dir))
         ? last.会话 : undefined
       const opts = { dir: rec.dir, memoryDir: rec.clone?.ownerDir, state: this.place.state, root: this.place.root, 名字: rec.config!.名字, 从: eff.脑, 到: target, 原因: '换大脑' as const }
@@ -2595,7 +2597,7 @@ export class Relay {
         from: eff.脑, to: target, short: plan.simple, turns: plan.turns, fallback, ...handoffWriters({ kind: eff.脑, session: currentSession, pick: sourcePick }, { kind: target, external })
       }, (kind) => this.waits.stats.handoff(kind), 阶段))
       route(handoffPlan(), previewExternal(id, target, chosen), 'connecting')
-      if (r.opening) await waitConnection(r.opening.catch(() => undefined), signal)
+      if (r.opening) await (stopWaiting(r), r.opening.catch(() => undefined)) // #156：旧的那家还没连上就放手，交接也不找它写
       if (signal?.aborted) return
       // 先把新大脑起起来、查好登录（不开会话、不花额度）；起不来就什么都不变
       const stamp = this.refresh?.stamp(target)
@@ -2609,14 +2611,13 @@ export class Relay {
         else if (e.t === 'exit') exited = true
       })
       const info = await openSwitchCandidate(next, work, signal)
+      const listed = target !== 'claude' || !setting?.模型 || !!parsePick(setting.模型) || await waitConnection(this.claudeListed?.() ?? Promise.resolve(true), signal)
       if (signal?.aborted) return
       if (connection && target === 'claude' && info.登录 === '没登录' && !externalModel(target, chosen, info)) {
         throw new Error('Claude Code 没登录')
       }
-      const models = target === 'claude' ? (this.claudeModels?.().列表 ?? info.可选模型) : info.可选模型
-      if (setting?.模型 && models?.length && !models.some((model) => model.id === setting.模型)) {
-        throw new Error('这个模型已经不在列表里，请重选')
-      }
+      const claude = target === 'claude' ? this.claudeModels?.() : undefined, models = claude?.列表 ?? info.可选模型
+      const external = confirmSwitch(target, setting?.模型, externalModel(target, chosen, info), { models, read: info.目录已加载 !== false && (listed || !claude?.问到) }, connection?.shown)
       if (exited) throw new Error(`${BRAIN_NAMES[target]} 起来后马上退出了，没换`)
       // 与上面的取消检查在同一同步段（下面都是同步的）。推出交接阶段后，即使关闭弹窗也继续原有交接。
       try {
@@ -2624,7 +2625,6 @@ export class Relay {
       } catch {
         // 补不进去也照换
       }
-      const external = externalModel(target, chosen, info)
       this.recordPid(id, next) // 交接期间退出也要等候选进程结束，旧进程仍在同一张表里。
       const plan = handoffPlan()
       route(plan, external, 'handover')
@@ -2663,7 +2663,7 @@ export class Relay {
         clearTimeout(r.notices?.timer)
         r.notices = undefined
       }
-      r.brain = next
+      r.brain = next; r.unreachable = false
       committed = true
       this.waits.opened(id, next) // 已经叫醒、查过登录：下一句不再画这两步
       r.info = info

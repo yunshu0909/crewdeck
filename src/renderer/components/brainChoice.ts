@@ -33,6 +33,8 @@ export interface Draft extends SwitchOptions {
   edited?: boolean
   note?: string
   checking?: boolean
+  /** 列表是存着的那份、还在更新：先让换，换的时候会再核一次。 */
+  early?: boolean
   error?: string
   guidance?: boolean
   retrySwitch?: boolean
@@ -50,6 +52,12 @@ export interface Transfer {
 
 export function candidate(d: Draft) {
   return d.models.find(m => d.model === own ? m.默认 : m.id === d.model)
+}
+
+/** 会用的是单独收费的那家时，它的编号（面板上写着的那句提醒说的就是它）。 */
+export function externalOf(d: Draft) {
+  const id = candidate(d)?.id
+  return (d.to === 'dsh' || d.to === 'claude') && id?.includes('/') ? id : undefined
 }
 
 /** 目录只更新仍有效的选择。用户刚点的模型消失时要求重选，不替人确认另一个。 */
