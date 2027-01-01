@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import { Face } from '../components/Avatar'
-import { 员工区文案, 占比文案, 格式化用量, type 名册结果, type 展开信息, type 日详情 } from '../../shared/usage'
+import { 员工区文案, 占比文案, 收短分身, 格式化用量, type 名册结果, type 展开信息, type 日详情 } from '../../shared/usage'
 
-// 「谁用的 · N 位」：通栏排行。点一行在原地展开他的 30 天小柱子、来路、大脑·模型。
+// 「谁用的 · N 位」：通栏排行。点一行在原地展开他每天的小柱子、来路、大脑·模型。
 // 默认前 10 位，其余收成「其余 N 位」；在册但这天没干活的人单独一行「另外 N 位这天没用量」。
 
 type Person = { 身份: string; 名字: string; 总量: number }
@@ -30,6 +30,10 @@ export function EmployeeRows(props: {
   roster?: 名册结果
   expanded?: 展开信息
   open?: string
+  /** 按月看：小柱子上面写哪个月；点了某一天时那根深一点，看整月时都深。 */
+  month?: { label: string; mark: number }
+  /** 看的是整个月，不是某一天。 */
+  whole?: boolean
   allExpanded: boolean
   onOpen: (身份: string) => void
   onAll: (v: boolean) => void
@@ -43,12 +47,12 @@ export function EmployeeRows(props: {
   const used = new Set(all.map((p) => p.身份))
   const idle = known ? props.roster!.名单.filter((r) => !used.has(r.身份)).length : 0
   const hasRest = all.length > 10
-  const miniMax = Math.max(1, ...(props.expanded?.三十天 ?? [0]))
+  const miniMax = Math.max(1, ...(props.expanded?.每天 ?? [0]))
 
   if (!all.length) {
     return (
       <div className="box elist">
-        <div className="restline">{员工区文案(props.detail.种类)}</div>
+        <div className="restline">{员工区文案(props.detail.种类, props.whole)}</div>
       </div>
     )
   }
@@ -73,16 +77,16 @@ export function EmployeeRows(props: {
               <span className="src">
                 {props.expanded ? (
                   <>
-                    <span className="src-label">最近 30 天</span>
+                    <span className="src-label">{props.month ? `${props.month.label}每天` : '最近 30 天'}</span>
                     <span className="minib">
-                      {props.expanded.三十天.map((n, i) => (
-                        <i key={i} className={i === props.expanded!.三十天.length - 1 ? 't' : ''} style={{ height: `${(n / miniMax) * 100}%` }} />
+                      {props.expanded.每天.map((n, i) => (
+                        <i key={i} className={props.whole || i === (props.month?.mark ?? props.expanded!.每天.length - 1) ? 't' : ''} style={{ height: `${(n / miniMax) * 100}%` }} />
                       ))}
                     </span>
                     {props.expanded.分身 && props.expanded.分身.length > 1 && (
                       <>
                         <span className="src-label">分身</span>
-                        {props.expanded.分身.map((m) => (
+                        {(props.whole ? 收短分身(props.expanded.分身) : props.expanded.分身).map((m) => (
                           <span className="r" key={m.身份}>
                             <span className="k">
                               <span>{m.名字}</span>
@@ -133,7 +137,7 @@ export function EmployeeRows(props: {
           收起
         </button>
       )}
-      {idle > 0 && <div className="restline">另外 {idle} 位这天没用量</div>}
+      {idle > 0 && <div className="restline">另外 {idle} 位{props.whole ? '这个月' : '这天'}没用量</div>}
     </div>
   )
 }

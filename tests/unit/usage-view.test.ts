@@ -8,7 +8,7 @@ import { beijingDay, buildDayFile, settingsFile, selfCheckFile } from '../../src
 import { emptyState } from '../../src/main/usage/day'
 import { contribute } from '../../src/main/usage/day'
 import type { DayBrain, DayEmployee, DayFile, DaySession, Four, Leaf } from '../../src/main/usage/types'
-import { 员工区文案, 右文案, 时刻, 占比, 占比文案, 还能往前, 格式化用量 } from '../../src/shared/usage'
+import { 员工区文案, 右文案, 收短分身, 整月右文案, 时刻, 占比, 占比文案, 还能往前, 格式化用量 } from '../../src/shared/usage'
 import { readDay, readEmployee, readRange, readStart, readUsagePage } from '../../src/main/usage/view'
 import { rosterOf } from '../../src/main/usage/roster'
 
@@ -182,12 +182,12 @@ describe('用量页读数据', () => {
       writeDay(place, day, { 总计: four(i === 10 ? 3_000_000 : a + 3_000_000), 员工 })
     }
     const one = readEmployee(place, 'id-甲', END, NOW)
-    expect(one.三十天).toHaveLength(30)
-    expect(one.三十天[0]).toBe(1_000_000)
-    expect(one.三十天[10]).toBe(0)
-    expect(one.三十天[29]).toBe(30_000_000)
+    expect(one.每天).toHaveLength(30)
+    expect(one.每天[0]).toBe(1_000_000)
+    expect(one.每天[10]).toBe(0)
+    expect(one.每天[29]).toBe(30_000_000)
     const two = readEmployee(place, 'id-乙', END, NOW)
-    expect(two.三十天.every((n) => n === 3_000_000)).toBe(true)
+    expect(two.每天.every((n) => n === 3_000_000)).toBe(true)
     expect(one.身份).toBe('id-甲')
     expect(two.身份).toBe('id-乙')
   })
@@ -299,7 +299,7 @@ describe('用量页读数据', () => {
     expect(() => readDay(place, END, NOW)).not.toThrow()
     expect(readDay(place, END, NOW).种类).toBe('还没统计')
     expect(() => readEmployee(place, 'id-甲', END, NOW)).not.toThrow()
-    expect(readEmployee(place, 'id-甲', END, NOW).三十天.every((n) => n === 0)).toBe(true)
+    expect(readEmployee(place, 'id-甲', END, NOW).每天.every((n) => n === 0)).toBe(true)
 
     const roster = rosterOf(place)
     expect(roster.读不出).toBe(false)
@@ -391,5 +391,125 @@ describe('用量页读数据', () => {
     expect(page.自检.最近一次峰值字节).toBe(42 * 1024 * 1024)
     expect(page.自检.最近24小时警告数).toBe(2)
     expect(page.自检.最近一条警告时间).toBe('2026-12-02T03:30:00.000Z')
+  })
+})
+
+describe('用量页按月看', () => {
+  const page = (place: Place, q: Parameters<typeof readUsagePage>[1], now = NOW) => readUsagePage(place, q, { now })
+
+  it('整月：从 1 号排到月底，没到的日子空着；合计、大脑、谁用的都是每天加起来，没统计到的不算', () => {
+    const place = tempPlace()
+    writeStart(place, '2026-11-03T14:30:00+08:00')
+    const person = (n: number, brain: string, model: string) => empOf(brain, four(n), { [brain]: brainOf(four(n), { [model]: { 主对话: four(n) } }) })
+    writeDay(place, '2026-11-02', { 总计: four(99_000_000), 员工: { a: person(99_000_000, 'claude', 'opus') } })
+    writeDay(place, '2026-11-03', { 总计: four(3_000_000), 员工: { a: person(3_000_000, 'claude', 'opus') } })
+    writeDay(place, '2026-11-10', { 总计: four(9_000_000), 员工: { a: person(2_000_000, 'codex', 'gpt'), b: person(7_000_000, 'codex', 'gpt') } })
+    writeDay(place, '2026-11-11', { 状态: '没统计到', 总计: four(50_000_000), 员工: { a: person(50_000_000, 'claude', 'opus') } })
+    writeDay(place, '2026-12-01', { 总计: four(1_000_000), 员工: { b: person(1_000_000, 'codex', 'gpt') } })
+    writeDay(place, END, { 状态: '未定稿', 总计: four(4_000_000), 员工: { a: person(4_000_000, 'claude', 'opus') } })
+
+    const now = page(place, { 按月: true })
+    expect(now.月份).toBe('2026-12')
+    expect(now.整月).toBe(true)
+    expect(now.范围).toHaveLength(31)
+    expect([now.范围[0]!.日期, now.范围[30]!.日期]).toEqual(['2026-12-01', '2026-12-31'])
+    expect(now.范围.slice(2).every((p) => p.种类 === '还没到' && p.总量 === null)).toBe(true)
+    expect(now.选中天.总量).toBe(5_000_000)
+    expect(now.选中天.员工.map((e) => [e.身份, e.总量])).toEqual([['a', 4_000_000], ['b', 1_000_000]])
+
+    const last = page(place, { 按月: true, 月份: '2026-11' })
+    expect(last.范围).toHaveLength(30)
+    expect(last.范围[1]!.种类).toBe('起算前')
+    expect(last.选中天.总量).toBe(12_000_000)
+    expect(last.选中天.总量).toBe(last.范围.reduce((n, p) => n + (p.总量 ?? 0), 0))
+    expect(last.选中天.大脑.map((b) => [b.大脑, b.总量])).toEqual([['codex', 9_000_000], ['claude', 3_000_000]])
+    expect(last.选中天.员工.map((e) => [e.身份, e.总量])).toEqual([['b', 7_000_000], ['a', 5_000_000]])
+    // 点开也一样：起算前、没统计到的那天小柱子是 0，每天加起来就是他那一行
+    const bars = page(place, { 按月: true, 月份: '2026-11', 展开员工: 'a' }).展开!.每天
+    expect([bars[1], bars[2], bars[9], bars[10]]).toEqual([0, 3_000_000, 2_000_000, 0])
+    expect(bars.reduce((n, x) => n + x, 0)).toBe(5_000_000)
+
+    // 点了某一天：图还是整个月，下面只算那天；点还没到的日子照旧看整月
+    const day = page(place, { 按月: true, 月份: '2026-11', 选中日: '2026-11-10' })
+    expect(day.整月).toBeUndefined()
+    expect(day.范围).toHaveLength(30)
+    expect(day.选中天.日期).toBe('2026-11-10')
+    expect(day.选中天.总量).toBe(9_000_000)
+    expect(page(place, { 按月: true, 选中日: '2026-12-20' }).整月).toBe(true)
+  })
+
+  it('月份只在开始统计那个月到这个月之间；看不懂的、没有起算日的按这个月算；闰年、跨年、北京时间零点', () => {
+    const place = tempPlace()
+    expect(page(place, { 按月: true, 月份: '2026-10' }).月份).toBe('2026-12')
+    writeStart(place, '2026-11-03T14:30:00+08:00')
+    expect(page(place, { 按月: true, 月份: '2026-08' }).月份).toBe('2026-11')
+    expect(page(place, { 按月: true, 月份: '2027-03' }).月份).toBe('2026-12')
+    expect(page(place, { 按月: true, 月份: '2026-13' }).月份).toBe('2026-12')
+    expect(page(place, { 按月: true }, new Date('2026-12-31T15:59:59Z')).月份).toBe('2026-12')
+    expect(page(place, { 按月: true }, new Date('2026-12-31T16:00:00Z')).月份).toBe('2027-01')
+    expect(page(place, { 按月: true, 月份: '2028-02' }, new Date('2028-03-05T08:00:00+08:00')).范围).toHaveLength(29)
+    // 不按月时照旧是 30 天
+    const plain = page(place, {})
+    expect(plain.月份).toBeUndefined()
+    expect(plain.整月).toBeUndefined()
+    expect(plain.范围).toHaveLength(30)
+  })
+
+  it('点开员工：小柱子是这个月每天；整月的同一段对话跨几天只算一段，来路和模型都是整月相加', () => {
+    const place = tempPlace()
+    writeStart(place, '2026-11-01T00:00:00+08:00')
+    const jia = (n: number, models: Record<string, number>) =>
+      empOf('甲', four(n), { claude: brainOf(four(n), Object.fromEntries(Object.entries(models).map(([m, v]) => [m, { 主对话: four(v) }]))) })
+    writeDay(place, '2026-11-12', { 总计: four(5_000_000), 员工: { 'id-甲': jia(5_000_000, { opus: 5_000_000 }) }, 会话小计: [sess('s1', '主对话', 1, 3_000_000), sess('s2', '后台帮手', 1, 2_000_000)] })
+    writeDay(place, '2026-11-14', { 总计: four(7_000_000), 员工: { 'id-甲': jia(7_000_000, { opus: 1_000_000, fable: 6_000_000 }) }, 会话小计: [sess('s1', '主对话', 1, 6_000_000), sess('s3', '后台帮手', 2, 1_000_000)] })
+
+    const open = page(place, { 按月: true, 月份: '2026-11', 展开员工: 'id-甲' }).展开!
+    expect(open.每天).toHaveLength(30)
+    expect([open.每天[10], open.每天[11], open.每天[13]]).toEqual([0, 5_000_000, 7_000_000])
+    expect(open.来路.map((r) => [r.名, r.会话数, r.总量])).toEqual([['主对话', 1, 9_000_000], ['后台帮手', 1, 2_000_000], ['子代理', 1, 1_000_000]])
+    expect(open.大脑模型.map((m) => [m.模型, m.总量])).toEqual([['fable', 6_000_000], ['opus', 6_000_000]])
+
+    const day = page(place, { 按月: true, 月份: '2026-11', 选中日: '2026-11-12', 展开员工: 'id-甲' }).展开!
+    expect(day.每天).toEqual(open.每天)
+    expect(day.来路.map((r) => [r.名, r.总量])).toEqual([['主对话', 3_000_000], ['后台帮手', 2_000_000]])
+  })
+
+  it('整月那句话：过去的月写已存档；这个月写今天几点更新；有几天没统计到先说', () => {
+    const place = tempPlace()
+    writeStart(place, '2026-11-29T00:00:00+08:00')
+    writeDay(place, '2026-11-29', { 总计: four(1_000_000) })
+    writeDay(place, '2026-12-01', { 状态: '当天没有用量' })
+    const say = (q: Parameters<typeof readUsagePage>[1]) => { const p = page(place, q); return 整月右文案(p.范围, p.今天) }
+    expect(say({ 按月: true, 月份: '2026-11' })).toBe('有 1 天没统计到 · 已存档')
+    expect(say({ 按月: true })).toBe('今天还没统计')
+    expect(page(place, { 按月: true }).选中天.种类).toBe('没用量')
+    writeDay(place, END, { 状态: '未定稿', 更新时间: '2026-12-02T07:05:00.000Z', 总计: four(1_000_000) })
+    expect(say({ 按月: true })).toBe('15:05 更新')
+    writeDay(place, END, { 状态: '没统计到' })
+    expect(say({ 按月: true })).toBe('有 1 天没统计到')
+    expect(员工区文案('没用量', true)).toBe('这个月员工没干活')
+    expect(员工区文案('没统计到', true)).toBe('这个月没统计到')
+  })
+
+  it('整月的分身太多时：本人照列，分身只列前 5 个，剩下的合成一行，加起来不变', () => {
+    const clones = (n: number) => Array.from({ length: n }, (_, i) => ({ 身份: `c${i}`, 名字: `甲 · ${i + 2}`, 总量: (i + 1) * 10 }))
+    const sum = (list: Array<{ 总量: number }>) => list.reduce((n, m) => n + m.总量, 0)
+    for (const own of [0, 999]) {
+      const me = { 身份: 'me', 名字: '本人', 本人: true, 总量: own }
+      const six = [me, ...clones(6)]
+      expect(收短分身(six)).toEqual(six)
+      const seven = [me, ...clones(7)]
+      const short = 收短分身(seven)
+      expect(short.map((m) => m.名字)).toEqual(['本人', '甲 · 8', '甲 · 7', '甲 · 6', '甲 · 5', '甲 · 4', '其余 2 个'])
+      expect(short.at(-1)!.总量).toBe(30)
+      expect(sum(short)).toBe(sum(seven))
+    }
+  })
+
+  it('1 号还没统计时写还没统计，不写 0', () => {
+    const place = tempPlace()
+    writeStart(place, '2026-11-29T00:00:00+08:00')
+    const p = page(place, { 按月: true }, new Date('2026-12-01T00:05:00+08:00'))
+    expect([p.整月, p.选中天.种类, p.选中天.总量]).toEqual([true, '还没统计', null])
   })
 })

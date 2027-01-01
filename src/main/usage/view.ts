@@ -6,7 +6,8 @@ import type { 名册结果, 大脑总量, 展开信息, 日点, 日详情, 用�
 import { beijingDay, readDayFile, settingsFile } from './day'
 import { loadSelfCheck } from './selfcheck'
 import { familyIdentities, familyOf, memberRows, mergeEmployees, usageOfFamily, dayTotalOf } from './family'
-import { fourTotal, normalizeFour, type DayBrain, type DayEmployee, type DayFile } from './types'
+import { mergeDays } from './merge-days'
+import { fourTotal, normalizeFour, type DayBrain, type DayEmployee, type DayFile, type DayRows } from './types'
 
 // 用量页只读聚合：只读 用量/日/*.json、用量/设置.json、用量/自检.json，以及分身归属和当前分身名单。
 // 这里一个文件都不写：不建目录、不改写、不补扫。
@@ -62,10 +63,16 @@ function totalOf(day: DayFile | undefined): number {
   return day ? fourTotal(normalizeFour(day.总计)) : 0
 }
 
+/** 开始统计之前的日子；读不到起算日时，今天以前都算。 */
+function beforeStart(day: string, today: string, start: { 起算日: string } | undefined): boolean {
+  return start ? day < start.起算日 : day < today
+}
+
 /** 一天在界面上算哪一种（和状态表一一对应）。 */
 function pointOf(place: Place, day: string, today: string, start: { 起算日: string } | undefined, cache: DayCache): 日点 {
   const base = { 日期: day }
-  if (start ? day < start.起算日 : day < today) return { ...base, 种类: '起算前', 总量: null }
+  if (day > today) return { ...base, 种类: '还没到', 总量: null }
+  if (beforeStart(day, today, start)) return { ...base, 种类: '起算前', 总量: null }
   const file = fileOf(place, day, cache)
   if (!file) return { ...base, 种类: day === today ? '还没统计' : '没统计到', 总量: null }
   const 状态 = typeof file.状态 === 'string' ? file.状态 : undefined
@@ -81,9 +88,9 @@ function brainName(id: string): string {
   return BRAIN_NAMES[id as BrainId] ?? id
 }
 
-function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefined, attr: CloneAttribution, roster?: 名册结果): 日详情 {
+function detailFrom(p: 日点, file: (DayRows & Partial<Pick<DayFile, '定稿时刻' | '从时刻'>>) | undefined, attr: CloneAttribution, roster?: 名册结果): 日详情 {
   const base: 日详情 = {
-    日期: day,
+    日期: p.日期,
     种类: p.种类,
     总量: p.总量,
     大脑: [],
@@ -110,45 +117,61 @@ function detailFrom(place: Place, day: string, p: 日点, file: DayFile | undefi
   return { ...base, 大脑, 员工, ...(定稿时刻 ? { 定稿时刻 } : {}), ...(从时刻 ? { 从时刻 } : {}) }
 }
 
-function rangeFrom(place: Place, end: string, today: string, start: { 起算日: string } | undefined, cache: DayCache): 日点[] {
-  const out: 日点[] = []
-  for (let i = 29; i >= 0; i--) out.push(pointOf(place, addDays(end, -i), today, start, cache))
-  return out
+/** 到 end 为止的 30 天。 */
+function thirtyDays(end: string): string[] {
+  return Array.from({ length: 30 }, (_, i) => addDays(end, i - 29))
+}
+
+/** 这个自然月从 1 号到月底。 */
+function daysOfMonth(month: string): string[] {
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate()
+  return Array.from({ length: last }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)
+}
+
+/** 只在开始统计那个月到这个月之间；不传、读不懂、读不到起算日都按这个月算。 */
+function clampMonth(month: unknown, today: string, start: { 起算日: string } | undefined): string {
+  const now = today.slice(0, 7)
+  if (!start || typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month > now) return now
+  const first = start.起算日.slice(0, 7)
+  return month < first ? first : month
+}
+
+/** 整个月加起来当成一天，下面那块照看一天的办法算。没统计到、起算前的日子不算进来。 */
+function wholeMonth(place: Place, month: string, range: 日点[], cache: DayCache): { p: 日点; file: DayRows } {
+  const has = (kind: 日点['种类']) => range.some((p) => p.种类 === kind)
+  const used = range.filter((p) => p.种类 === '有量')
+  const 种类 = used.length ? '有量' : has('没用量') ? '没用量' : has('没统计到') ? '没统计到' : has('还没统计') ? '还没统计' : '起算前'
+  const 总量 = used.length ? used.reduce((n, p) => n + (p.总量 ?? 0), 0) : 种类 === '没用量' ? 0 : null
+  return { p: { 日期: month, 种类, 总量 }, file: mergeDays(used.map((p) => fileOf(place, p.日期, cache)!)) }
 }
 
 function dayFrom(place: Place, day: string, today: string, start: { 起算日: string } | undefined, cache: DayCache, attr: CloneAttribution, roster?: 名册结果): 日详情 {
-  const p = pointOf(place, day, today, start, cache)
-  const file = start && day < start.起算日 ? undefined : fileOf(place, day, cache)
-  return detailFrom(place, day, p, file, attr, roster)
+  const { p, file } = pick(place, pointOf(place, day, today, start, cache), cache)
+  return detailFrom(p, file, attr, roster)
+}
+
+/** 只看某一天：那天的日文件。起算前的不给，来路和模型跟着空。 */
+function pick(place: Place, p: 日点, cache: DayCache): { p: 日点; file: DayFile | undefined } {
+  return { p, file: p.种类 === '起算前' ? undefined : fileOf(place, p.日期, cache) }
 }
 
 function employeeFrom(
   place: Place,
   identity: string,
-  end: string,
-  today: string,
-  start: { 起算日: string } | undefined,
-  day: string,
+  range: 日点[],
+  file: DayRows | undefined,
   cache: DayCache,
   attr: CloneAttribution,
   roster?: 名册结果
 ): 展开信息 {
   const owner = attr.按身份.get(identity)?.主人身份 ?? identity
   const identities = familyIdentities(owner, attr)
-  const family = familyOf(owner, fileOf(place, day, cache), attr, roster)
-  const 三十天: number[] = []
-  for (let i = 29; i >= 0; i--) {
-    const d = addDays(end, -i)
-    if (start ? d < start.起算日 : d < today) {
-      三十天.push(0)
-      continue
-    }
-    三十天.push(dayTotalOf(fileOf(place, d, cache), identities))
-  }
-  const usable = start ? day >= start.起算日 : day >= today
-  const { 来路, 大脑模型 } = usable ? usageOfFamily(fileOf(place, day, cache), identities) : { 来路: [], 大脑模型: [] }
+  const family = familyOf(owner, file, attr, roster)
+  // 和柱子同一套算不算：没统计到的那天就算文件里有零碎数，也不画
+  const 每天 = range.map((p) => (p.种类 === '有量' ? dayTotalOf(fileOf(place, p.日期, cache), identities) : 0))
+  const { 来路, 大脑模型 } = usageOfFamily(file, identities)
   const 分身 = memberRows(family)
-  return { 身份: owner, 来路, 大脑模型, 三十天, ...(分身 ? { 分身 } : {}) }
+  return { 身份: owner, 来路, 大脑模型, 每天, ...(分身 ? { 分身 } : {}) }
 }
 
 function selfCheckSummary(place: Place, now: Date): 自检概要 {
@@ -180,7 +203,9 @@ function selfCheckSummary(place: Place, now: Date): 自检概要 {
 /** 单跑一个函数时（测试、以后别的调用）也每个日文件只读一次。 */
 export function readRange(place: Place, end: string, now: Date): 日点[] {
   const today = beijingDay(now)
-  return rangeFrom(place, clampEnd(end, today), today, readStart(place), new Map())
+  const start = readStart(place)
+  const cache: DayCache = new Map()
+  return thirtyDays(clampEnd(end, today)).map((d) => pointOf(place, d, today, start, cache))
 }
 
 export function readDay(place: Place, day: string, now: Date): 日详情 {
@@ -190,27 +215,34 @@ export function readDay(place: Place, day: string, now: Date): 日详情 {
 
 export function readEmployee(place: Place, identity: string, end: string, now: Date, day = end): 展开信息 {
   const today = beijingDay(now)
-  const 最后 = clampEnd(end, today)
-  return employeeFrom(place, identity, 最后, today, readStart(place), day, new Map(), cloneAttribution(place))
+  const start = readStart(place)
+  const cache: DayCache = new Map()
+  const file = beforeStart(day, today, start) ? undefined : fileOf(place, day, cache)
+  const range = thirtyDays(clampEnd(end, today)).map((d) => pointOf(place, d, today, start, cache))
+  return employeeFrom(place, identity, range, file, cache, cloneAttribution(place))
 }
 
 export function readUsagePage(place: Place, 查询: 用量查询, opts: { now: Date; 名册?: 名册结果 }): 用量页 {
   const today = beijingDay(opts.now)
   const start = readStart(place)
-  const end = clampEnd(查询?.范围末, today)
+  const 月份 = 查询?.按月 === true ? clampMonth(查询.月份, today, start) : undefined
+  const days = 月份 ? daysOfMonth(月份) : thirtyDays(clampEnd(查询?.范围末, today))
   // 一次请求共用一份日文件缓存和一份分身归属：柱子、选中天、员工展开出自同一份快照
   const cache: DayCache = new Map()
   const attr = cloneAttribution(place)
-  const 范围 = rangeFrom(place, end, today, start, cache)
-  const 选中日 = 范围.find((p) => p.日期 === 查询?.选中日)?.日期 ?? 范围.at(-1)?.日期 ?? end
-  const 选中天 = dayFrom(place, 选中日, today, start, cache, attr, opts.名册)
+  const 范围 = days.map((d) => pointOf(place, d, today, start, cache))
+  const 选中 = 范围.find((p) => p.日期 === 查询?.选中日 && p.种类 !== '还没到')
+  const { p, file } = 月份 && !选中 ? wholeMonth(place, 月份, 范围, cache) : pick(place, 选中 ?? 范围.at(-1)!, cache)
+  const 选中天 = detailFrom(p, file, attr, opts.名册)
   const open = typeof 查询?.展开员工 === 'string' && 选中天.员工.some((e) => e.身份 === 查询.展开员工) ? 查询.展开员工 : undefined
   return {
     今天: today,
     ...(start ? { 起算时刻: start.起算时刻, 起算日: start.起算日 } : {}),
+    ...(月份 ? { 月份 } : {}),
     范围,
+    ...(月份 && !选中 ? { 整月: true as const } : {}),
     选中天,
-    ...(open ? { 展开: employeeFrom(place, open, end, today, start, 选中日, cache, attr, opts.名册) } : {}),
+    ...(open ? { 展开: employeeFrom(place, open, 范围, file, cache, attr, opts.名册) } : {}),
     名册: opts.名册 ?? { 读不出: true, 名单: [] },
     自检: selfCheckSummary(place, opts.now)
   }

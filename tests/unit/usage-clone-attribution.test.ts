@@ -178,12 +178,34 @@ describe('用量页把分身认回本人（#77）', () => {
       ['后台帮手', 17_000_000],
       ['另起命令行', 8_000_000]
     ])
-    expect(one.三十天[29]).toBe(35_000_000)
+    expect(one.每天[29]).toBe(35_000_000)
 
     // 别的地方点开也一样：页面给的展开还是这一个主人。
     const page = readUsagePage(place, { 选中日: END, 展开员工: owner }, { now: NOW, 名册: { 读不出: true, 名单: [] } })
     expect(page.选中天.员工).toHaveLength(1)
     expect(page.展开?.分身?.map((x) => x.名字)).toEqual(['本人', '研发员工 · 2', '研发员工 · 3'])
+  })
+
+  it('整月：分身每天的用量都并进本人一行，分列加起来等于这一行', async () => {
+    const { place, owner, w } = ownerAndClones()
+    const two = open(place)
+    const three = open(place)
+    writeCloneSession(place, three, 'codex', 'old-main')
+    await scan(w)
+    const row = (n: number, name = '研发员工') => empOf(name, four(n))
+    writeDay(place, '2026-12-07', {
+      总计: four(9_000_000),
+      员工: { [owner]: row(4_000_000), [two.identity]: row(5_000_000, '.clone-' + two.identity) },
+      会话小计: [sess({ 会话号: 'old-main', 员工身份: owner, 名字: '研发员工', 来路: '主对话', 总量: 1_000_000 })]
+    })
+    writeDay(place, END, {
+      总计: four(10_000_000),
+      员工: { [owner]: row(8_000_000), [two.identity]: row(2_000_000, '.clone-' + two.identity) },
+      会话小计: [sess({ 会话号: 'old-main', 员工身份: owner, 名字: '研发员工', 来路: '主对话', 总量: 6_000_000 })]
+    })
+    const page = readUsagePage(place, { 按月: true, 展开员工: owner }, { now: NOW, 名册: { 读不出: true, 名单: [] } })
+    expect(page.选中天.员工.map((x) => [x.名字, x.总量])).toEqual([['研发员工', 19_000_000]])
+    expect(page.展开!.分身!.map((x) => [x.名字, x.总量])).toEqual([['本人', 5_000_000], ['研发员工 · 2', 7_000_000], ['研发员工 · 3', 7_000_000]])
   })
 
   it('A2 分身关掉、文件夹删了，旧用量仍认回主人；本人行不消失', () => {

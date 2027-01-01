@@ -1,6 +1,6 @@
 import type { CloneAttribution, CloneOwnerRecord } from '../clones/store'
 import type { 名册结果, 员工总量, 分身用量, 来路名, 来路项, 大脑模型项 } from '../../shared/usage'
-import { fourTotal, normalizeFour, type DayFile } from './types'
+import { fourTotal, normalizeFour, type DayFile, type DayRows } from './types'
 import { BRAIN_NAMES, type BrainId } from '../../shared/types'
 
 // 用量页的「一家人」：本人 + 名下所有分身。旧日文件不改写，读的时候照分身归属认；
@@ -28,7 +28,7 @@ function isUnknownClone(identity: string, name: string): boolean {
   return identity.startsWith('.clone-') || name.startsWith('.clone-')
 }
 
-function ownerNameOf(owner: string, attr: CloneAttribution, file?: DayFile, roster?: 名册结果): string {
+function ownerNameOf(owner: string, attr: CloneAttribution, file?: DayRows, roster?: 名册结果): string {
   if (roster && !roster.读不出) {
     const known = roster.名单.find((x) => x.身份 === owner)?.名字
     if (known) return known
@@ -105,7 +105,7 @@ export function clonesOf(owner: string, attr: CloneAttribution): CloneOwnerRecor
     )
 }
 
-export function familyOf(owner: string, file: DayFile | undefined, attr: CloneAttribution, roster?: 名册结果): 家庭 {
+export function familyOf(owner: string, file: DayRows | undefined, attr: CloneAttribution, roster?: 名册结果): 家庭 {
   const records = clonesOf(owner, attr)
   const ownerName = ownerNameOf(owner, attr, file, roster)
   const ownerRow = file?.员工?.[owner]
@@ -172,7 +172,7 @@ export function familyOf(owner: string, file: DayFile | undefined, attr: CloneAt
 }
 
 /** 「谁用的」一行：分身身份的行并进主人；认不出主人的旧行保留金额，但不猜归属。 */
-export function mergeEmployees(file: DayFile | undefined, attr: CloneAttribution, roster?: 名册结果): 员工总量[] {
+export function mergeEmployees(file: DayRows | undefined, attr: CloneAttribution, roster?: 名册结果): 员工总量[] {
   const byOwner = new Map<string, number>()
   const others = new Map<string, { 名字: string; 总量: number }>()
   const familyOwners = new Set(attr.名单.map((record) => record.主人身份))
@@ -203,7 +203,7 @@ export function familyIdentities(owner: string, attr: CloneAttribution): Set<str
 }
 
 /** 按来路和「大脑 · 模型」合并一家人的用量；同一会话只出现一次。 */
-export function usageOfFamily(file: DayFile | undefined, identities: Set<string>): { 来路: 来路项[]; 大脑模型: 大脑模型项[] } {
+export function usageOfFamily(file: DayRows | undefined, identities: Set<string>): { 来路: 来路项[]; 大脑模型: 大脑模型项[] } {
   if (!file) return { 来路: [], 大脑模型: [] }
   const byRoute = new Map<来路名, { 会话数: number; 总量: number }>()
   for (const session of Array.isArray(file.会话小计) ? file.会话小计 : []) {

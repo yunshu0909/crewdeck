@@ -52,7 +52,7 @@ export const groups = {
     /^(quota|chat-quota|v097-quota)/,
     /^(main\/quota\/(agy|available|children|claude|codex|dsh|index|last|store|why)\.ts|renderer\/(components\/useChatQuota\.ts|settings\/QuotaTab\.tsx)|shared\/(chatQuota|quota)\.ts)$/),
   usage: group('usage-settings usage-tail staff-page clones-lifecycle quota-labels',
-    /^(usage|staff-page)/, /^(main\/usage\/(agy|claude|codex|day|dedupe|dsh|family|gc|index|ledger|page-ipc|page-process|page-reader|processes|receipts|roster|scan-process|scan|selfcheck|staff|staff-process|types|view|zstd)\.ts|renderer\/(settings\/(UsageChart|UsageTab|EmployeeRows|StaffTab)\.tsx|styles\/staff\.css)|shared\/(usage|staff)\.ts)$/),
+    /^(usage|staff-page)/, /^(main\/usage\/(agy|claude|codex|day|dedupe|dsh|family|gc|index|ledger|merge-days|page-ipc|page-process|page-reader|processes|receipts|roster|scan-process|scan|selfcheck|staff|staff-process|types|view|zstd)\.ts|renderer\/(settings\/((UsageChart|UsageTab|EmployeeRows|StaffTab)\.tsx|usageNav\.ts)|styles\/staff\.css)|shared\/(usage|staff)\.ts)$/),
   notify: group('v08-notify v08-panel v0919-keys-page-removed',
     /^(v08-notify|system-notify|dock-badge)/,
     /^(main\/(notify\.ts|system-notify\.ts|native\/notification-permission\.mm)|renderer\/settings\/Notify(Cards|Tab)\.tsx|shared\/notify-badge\.ts)$/),

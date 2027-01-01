@@ -48,6 +48,9 @@
 .chart .cap h4 { margin: 0; font-size: 12px; color: var(--text3); font-weight: 600; }
 .chart .cap > span { display: flex; gap: 4px; }
 .chart .cap .round { width: 26px; height: 26px; }
+.chart .cap .round:disabled { opacity: 0.4; cursor: default; }
+.chart .cap .seg { padding: 2px; border-radius: 9px; margin-right: 4px; }
+.chart .cap .seg button { padding: 2px 11px; font-size: 12px; line-height: 18px; border-radius: 7px; }
 .chart .plot { position: relative; height: 118px; border-bottom: 1px solid var(--border); }
 .chart .grid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border); }
 .chart .yl { position: absolute; left: -46px; width: 40px; text-align: right; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
@@ -56,6 +59,9 @@
 .chart .col i { display: block; width: 100%; max-width: 18px; border-radius: 4px 4px 0 0; background: var(--accent); opacity: 0.32; transition: opacity var(--fast); }
 .chart .col:hover i { opacity: 0.6; }
 .chart .col.sel i { opacity: 1; }
+/* 看整个月：下面算的是每一根，都深一点 */
+.chart .whole .col:not(.zero, .miss) i { opacity: 0.75; }
+.chart .whole .col:not(.zero, .miss):hover i { opacity: 1; }
 .chart .col .lab { position: absolute; font-size: 11px; font-weight: 600; color: var(--text); transform: translateY(-4px); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .chart .col.miss i { background: transparent; border: 1.5px dashed var(--text3); opacity: 1; height: 14px; border-bottom: 0; }
 .chart .col.zero i { height: 2px; background: var(--text3); opacity: 0.5; border-radius: 1px; }
@@ -70,6 +76,8 @@
 .vsum .n { font-size: 24px; font-weight: 650; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
 .vsum .t { font-size: 14px; font-weight: 600; }
 .vsum .m { font-size: 12.5px; color: var(--text2); }
+.vsum .back { font-size: 12.5px; font-weight: 600; color: var(--accent); }
+.vsum .back:hover { text-decoration: underline; }
 .vsum .r { margin-left: auto; font-size: 12px; color: var(--text3); }
 .blist { font-size: 12.5px; color: var(--text2); display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .blist b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }

@@ -597,7 +597,10 @@ test('R16b 保密题的回答，员工照念一遍也不进对话：短口令、
     await expect(page.locator('.say').last()).toHaveText('好，口令是 ［已打码］ ，记住了')
   }
   const raw = fs.readFileSync(path.join(root, '员工', '演练员工', '对话', '0001.jsonl'), 'utf8')
-  expect(raw).not.toMatch(/739(?!\d)|Kx82/)
+  // 卡的随机编号和时间里可能正好有 739，先去掉再找
+  const said = raw.replace(/"卡":"[0-9a-f-]{36}"|"时间":"[^"]*"/g, '')
+  expect(said).toContain('已打码')
+  expect(said).not.toMatch(/739|Kx82/)
 })
 
 test('R17 正常关掉时已经看到的半截话也记下', async () => {

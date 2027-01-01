@@ -235,6 +235,8 @@ export interface DayFile {
   另起命令行: { 认下: number; 没认出: number }
   迟到记录: LateRecord[]
 }
+/** 「谁用的」只看这两样；一天的日文件、几天加起来的都行。 */
+export type DayRows = Pick<DayFile, '员工' | '会话小计'>
 export interface ScanOptions {
   place: Place
   now: () => Date

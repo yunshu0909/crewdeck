@@ -224,12 +224,12 @@ test('W3 员工展开：点第一行出 30 根小柱子、来路四项、大脑�
   await expect(settings.locator('.minib')).toHaveCount(0)
 })
 
-test('W4 其余 N 位：40 位用量的员工默认 10 行 +「其余 30 位」；展开 40 行；另外 N 位只算在册的人', async () => {
+test('W4 其余 N 位：40 位用量的员工默认 10 行 +「其余 30 位」；展开 40 行，自己刷新不收，换了日子、月份、看法再回来是收着的；另外 N 位只算在册的人', async () => {
   const root = tmp('root')
   const state = tmp('state')
   const now = today()
   const people = Array.from({ length: 45 }, (_, i) => person(root, `e${String(i + 1).padStart(2, '0')}`, `员工${String(i + 1).padStart(2, '0')}`))
-  writeStart(state, dayAdd(now, -10))
+  writeStart(state, dayAdd(now, -40))
   writeUsageDay(state, now, {
     员工: people.slice(0, 40).map((p, i) => ({ ...p, 总量: (40 - i) * 1_000_000 }))
   })
@@ -241,9 +241,45 @@ test('W4 其余 N 位：40 位用量的员工默认 10 行 +「其余 30 位」�
   const more = settings.locator('.restline.more')
   await expect(more).toHaveText('其余 30 位 · 合计 465.0M · 展开')
   await expect(settings.locator('.elist')).toContainText('另外 5 位这天没用量')
-  await more.click()
-  await expect(settings.locator('.crow')).toHaveCount(40)
-  await expect(settings.locator('.restline.more')).toHaveText('收起')
+  const rows = settings.locator('.crow')
+  const by = (name: string) => settings.locator('.chart').getByRole('button', { name, exact: true })
+  const bar = (day: string) => settings.locator(`.chart .col[data-day="${day}"]`)
+  const expand = async () => {
+    await expect(rows).toHaveCount(10)
+    await more.click()
+    await expect(rows).toHaveCount(40)
+    await expect(more).toHaveText('收起')
+  }
+  await expand()
+  const asked = await watchQueries(L)
+  await refocus(settings)
+  await expect.poll(asked).toEqual({})
+  await expect(rows).toHaveCount(40)
+
+  await bar(dayAdd(now, -1)).click()
+  await expect(rows).toHaveCount(0)
+  await bar(now).click()
+  await expand()
+  await by('按月').click()
+  await expect(settings.locator('.vsum .t')).toContainText('到今天')
+  await expand()
+  await bar(now).click()
+  await expect(settings.locator('.vsum .t')).toContainText('今天')
+  await expect(rows).toHaveCount(10)
+  await settings.getByRole('button', { name: '看整月' }).click()
+  await expect(settings.locator('.vsum .t')).toContainText('到今天')
+  await expand()
+  await by('近 30 天').click()
+  await expect(settings.locator('.chart .col')).toHaveCount(30)
+  await expect(rows).toHaveCount(10)
+  await by('按月').click()
+  await expect(settings.locator('.vsum .t')).toContainText('到今天')
+  await expand()
+  await settings.getByRole('button', { name: '上个月' }).click()
+  await expect(rows).toHaveCount(0)
+  await settings.getByRole('button', { name: '下个月' }).click()
+  await expect(rows).toHaveCount(10)
+  await expect(more).toHaveText('其余 30 位 · 合计 465.0M · 展开')
 })
 
 test('W5 通知：切过去三个开关默认开；关「员工做完了」存进设置；关窗再开还关着；主窗口没有弹层', async () => {
@@ -401,4 +437,117 @@ test('W11 翻 30 天：‹ 退一整段，› 回一整段并停到今天', asyn
   await settings.getByRole('button', { name: '往后 30 天' }).click()
   await expect(cap).toContainText(`${label(dayAdd(now, -29))} – ${label(now)}`)
   await expect(settings.locator('.vsum .t')).toHaveText(`${label(now)} · 今天`)
+})
+
+const refocus = (settings: Page) => settings.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+/** 记下设置窗口问主进程要了什么，照旧交给真的去读；返回最近一次问的。 */
+async function watchQueries(L: Launched): Promise<() => Promise<unknown>> {
+  await L.app.evaluate(({ ipcMain }) => {
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<unknown>> })._invokeHandlers
+    const real = handlers.get('crewdeck:usage-page')!
+    ipcMain.removeHandler('crewdeck:usage-page')
+    ipcMain.handle('crewdeck:usage-page', (...a) => {
+      ;(globalThis as unknown as { asked: unknown }).asked = a[1]
+      return real(...a)
+    })
+  })
+  return () => L.app.evaluate(() => (globalThis as unknown as { asked: unknown }).asked)
+}
+
+test('W12 按月看：默认还是近 30 天；切到按月看整月谁用的，点一天、回整月、翻上个月、切回来', async () => {
+  const root = tmp('root')
+  const state = tmp('state')
+  const now = today()
+  const month = now.slice(0, 7)
+  const lastDay = dayAdd(`${month}-01`, -1)
+  const last = lastDay.slice(0, 7)
+  // 从三个月前的 1 号下午开始统计：不管今天几号，近 30 天都能往前翻两次，翻完一定在别的月份
+  const before = dayAdd(`${last}-01`, -1).slice(0, 7)
+  const first = dayAdd(`${before}-01`, -1).slice(0, 7)
+  const start = `${first}-01`
+  const a = person(root, '甲', '甲员工')
+  const b = person(root, '乙', '乙员工')
+  person(root, '丙', '丙员工')
+  const days = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)), 0)).getUTCDate()
+  const short = (m: string) => `${Number(m.slice(5))}月`
+  fs.mkdirSync(path.join(state, '用量'), { recursive: true })
+  fs.writeFileSync(path.join(state, '用量', '设置.json'), JSON.stringify({ 起算时刻: `${start}T15:00:00+08:00`, 时区: 'Asia/Shanghai', 算法版本: 1 }))
+  writeUsageDay(state, `${last}-10`, { 员工: [{ ...a, 总量: 3_000_000 }, { ...b, 总量: 8_000_000 }] })
+  writeUsageDay(state, `${last}-12`, { 员工: [{ ...a, 总量: 9_000_000 }] })
+  writeUsageDay(state, now, { 状态: '未定稿', 更新时间: new Date().toISOString(), 员工: [{ ...a, 总量: 5_000_000 }] })
+  L = await launch({ root, state })
+  const settings = await openSettings(L)
+  const cap = settings.locator('.chart .cap h4')
+  const sum = settings.locator('.sw-head .sum')
+  const by = (name: string) => settings.locator('.chart').getByRole('button', { name, exact: true })
+
+  await expect(sum).toContainText('最近 30 天合计')
+  await expect(by('近 30 天')).toHaveAttribute('aria-pressed', 'true')
+
+  await by('按月').click()
+  await expect(by('按月')).toHaveAttribute('aria-pressed', 'true')
+  await expect(cap).toContainText(`${month.slice(0, 4)} 年 ${Number(month.slice(5))} 月`)
+  await expect(settings.locator('.chart .xl span')).toHaveCount(days(month))
+  await expect(settings.locator('.vsum .t')).toHaveText(`${short(month)} · 到今天`)
+  await expect(settings.getByRole('button', { name: '下个月' })).toBeDisabled()
+  await expect(settings.getByRole('button', { name: '下个月' })).toHaveCSS('opacity', '0.4')
+  // 看着这个月刷新时不点名月份：跨月那一刻主进程就给新的一个月。点了某一天、翻到以前的月份就钉住
+  const asked = await watchQueries(L)
+  await refocus(settings)
+  await expect.poll(asked).toEqual({ 按月: true })
+  await settings.locator(`.chart .col[data-day="${now}"]`).click()
+  await expect(settings.locator('.vsum .t')).toHaveText(`${label(now)} · 今天`)
+  await refocus(settings)
+  await expect.poll(asked).toEqual({ 按月: true, 月份: month, 选中日: now })
+
+  await settings.getByRole('button', { name: '上个月' }).click()
+  await expect(sum).toHaveText(`${short(last)}合计 20.0M`)
+  await expect(settings.locator('.vsum .t')).toHaveText(`${short(last)} · 整月`)
+  await expect(settings.locator('.vsum .n')).toHaveText('20.0M')
+  await expect(settings.locator('.crow').nth(0)).toContainText('甲员工')
+  await expect(settings.locator('.crow').nth(0)).toContainText('12.0M')
+  await expect(settings.locator('.crow').nth(1)).toContainText('8.0M')
+  await expect(settings.locator('.elist')).toContainText('另外 1 位这个月没用量')
+  await settings.locator('.crow').first().click()
+  await expect(settings.locator('.crow.open .minib i')).toHaveCount(days(last))
+
+  // 点一天只看那天；点「看整月」、再点同一根，都回到整月。翻着旧月份时刷新，不跳回这个月
+  const bar = settings.locator(`.chart .col[data-day="${last}-10"]`)
+  await bar.click()
+  await expect(settings.locator('.vsum .n')).toHaveText('11.0M')
+  await expect(settings.locator('.elist')).toContainText('另外 1 位这天没用量')
+  await settings.getByRole('button', { name: '看整月' }).click()
+  await expect(settings.locator('.vsum .n')).toHaveText('20.0M')
+  await bar.click()
+  await expect(settings.locator('.vsum .t')).toHaveText(label(`${last}-10`))
+  await bar.click()
+  await expect(settings.locator('.vsum .t')).toHaveText(`${short(last)} · 整月`)
+  await refocus(settings)
+  await expect.poll(asked).toEqual({ 按月: true, 月份: last })
+  await expect(settings.locator('.vsum .t')).toHaveText(`${short(last)} · 整月`)
+
+  await by('近 30 天').click()
+  await expect(sum).toContainText('最近 30 天合计')
+  await expect(settings.locator('.vsum .t')).toHaveText(`${label(now)} · 今天`)
+  await expect(settings.locator('.chart .col')).toHaveCount(30)
+  // 近 30 天翻到以前再切「按月」，去图上最后一天所在的那个月，不是这个月
+  await settings.getByRole('button', { name: '往前 30 天' }).click()
+  await expect(cap).toContainText(`– ${label(dayAdd(now, -30))}`)
+  await settings.getByRole('button', { name: '往前 30 天' }).click()
+  const end = dayAdd(now, -60)
+  expect(end.slice(0, 7)).not.toBe(month)
+  await expect(cap).toContainText(`– ${label(end)}`)
+  await by('按月').click()
+  await expect(cap).toContainText(`${end.slice(0, 4)} 年 ${Number(end.slice(5, 7))} 月`)
+
+  // 翻到开始统计的那个月：写明从哪天起，再往前点不动
+  for (let m = end.slice(0, 7); m > first; ) {
+    m = dayAdd(`${m}-01`, -1).slice(0, 7)
+    await settings.getByRole('button', { name: '上个月' }).click()
+    await expect(cap).toContainText(`${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`)
+  }
+  await expect(sum).toHaveText(`${short(first)}合计 0 · ${label(start)}起`)
+  await expect(settings.getByRole('button', { name: '上个月' })).toBeDisabled()
+  await expect(settings.getByRole('button', { name: '上个月' })).toHaveCSS('opacity', '0.4')
 })
