@@ -85,6 +85,7 @@ log({ 类: '环境', 名字: Object.keys(process.env).sort(), 参数: process.ar
 // 查额度也会起 app-server，只有对话进程会要模型目录。
 let recordedSession = false
 let threadId = null
+let threadCwd = ''
 let initialized = false
 let threadModel
 let threadEffort
@@ -201,6 +202,27 @@ function runTurn(turnId, text) {
       note('turn/completed', { threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'API connection error' } } })
       return
     }
+  }
+  // 总管管员工：把要办的写进自己文件夹，等 Crewdeck 回话，照回话说
+  // 要办什么写在话里（演练管员工 {…}），或者测试先放好「演练.json」，老板的话就能跟真的一样干净；只有总管自己能拿，别的员工晚收到消息时不许抢走
+  const desk = path.join(threadCwd ?? '', '..', '员工', '总管', '管员工')
+  const aside = path.join(desk, '演练.json')
+  const errand = path.basename(threadCwd ?? '') === '总管的桌面' && fs.existsSync(aside) ? [fs.readFileSync(aside, 'utf8')].map(x => (fs.rmSync(aside), [x, x]))[0] : /演练管员工 (\{.*\})/.exec(text)
+  if (errand) {
+    const { 慢收 = false, ...what } = JSON.parse(errand[1])
+    const name = `${turnId}.json`
+    const { 口令 } = JSON.parse(fs.readFileSync(path.join(desk, '名册.json'), 'utf8'))
+    fs.writeFileSync(path.join(desk, '要办', name), JSON.stringify({ 口令, ...what }))
+    current.timer = setInterval(() => {
+      const back = path.join(desk, '回话', name)
+      if (!fs.existsSync(back)) return
+      const r = JSON.parse(fs.readFileSync(back, 'utf8'))
+      clearInterval(current.timer)
+      say(turnId, r.办成 ? (r.怎么说 ?? '办好了。') : `没办成：${r.原因 ?? r.怎么说}`)
+      if (慢收) current.timer = setTimeout(() => endTurn(turnId), 1500)
+      else endTurn(turnId)
+    }, 100)
+    return
   }
   if (text.startsWith('演练等待换钥匙')) {
     current.timer = setInterval(() => {
@@ -669,6 +691,7 @@ rl.on('line', (line) => {
         const config = defaults(m.params.cwd)
         return reply(m.id, { thread: { id: 'temporary-defaults' }, model: config.model, reasoningEffort: config.effort })
       }
+      threadCwd = m.params.cwd ?? threadCwd
       threadId = m.method === 'thread/resume' ? m.params.threadId : process.env.FAKE_CODEX_THREAD_ID ?? `thread-${process.pid}-${Date.now()}`
       // 回实际生效的权限：开会话时指定了就按指定的，没指定就按 FAKE_EFFECTIVE_* 模拟「你自己的 Codex 设置」
       const approval = m.params.approvalPolicy ?? process.env.FAKE_EFFECTIVE_APPROVAL ?? 'on-request'

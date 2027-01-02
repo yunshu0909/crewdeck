@@ -7,12 +7,27 @@ import { readLog } from '../../src/main/conversation/log'
 import { setPeerAccess } from '../../src/main/service'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { addMemory } from '../../src/main/memory/store'
+import { askOf } from '../../src/main/roster/post'
 import { Relay } from '../../src/main/relay'
 import { TaskScheduler } from '../../src/main/tasks/scheduler'
 import { FAKE_CODEX, fakeEnv, until } from './brain-helpers'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
 
 // 0.8.6：接旧对话的员工拿不到新规矩——说明变了，就在下一句话前点名变了哪几节
+
+it('总管多一节「管员工」，旧对话也会收到；分身请他找本人，别的员工没有（#168）', () => {
+  const base = { 名字: '总管', 头衔: '', 我是谁: '我是总管', 文件夹: '/根/员工/总管', 工作目录: '/根/总管的桌面', 方法: [], 记忆: [] }
+  const has = (o: object) => instructionSections({ ...base, ...o }).find(s => s.名 === '管员工')?.文
+  expect(has({})).toBeUndefined()
+  const own = has({ 总管: true })!
+  for (const s of ['/根/员工/总管/管员工/要办', '/根/员工/总管/管员工/回话', '/根/员工/总管/管员工/名册.json', '当面跟你说的才办', '点了「删除」才删']) expect(own).toContain(s)
+  const lines = own.match(/\{"操作".*?\}(?=[。，]|$)/gm)!
+  expect(lines).toHaveLength(7) // 教它写的每一种都真认
+  for (const line of lines) expect(() => askOf(JSON.parse(line))).not.toThrow()
+  expect(has({ 总管: true, 分身目录: '/根/分身/1' })).toContain('请他到总管本人的对话里说')
+  const old = fingerprintsOfSections(instructionSections(base))
+  expect(changedInstructionNotice(old, instructionSections({ ...base, 总管: true }))).toContain('【管员工】')
+})
 
 let relay: Relay | undefined
 afterEach(() => relay?.shutdown())

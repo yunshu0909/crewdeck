@@ -1,0 +1,22 @@
+/* 总管管员工的几种卡（#168，定稿 specs/总管管员工/定稿/）。删除卡、找回卡外框、标题、按钮沿用 .card-ask，分部门卡沿用 .card */
+.card-ask.rm { max-width: 520px; }
+.rm .h { font-size: 14px; }
+.rm .rows { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px; }
+.rm .r { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 3px 6px; border-radius: 9px; }
+.rm .r .av { width: 28px; height: 28px; flex: none; }
+.rm .r .row-text { gap: 1px; }
+.rm .r .name { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm .r .sig { font-size: 12px; color: var(--text2); white-space: normal; }
+.rm .r .sig.warn { color: #a34a08; }
+.rm .r.hold-on .name, .rm .r.hold-on .av { opacity: .5; }
+.rm .r .x { width: 26px; height: 26px; border-radius: 50%; flex: none; color: var(--text3); display: grid; place-items: center; }
+.rm .r .x:hover { background: var(--hover); color: var(--text); }
+.rm .r .btn { min-width: 0; }
+.rm .keep { font-size: 12.5px; color: var(--text2); }
+.rm .end { height: 6px; }
+.card .btn, .rm .btn { white-space: nowrap; flex: none; }
+.card.dp { min-width: min(360px, 100%); }
+.card.dp .s { white-space: normal; overflow-wrap: anywhere; }
+.card.dp .s i { font-style: normal; color: var(--text3); margin-left: 8px; }
+.card.dp .more { color: var(--accent); font-size: inherit; padding: 2px 0; }
+@media (prefers-color-scheme: dark) { .rm .r .sig.warn { color: #ffb46d; } }

@@ -26,7 +26,7 @@ export function useSidebarInfo(emps: EmployeeSummary[]) {
         return
       }
       if (!ids.has(event.员工)) return
-      if (event.t === 'tasks' || event.t === 'queue' || event.t === 'turn' || event.t === 'status' ||
+      if (event.t === 'tasks' || event.t === 'queue' || event.t === 'turn' || event.t === 'status' || event.t === 'roster' ||
           (event.t === 'entry' && (event.entry.类 === '确认' || event.entry.内容 === '开始' || event.entry.选择))) {
         load(event.员工)
       }

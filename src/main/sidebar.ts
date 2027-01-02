@@ -58,7 +58,8 @@ export class SidebarState {
   private readonly file: string
   private readonly cloneSpeech = new Map<string, number>()
 
-  constructor(private place: Place, private pageOpened: (page: string) => boolean) {
+  constructor(private place: Place, private pageOpened: (page: string) => boolean,
+    private roster?: (id: string) => SidebarAction[]) {
     this.file = path.join(place.state, '侧栏已看.json')
     try {
       for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(this.file, 'utf8')))) {
@@ -105,6 +106,7 @@ export class SidebarState {
     // 员工请老板存一把密钥、还没处理：也是要老板做的事（#104）。存好、不存、关掉后 keyCard 就没了。
     const keyAsk = relay.keyCard(id)
     if (keyAsk) out.actions.push({ label: '存密钥', text: `${keyAsk.name} · ${keyAsk.variable}`, at: time(entries.at(-1)?.时间) })
+    out.actions.push(...this.roster?.(id) ?? []) // 总管出的删除卡、找回卡还没点（#168）
     if (working) {
       const mark = entries.findLast(e => e.类 === '标记' && (e.内容 === '开始' || e.内容 === '结束'))
       if (mark?.内容 === '开始') out.started = time(mark.时间)

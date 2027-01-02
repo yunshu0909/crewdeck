@@ -387,6 +387,32 @@ describe('首审后补的', () => {
     expect(t.sent).toHaveLength(2)
   })
 
+  it.each([[1, 'none', 2], [2, 'none', 2], [1, 'done', 1], [2, 'done', 1]] as const)('V3 重开时第 %i 次读记录出错、上次那条是 %s：下一遍接着核对，没发的只补一次，发过的不重发', async (nth, finished, times) => {
+    const t = mk({ finished })
+    let r = t.make()
+    r.start()
+    await r.tick()
+    t.setNow('2026-11-28T11:05:30')
+    await r.tick()
+    expect(t.sent).toHaveLength(1)
+    const file = path.join(t.place.state, '例行任务状态.json')
+    const real = fs.readFileSync
+    let seen = 0
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: never, o: never) => {
+      if (p === file && ++seen === nth) throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      return real(p, o)
+    }) as never)
+    r = t.make()
+    t.setNow('2026-11-28T11:06:30')
+    r.start()
+    spy.mockRestore()
+    t.status.v = '在干活' // 这会儿在忙：等空下来再核对，不当成跑完了
+    await r.tick()
+    t.status.v = '空闲'
+    for (let i = 0; i < 3; i++) await r.tick()
+    expect(t.sent).toHaveLength(times)
+  })
+
   it('V4 状态文件里只有打过码的一份；资料里列的也打码', () => {
     const t = mk({ text: '- 每天 11:05 用 sk-abcdefghijklmnopqrstuvwxyz123456 去查\n' })
     expect(listRoutines(t.place, '甲', t.dir)[0]!.事).not.toContain('sk-abcdefghijklmnopqrstuvwxyz123456')

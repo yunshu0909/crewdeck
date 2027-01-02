@@ -2,6 +2,7 @@ import type { WatchView } from './watch'
 import type { KeyAction, KeyRow, KeyRequest } from './api-keys'
 // 主进程和页面共用的约定。只放数据的样子，不放逻辑。
 
+import type { RosterAct, RosterCard } from './roster'
 import type { DeptAction, DeptAsk, DeptDraft, DeptReply, DeptState } from './departments'
 import type { TurnOutcome } from './outcome'
 import type { 名册结果, 关于信息, 用量查询, 用量页 } from './usage'
@@ -63,7 +64,7 @@ export interface GuardChange {
 }
 
 /** 所有需要老板处理的待办事项种类（单一权威登记表：新增种类必须同步在侧栏生产者与呈现表补齐，否则编译与守护单测直接报错）。 */
-export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥', '看一眼长期页', '重新整理'] as const
+export const BOSS_TODO_LABELS = ['回答', '验收', '看一眼', '入职', '存密钥', '看一眼长期页', '重新整理', '删除', '找回'] as const
 export type BossTodoLabel = (typeof BOSS_TODO_LABELS)[number]
 export type BossTodoSource = 'main/sidebar.ts' | 'renderer/components/sidebarModel.ts'
 
@@ -74,7 +75,9 @@ export const BOSS_TODO_META: Record<BossTodoLabel, { tone: 'ask' | 'normal'; sou
   入职: { tone: 'normal', source: 'renderer/components/sidebarModel.ts' },
   重新整理: { tone: 'normal', source: 'main/sidebar.ts' },
   看一眼长期页: { tone: 'normal', source: 'main/sidebar.ts' },
-  存密钥: { tone: 'normal', source: 'main/sidebar.ts' }
+  存密钥: { tone: 'normal', source: 'main/sidebar.ts' },
+  删除: { tone: 'ask', source: 'main/sidebar.ts' },
+  找回: { tone: 'ask', source: 'main/sidebar.ts' }
 }
 
 export function bossTodoClassName(label: BossTodoLabel): string {
@@ -351,6 +354,8 @@ export type Live = { 员工: string } & (
   /** 这位员工「手上的活」变了：新一件、进度、状态、老板回话都推一次。 */
   | { t: 'tray'; 托盘: TrayView }
   | { t: 'page-opened' }
+  /** 总管管员工的卡变了；名册：员工或部门也变了，要重读。 */
+  | { t: 'roster'; 名册?: true }
   /** 「在盯」变了（价、开关、新到的线）；没有「在盯.md」是 null。 */
   | { t: 'watch'; 在盯: WatchView | null }
   | { t: 'queue'; 队列: QueuedMessage[]; 等你回答: boolean }
@@ -585,7 +590,10 @@ export interface CrewdeckApi {
   watch(id: string): Promise<WatchView | null>
   setWatch(id: string, 线: string, 开着: boolean): Promise<WatchView | null>
   deleteWatch(id: string, 线: string): Promise<WatchView | null>
-  /** 删除员工：文件夹挪进系统废纸篓（不是彻底删掉）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
+  /** 总管管员工（#168）：对话里的卡，点卡上的按钮。 */
+  roster(): Promise<RosterCard[]>
+  rosterAct(act: RosterAct): Promise<RosterCard[]>
+  /** 删除员工：文件夹挪进数据目录的「删掉的员工」（不是彻底删掉，能找回来）。总管不能删；它在干活时不行；挪不动就什么都不动、说原因。 */
   removeEmployee(id: string, 分身?: string[]): Promise<EmployeeSummary[]>
   /** 把删掉的总管照模板叫回来（没有总管时侧栏底下「+ 总管」用）；已经有「总管」文件夹就认它。新建返回 新建: true。 */
   restoreChief(): Promise<{ 员工: EmployeeSummary[]; 新建: boolean }>
@@ -638,7 +646,7 @@ export interface CrewdeckApi {
   /** 往上翻：取「在第几条之前」的更早一段对话。 */
   older(id: string, before: number): Promise<{ 对话: LogEntry[]; 还有更早: boolean }>
   /** 总管对话里那些入职了的卡。 */
-  hired(): Promise<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>
+  hired(): Promise<Array<{ id: string; 名字: string; 头衔: string; 时间: string; 部门?: string; 没了?: true }>>
   /** 窗口告诉主进程在看谁、窗口在不在前面（看着的那位清掉没看的点）。 */
   viewing(id: string | undefined, focused: boolean): Promise<void>
   /** 没看的会话：名单、每个新来几轮（红色数字）、最后一条新回复的时刻。 */
@@ -671,6 +679,8 @@ export interface CrewdeckApi {
   usageRoster(): Promise<名册结果>
   /** 用量页一页数据（30 天 + 选中天 + 展开员工 + 自检）；只读日文件。 */
   usagePage(查询?: 用量查询): Promise<用量页>
+  /** 点进「员工」页先看的：上次的结果或名单，马上就有，不等数完。 */
+  usageStaffFirst(): Promise<import('./staff').员工先看>
   /** 「员工」页：每位在册员工按天、按月的次数；只有数，没有对话内容。 */
   usageStaff(): Promise<import('./staff').员工情况>
   /** 离开「员工」页：正在数的停下。 */
@@ -723,6 +733,8 @@ export interface DraftSummary {
   问题: string[]
   /** 这会儿能不能出「入职」卡（检查通过、总管桌面上没有后台活在写）。对话里的卡、侧栏只认它。 */
   出卡?: boolean
+  /** 招的时候说了放哪个部门，入职就进去（#168）。 */
+  部门?: string
   /** 你看到的这一版：点「入职」时原样带回去。 */
   凭据: string
 }

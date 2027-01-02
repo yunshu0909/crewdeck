@@ -10,6 +10,8 @@ import { rootDirs, rootKey, type Place } from '../paths'
 // 窗口只说做了什么，这里读最新的、核对、写，中间不让出：两个请求不会拿到同一份旧记录。
 
 interface Saved { 格式: 1; 版: number; 部门: Dept[] }
+/** 总管这边多两样（#168）：一批人按部门名字放（没有就新建，空的是不分；新：只建几个空的），照当时留的那份还原。 */
+export type DeptInner = DeptAction | { 做: '放'; 人: Array<DeptPerson & { 到: string }>; 新?: string[] } | { 做: '还原'; 版: number; 部门: Dept[] }
 type Read = { 存档: '好' | '坏了' | '读不出'; saved: Saved }
 
 const empty = (): Saved => ({ 格式: 1, 版: 0, 部门: [] })
@@ -57,6 +59,8 @@ class Refuse extends Error {
 
 export class Departments {
   private before?: { 版: number; 部门: Dept[] }
+  /** 最近一次真写进去的：照哪份改的、改成什么样。撤销要用的原样只认这个，不另读一遍。 */
+  last?: { 版: number; 前: Dept[]; 后: Dept[] }
 
   /** chief 给总管的文件夹名：他不进部门。 */
   constructor(private place: Place, private chief: () => string | undefined) {}
@@ -113,7 +117,13 @@ export class Departments {
     }), 在册 }
   }
 
-  act(action: DeptAction): DeptReply {
+  /** 存着的原样（连这会儿不在名册里的人），留着给「撤销」用。 */
+  saved(): { 存档: DeptState['存档']; 版: number; 部门: Dept[] } {
+    const { 存档, saved } = this.load()
+    return { 存档, 版: saved.版, 部门: saved.部门 }
+  }
+
+  act(action: DeptInner): DeptReply {
     const { 存档, saved } = this.load()
     let 新的: string | undefined
     let next: Dept[]
@@ -128,17 +138,20 @@ export class Departments {
     }
     if (存档 === '好' && JSON.stringify(next) === JSON.stringify(saved.部门)) return { ...(新的 ? { 新的 } : {}), 现在: this.view(存档, saved) }
     const after: Saved = { 格式: 1, 版: saved.版 + 1, 部门: next }
+    // 写之前照读的时候那套规矩核一遍：写出一份读不回来的，整个侧栏的部门就都没了
+    if (!parse(JSON.stringify(after))) return { 没成: '这样改会有重名或一人两处，没改成，部门还是原来的样子', 现在: this.view(存档, saved) }
     try {
       this.write(after, 存档 === '坏了')
     } catch (err) {
       console.error(`[crewdeck] 部门没存上：${(err as Error).message}`)
       return { 没成: '没存上，部门还是原来的样子，再试一次', 现在: this.read() }
     }
-    this.before = action.做 === '撤销' ? undefined : { 版: after.版, 部门: saved.部门 }
+    this.last = { 版: after.版, 前: saved.部门, 后: next }
+    this.before = action.做 === '撤销' || action.做 === '还原' ? undefined : { 版: after.版, 部门: saved.部门 }
     return { ...(新的 ? { 新的 } : {}), 写了: true, 现在: this.view('好', after) }
   }
 
-  private apply(a: DeptAction, list: Dept[], saved: Saved): string | undefined {
+  private apply(a: DeptInner, list: Dept[], saved: Saved): string | undefined {
     const here = this.people()
     const find = (id: string) => {
       const d = list.find(x => x.id === id)
@@ -225,6 +238,24 @@ export class Departments {
         if (!list.length) throw new Refuse('一个部门都没放人，没分成')
         return
       }
+      case '放': {
+        const 换人 = a.人.filter(m => !here.some(p => samePerson(p, m))).map(m => m.员工)
+        if (换人.length) throw new Refuse(`${换人.join('、')} 不在名册里了`, { 换人 })
+        for (const name of a.新 ?? []) list.push(make(name))
+        for (const m of a.人) {
+          let to = m.到 ? list.find(d => deptKey(d.名字) === deptKey(m.到)) : undefined
+          if (m.到 && !to) list.push(to = make(m.到))
+          const now = homeOf(m)
+          if (now === to) continue
+          if (now) now.名单 = now.名单.filter(p => !samePerson(p, m))
+          to?.名单.push({ 员工: m.员工, 身份: m.身份 })
+        }
+        return
+      }
+      case '还原':
+        if (saved.版 !== a.版) throw new Refuse('后来又改过，撤销不了')
+        list.splice(0, list.length, ...a.部门)
+        return
       case '撤销':
         if (!this.before || this.before.版 !== a.版 || saved.版 !== a.版) throw new Refuse('后来又变过，撤销不了了')
         list.splice(0, list.length, ...this.before.部门)

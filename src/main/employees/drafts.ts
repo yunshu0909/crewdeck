@@ -10,6 +10,7 @@ import { redact } from '../conversation/redact'
 import { listEmployees, readEmployee } from './store'
 import { FIXED_BRIEF_FILE, readFixedBrief } from './fixed-brief'
 import type { BrainId } from '../../shared/types'
+import { guardedDirs } from './work-dir'
 
 // 总管起草的员工：放在数据根下「总管的桌面/草稿/<文件夹>/」。你在窗口里看过、点「入职」，
 // Crewdeck 才把它挪进员工名册——你看的这一版就算过目了。Crewdeck 只查格式、挪文件，不替你定要不要。
@@ -152,8 +153,8 @@ function summarizeOnce(place: Place, id: string, dir: string, template?: string)
     if (!work) problems.push(`工作目录「${raw}」写法不对：要以 /、~/ 或 {根}/ 开头`)
     else {
       const real = realOr(work)
-      const guarded = [rootDirs(place.root).employees, place.state, draftsDir(place.root)].map(realOr)
-      if (guarded.some((g) => inside(lower(real), lower(g)))) problems.push(`工作目录「${raw}」在员工文件夹、草稿或 Crewdeck 状态里面：换一个`)
+      const guarded = [...guardedDirs(place), realOr(draftsDir(place.root))]
+      if (guarded.some((g) => inside(lower(real), lower(g)))) problems.push(`工作目录「${raw}」在员工文件夹、删掉的员工留底、草稿或 Crewdeck 状态里面：换一个`)
       else if (guarded.some((g) => inside(lower(g), lower(real)))) problems.push(`工作目录「${raw}」把 Crewdeck 的数据也包在里面了：换一个更里层的文件夹`)
       else if (fs.existsSync(work) && !fs.statSync(work).isDirectory()) problems.push(`工作目录「${raw}」是一个文件，不是文件夹`)
       else if (!raw.startsWith('{根}/')) {

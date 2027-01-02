@@ -1,9 +1,10 @@
 import { connectivity } from '../connectivity'
 import fs from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { LogEntry, RoutineItem } from '../../shared/types'
-import { employeeDirOf, rootKey, type Place } from '../paths'
+import { employeeDirOf, rootDirs, rootKey, type Place } from '../paths'
+import { atomicWrite } from '../usage/day'
 import { readInside, safePath } from '../employees/writer'
 import { redact } from '../conversation/redact'
 import { latestSlot, parseRoutines, withoutRoutine, type Routine } from './parse'
@@ -29,6 +30,8 @@ interface EmpState {
   停用: string[]
   队列: Item[]
   正在跑?: { id: string; 事: string; 时刻: string }
+  /** 记录坏了、开没开说不清，先都停着：还没跟老板说。 */
+  记不清?: true
 }
 
 export interface RoutineDeps {
@@ -51,43 +54,65 @@ export interface RoutineDeps {
 
 type All = Record<string, Record<string, EmpState>>
 
-function readAll(place: Place): All {
-  try {
-    const o = JSON.parse(fs.readFileSync(path.join(place.state, STATE_FILE), 'utf8')) as unknown
-    if (o && typeof o === 'object' && !Array.isArray(o)) return o as All
-  } catch {
-    // 没有或坏了：当空的
+/** 存的时候把内容的校验值一起写进去：坏了一位、还能解析的也看得出来。以前存的没有这一栏，照常认。 */
+const CHECK = '校验'
+/** 记录坏过的记号：没有单独记着的人，例行任务都先停着。 */
+const LOST = '坏过'
+
+const checksum = (all: All) => createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 16)
+const isMap = (o: unknown): o is Record<string, unknown> => !!o && typeof o === 'object' && !Array.isArray(o)
+
+/** 没有这份算空的；一时读不出要报错——当成空的写回去，别人关着的任务就全开了。坏了的里面说什么都不信。write：要写回去，坏的那份先留个底。 */
+function readAll(place: Place, write = false): All {
+  const file = path.join(place.state, STATE_FILE)
+  let text: string
+  try { text = fs.readFileSync(file, 'utf8') } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new Error('例行任务的记录这会儿读不出', { cause: err })
   }
-  return {}
+  try {
+    const whole = JSON.parse(text) as unknown
+    const { [CHECK]: sum, ...all } = isMap(whole) ? whole : { [CHECK]: null }
+    if (Object.values(all).every(x => isMap(x) && Object.values(x).every(isMap)) && (sum === undefined || sum === checksum(all as All))) return all as All
+  } catch { /* 解析不了 */ }
+  if (write) fs.copyFileSync(file, `${file}.坏了`)
+  return { [LOST]: {} }
 }
 
+/** 这个数据目录里各位的。记录坏过、又没有他们的：现有的每一条都当关着，老板自己打开才跑。 */
+function mine(place: Place, all: All): Record<string, EmpState> {
+  const own = all[rootKey(place)]
+  if (own || !all[LOST]) return own ?? {}
+  const base = rootDirs(place.root).employees
+  return Object.fromEntries(fs.readdirSync(base, { withFileTypes: true }).filter(d => d.isDirectory()).flatMap(({ name: id }) => {
+    const dir = path.join(base, id)
+    if (!fs.lstatSync(path.join(dir, ROUTINE_FILE), { throwIfNoEntry: false })?.isFile()) return []
+    const list = readRoutinesStrict(dir)
+    if (!list) throw new Error(`${id} 的例行任务这会儿读不出`)
+    return list.length ? [[id, { 处理到: {}, 停用: list.map(r => r.id), 队列: [], 记不清: true as const }]] : []
+  }))
+}
+
+/** 一次换上整份：存不进去就还是原来那份，开关和排着的都不会只改了一半。 */
 function writeAll(place: Place, all: All): void {
-  fs.mkdirSync(place.state, { recursive: true })
-  const target = path.join(place.state, STATE_FILE)
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(all, null, 2))
-    fs.renameSync(tmp, target)
-  } finally {
-    fs.rmSync(tmp, { force: true })
-  }
+  atomicWrite(path.join(place.state, STATE_FILE), JSON.stringify({ [CHECK]: checksum(all), ...all }, null, 2))
 }
 
-function empState(place: Place, id: string): EmpState {
-  const mine = readAll(place)[rootKey(place)]
-  const s = mine && Object.hasOwn(mine, id) ? mine[id] : undefined
+function empState(place: Place, id: string, all = readAll(place)): EmpState {
+  const list = mine(place, all)
+  const s = Object.hasOwn(list, id) ? list[id] : undefined
   return {
     处理到: s?.处理到 && typeof s.处理到 === 'object' ? s.处理到 : {},
     停用: Array.isArray(s?.停用) ? s!.停用.filter((x): x is string => typeof x === 'string') : [],
     队列: Array.isArray(s?.队列) ? s!.队列 : [],
-    ...(s?.正在跑 ? { 正在跑: s.正在跑 } : {})
+    ...(s?.正在跑 ? { 正在跑: s.正在跑 } : {}),
+    ...(s?.记不清 ? { 记不清: true as const } : {})
   }
 }
 
 function saveEmp(place: Place, id: string, st: EmpState): void {
-  const all = readAll(place)
-  const key = rootKey(place)
-  all[key] = { ...(all[key] ?? {}), [id]: st }
+  const all = readAll(place, true)
+  all[rootKey(place)] = { ...mine(place, all), [id]: st }
   writeAll(place, all)
 }
 
@@ -119,18 +144,38 @@ function fileMtime(dir: string): number {
 
 /** 资料要的清单。 */
 export function listRoutines(place: Place, id: string, dir: string): RoutineItem[] {
-  const st = empState(place, id)
+  let st: EmpState
+  try { st = empState(place, id) } catch { return readRoutines(dir).map(r => ({ id: r.id, 时间: r.时间, 事: redact(r.事), 开着: false, 问题: '开没开这会儿读不出，先没在跑' })) }
   return readRoutines(dir).map((r) => ({ id: r.id, 时间: r.时间, 事: redact(r.事), 开着: !st.停用.includes(r.id), ...(r.问题 ? { 问题: redact(r.问题) } : {}) }))
 }
 
 /** 员工删了：它的例行任务状态不留。 */
 export function forgetRoutines(place: Place, id: string): void {
-  const all = readAll(place)
-  const key = rootKey(place)
-  if (all[key] && Object.hasOwn(all[key]!, id)) {
-    delete all[key]![id]
-    writeAll(place, all)
-  }
+  const all = readAll(place, true)
+  const list = mine(place, all)
+  if (!Object.hasOwn(list, id)) return
+  delete list[id]
+  all[rootKey(place)] = list
+  writeAll(place, all)
+}
+
+/** 删员工时留下关着的是哪几条；读不出、坏了返回空，不当成「都开着」（#168）。 */
+export function heldRoutines(place: Place, id: string): string[] | undefined {
+  try {
+    const st = empState(place, id)
+    return st.记不清 ? undefined : st.停用
+  } catch { return undefined }
+}
+
+/** 找回来时照旧关着，别的从现在算起，不在的那几天不补。停用说不准的先全关着。存不进去要报错。 */
+export function resumeRoutines(place: Place, id: string, dir: string, 停用: string[] | undefined, now: Date): void {
+  const all = readRoutinesStrict(dir)
+  if (!all) throw new Error('它的例行任务这会儿读不出')
+  const slots = all.flatMap(r => {
+    const slot = r.排程 && latestSlot(r, now)
+    return slot ? [[r.id, slot.toISOString()] as const] : []
+  })
+  saveEmp(place, id, { 处理到: Object.fromEntries(slots), 停用: 停用 ?? all.map(r => r.id), 队列: [] })
 }
 
 function seenFile(place: Place): string {
@@ -175,26 +220,34 @@ export const routineText = (事: string) => `到点了：${事}。这是例行�
 export class Routines {
   private inFlight = new Set<string>()
   private firstTick = true
+  /** 打开时上次那条还没核对成的（记录一时读不出、写不进）：核对完才往下走，不能当成跑完了。 */
+  private unsettled = new Set<string>()
 
   constructor(private d: RoutineDeps) {}
 
   /** 打开 Crewdeck 时：上次发到一半被关掉的——话根本没发出去的，放回队里再发；发出去了没跑完的，在对话里记一笔、不自动重跑。 */
   start(): void {
     for (const e of this.d.employees()) {
-      try {
-        const st = empState(this.d.place, e.id)
-        if (!st.正在跑) continue
-        if (this.d.status(e.id) === '空闲') {
-          const how = this.d.finished(e.id, st.正在跑.时刻, st.正在跑.事)
-          if (how === 'none') st.队列.unshift({ id: st.正在跑.id, 事: st.正在跑.事, 时刻: st.正在跑.时刻, 补跑: true })
-          else if (how === 'cut') this.d.mark(e.id, `例行任务「${st.正在跑.事}」上次跑到一半被打断了，没有自动重跑`)
-        }
-        delete st.正在跑
-        saveEmp(this.d.place, e.id, st)
-      } catch (err) {
+      this.unsettled.add(e.id)
+      try { this.settle(e.id) } catch (err) {
         console.error(`[crewdeck] ${e.id} 例行任务启动时出错：${(err as Error).message}`)
       }
     }
+  }
+
+  /** 先存好再记一笔：没存上的下一遍重来，不会记两次。 */
+  private settle(id: string): void {
+    const st = empState(this.d.place, id)
+    const was = st.正在跑
+    if (was) {
+      if (this.d.status(id) !== '空闲') return // 这会儿在忙别的：空下来再核对
+      const how = this.d.finished(id, was.时刻, was.事)
+      if (how === 'none') st.队列.unshift({ ...was, 补跑: true })
+      delete st.正在跑
+      saveEmp(this.d.place, id, st)
+      if (how === 'cut') this.d.mark(id, `例行任务「${was.事}」上次跑到一半被打断了，没有自动重跑`)
+    }
+    this.unsettled.delete(id)
   }
 
   /** 开关：只记在 Crewdeck 的状态里。重新打开时从现在算起（不倒补停用期间的）。 */
@@ -263,11 +316,11 @@ export class Routines {
   }
 
   pending(id: string) {
-    return empState(this.d.place, id).队列.length > 0
+    try { return empState(this.d.place, id).队列.length > 0 } catch { return false }
   }
 
   forget(id: string): void {
-    forgetRoutines(this.d.place, id)
+    try { forgetRoutines(this.d.place, id) } catch (err) { console.error(`[crewdeck] ${id} 的例行任务状态没清掉：${(err as Error).message}`) } // 不挡入职
   }
 
   /** 看一遍。forceAway：睡眠刚醒来，上次看过之后到点的都算补跑。 */
@@ -296,6 +349,8 @@ export class Routines {
   }
 
   private async one(id: string, dir: string, awaySince?: number): Promise<void> {
+    if (this.unsettled.has(id)) this.settle(id)
+    if (this.unsettled.has(id)) return
     const st = empState(this.d.place, id)
     const routines = readRoutinesStrict(dir)
     if (!routines) return // 这会儿读不出：先不动它的队列和处理进度，下次再看
@@ -329,6 +384,11 @@ export class Routines {
     // 先到点的先发；同一个时刻的照文件里的先后（排序是稳定的）
     st.队列.sort((a, b) => new Date(a.时刻).getTime() - new Date(b.时刻).getTime())
     const status = this.d.status(id)
+    if (st.记不清 && status === '空闲') { // 先存好再说，没存上的下一遍重来，不会说两次
+      delete st.记不清
+      saveEmp(this.d.place, id, st)
+      this.d.mark(id, '例行任务开没开的记录坏了，先都停着。要用的，在它资料里打开')
+    }
     if (st.正在跑 && status === '空闲') delete st.正在跑 // 上一条跑完了
     // 空闲、没在等你回答、没有上一条还在跑，才发队头那一条（一次只发一条）
     if (!connectivity.blocked && st.队列.length && !st.正在跑 && status === '空闲' && !this.d.waiting(id)) {

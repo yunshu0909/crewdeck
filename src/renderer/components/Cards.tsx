@@ -513,7 +513,7 @@ export function ResumeButton(props: { onResume: () => Promise<void>; label?: str
 }
 
 /** 总管起草的员工：名字 + 管什么 +「看一眼」「入职」；入职了写「已入职」。 */
-export function DraftCard(props: { 名字: string; 头衔: string; done?: boolean; problems?: string[]; onPeek?: () => void; onHire?: () => Promise<void> }) {
+export function DraftCard(props: { 名字: string; 头衔: string; /** 招的时候说了放哪个部门（#168）；没了：入职时它已经不在了；没放成：部门还在，没存上 */ 部门?: string | undefined; 没了?: true; 没放成?: true; done?: boolean; problems?: string[]; onPeek?: () => void; onHire?: () => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string>()
   const bad = !!props.problems?.length
@@ -525,10 +525,13 @@ export function DraftCard(props: { 名字: string; 头衔: string; done?: boolea
       <span className="grow">
         <span className="t">{props.名字}</span>
         <span className="s">{bad ? '还有问题，跟总管说改好再入职' : props.头衔}</span>
+        {props.部门 && !props.done && <span className="s">入职后进「{props.部门}」</span>}
+        {props.没了 && <span className="s">「{props.部门}」已经没有了，先放在「没分部门」</span>}
+        {props.没放成 && <span className="s">没放进「{props.部门}」，部门的记录没存上，先放在「没分部门」</span>}
         {err && <span className="s bad-text">{err}</span>}
       </span>
       {props.done ? (
-        <span className="s">已入职</span>
+        <span className="s">已入职{props.部门 && !props.没了 && !props.没放成 ? ` · ${props.部门}` : ''}</span>
       ) : (
         <>
           <button type="button" className="btn" onClick={props.onPeek}>

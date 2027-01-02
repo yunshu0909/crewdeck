@@ -1,10 +1,11 @@
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { 员工情况 } from '../../shared/staff'
+import type { 员工先看, 员工情况 } from '../../shared/staff'
 import type { 名册结果, 用量查询 } from '../../shared/usage'
 import { employeeIdentity } from '../brains/current'
 import { evidenceVersion } from '../clones/store'
 import { employeeDirOf, type Place } from '../paths'
+import { beijingDay } from './day'
 import { ChildReader, UsagePageReader } from './page-reader'
 import { rosterOf } from './roster'
 
@@ -46,6 +47,15 @@ export function usagePagesIpc(handle: Handle, place: Place, opts: { dir: string;
 
   // 「员工」页每分钟来取一次。窗口换了页面收不到「不看了」的，过两分钟没人取就自己收掉。
   let idle: NodeJS.Timeout | undefined
+  // 上次数好的一份，只留在内存里：再点进来先看它，不对着空白等。隔了天的不给，免得把昨天的「这 7 天」当今天的。
+  // 名单每次现看：文件夹打不开、一位员工都没有，不用等数完就说得清，也不拿旧数字顶着。
+  let last: 员工情况 | undefined
+  handle('crewdeck:usage-staff-first', (): 员工先看 => {
+    const now = opts.now(), 今天 = beijingDay(now)
+    const { 读不出, 名单 } = rosterOf(place)
+    if (读不出 || !名单.length) return { 情况: { 今天, 更新时间: now.toISOString(), ...(读不出 ? { 读不出: '文件夹' } : {}), 部门: [], 名单: [] }, 名单 }
+    return { ...(last?.今天 === 今天 ? { 情况: last } : {}), 名单 }
+  })
   const leave = () => {
     clearTimeout(idle)
     staff.stop('不看了')
@@ -56,6 +66,7 @@ export function usagePagesIpc(handle: Handle, place: Place, opts: { dir: string;
     idle.unref()
     const reply = await staff.ask({ 现在: opts.now().getTime() })
     if ('error' in reply) throw new Error(reply.error)
+    last = reply.情况.读不出 ? undefined : reply.情况
     return reply.情况
   })
   handle('crewdeck:usage-staff-leave', leave)

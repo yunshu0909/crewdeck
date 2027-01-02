@@ -17,6 +17,7 @@ import { toSendFiles, useAsk } from './useAsk'
 import type { CardAnswer } from '../shared/types'
 import { Sidebar } from './components/Sidebar'
 import { SidebarSearch } from './components/SidebarSearch'
+import { RemoveSheet, rosterExtras, useRoster } from './components/RosterCards'
 import { actionsFor, useSidebarInfo } from './components/sidebarModel'
 import { DeptPage } from './components/departments/DeptPage'
 import { moveEmployee, useDepartments } from './components/departments/useDepartments'
@@ -61,7 +62,7 @@ export function App() {
   }, [desk])
   // 总管起草的员工（没入职）、入职了的：每 5 秒、回到窗口时重读；它们是总管对话里的卡
   const [draftList, setDraftList] = useState<DraftSummary[]>([])
-  const [hiredList, setHiredList] = useState<Array<{ id: string; 名字: string; 头衔: string; 时间: string }>>([])
+  const [hiredList, setHiredList] = useState<Awaited<ReturnType<typeof api.hired>>>([])
   // 总管刚停手的那一瞬间，缓存里可能还是上一版草稿：等这次重读回来再让入职
   const [draftFresh, setDraftFresh] = useState(true)
   // 这次草稿列表读成了没有：没读成的，不拿上一次那张卡当新的（可能已经改坏了）
@@ -191,6 +192,7 @@ export function App() {
     lastChief.current = chief.身份
   }, [emps, clearDraftBox, bumpBox])
 
+  const [rosterCards, rosterAct] = useRoster(desk, emps, refreshList) // 总管管员工的卡（#168）
   useEffect(() => {
     void (async () => {
       setBoot(await api.boot())
@@ -641,6 +643,7 @@ export function App() {
     setRemoving({ busy: true })
     try {
       const list = await api.removeEmployee(id, clones)
+      desk.tip({ 话: `「${emps.find((e) => e.id === id)?.名字 ?? id}」删了，资料留着。要找回来，跟总管说一声。` })
       setEmps(list)
       go(list.find((e) => e.总管)?.id ?? list[0]?.id)
       setPanel(false)
@@ -826,13 +829,14 @@ export function App() {
                     {...(summary.总管
                       ? {
                           extras: [
-                            ...hiredList.map((h) => ({ key: `h-${h.id}-${h.时间}`, 时间: h.时间, node: <DraftCard 名字={h.名字} 头衔={h.头衔} done /> })),
+                            ...[...hiredList.map((h) => ({ key: `h-${h.id}-${h.时间}`, 时间: h.时间, node: <DraftCard {...h} done /> })),
+                              ...rosterExtras(rosterCards, detail, rosterAct, (id) => goTo.current(id))].sort((a, b) => a.时间!.localeCompare(b.时间!)),
                             ...(showDrafts ? draftList.filter((d) => d.出卡 ?? !d.问题.length).map((d) => ({
                               key: `d-${d.id}`,
                               node: (
                                 <DraftCard
                                   名字={d.名字}
-                                  头衔={d.头衔}
+                                  头衔={d.头衔} 部门={d.部门}
                                   problems={d.问题}
                                   onPeek={() => {
                                     setViewing(d)
@@ -1143,20 +1147,8 @@ export function App() {
         />
       )}
       {overlay === 'delete' && summary && (
-        <Sheet label="删除员工" onClose={() => !removing.busy && setOverlay(undefined)}>
-          <h3>删除「{summary.名字}」？</h3>
-          <div className="note">它的文件夹会挪进废纸篓，后悔了可以从废纸篓拖回来。它的对话和记忆都在文件夹里，会一起走；不是彻底删掉。</div>
-          {!!profileClones.length && <div className="note">还有 {profileClones.length} 个分身，会一起关掉。</div>}
-          {removing.err && <div className="bad-text">{removing.err}</div>}
-          <div className="sheet-foot">
-            <button type="button" className="btn" disabled={removing.busy} onClick={() => setOverlay(undefined)}>
-              算了
-            </button>
-            <button type="button" className="btn danger-btn" disabled={removing.busy} onClick={() => void doRemove(summary.id, profileClones.map((e) => e.id))}>
-              {removing.busy ? '正在删除…' : '删除'}
-            </button>
-          </div>
-        </Sheet>
+        <RemoveSheet name={summary.名字} clones={profileClones.length} busy={removing.busy} err={removing.err} onClose={() => setOverlay(undefined)}
+          onRemove={() => void doRemove(summary.id, profileClones.map((e) => e.id))} />
       )}
       {overlay === 'peek' && draft && (
         <Sheet label="看一眼" onClose={() => setOverlay(undefined)} wide>

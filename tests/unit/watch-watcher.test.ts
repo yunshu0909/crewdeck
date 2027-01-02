@@ -770,3 +770,34 @@ describe('名字旁那行小字', () => {
     expect(say({ 问题: 'x' })).toBe('在盯的单子有问题')
   })
 })
+
+describe('删了又找回来（#168）', () => {
+  const lines = (t: ReturnType<typeof mk>) => t.w.view('黄金')!.行.map(l => [l.名, l.开着, l.说明] as const)
+  it('到过的接着歇、关着的还关着、今天叫过的档不再叫；重开以后也一样', async () => {
+    const t = await night(TEXT + '- 碰到 3,900\n')
+    await t.go('20T07:46:00')
+    const off = t.w.view('黄金')!.行[2]!
+    t.w.set('黄金', off.id, false)
+    const before = lines(t), calls = t.sent.length
+    expect(calls).toBe(1)
+    const held = JSON.parse(JSON.stringify(t.w.held('黄金'))) as ReturnType<Watcher['held']>
+    t.w.forget('黄金')
+    t.now = at('20T08:00:00')
+    t.w.resume('黄金', t.dir, held)
+    for (const again of [false, true]) {
+      if (again) t.reopen()
+      await t.go(again ? '20T08:12:00' : '20T08:06:00')
+      expect(lines(t)).toEqual(before)
+    }
+    expect(t.sent).toHaveLength(calls)
+  })
+  it('删的时候记录读不出：找回来先都停着，等他自己点；写不进去要报错', async () => {
+    const t = mk()
+    await t.go('19T21:00:00')
+    t.w.forget('黄金')
+    t.w.resume('黄金', t.dir, undefined)
+    expect(t.w.view('黄金')).toMatchObject({ 待认: true, 行: [{ 开着: false }, { 开着: false }] })
+    fs.chmodSync(t.place.state, 0o555)
+    try { expect(() => t.w.resume('黄金', t.dir, undefined)).toThrow() } finally { fs.chmodSync(t.place.state, 0o755) }
+  })
+})

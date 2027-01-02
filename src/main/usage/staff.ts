@@ -48,11 +48,28 @@ const notYours = (line: string): boolean => {
   return !!kind && kind !== '你' && line.indexOf('"序号":', 2) < 0
 }
 
+const LF = 10
+/** 够装下一行开头的序号、时间、类；装不下的认不出，照旧整行细看。 */
+const HEAD_BYTES = 160
+const SEQ = Buffer.from('"序号":')
+
+/** 从这里起的一行肯定不是你说的（和 notYours 同一条规矩），不用把整行拆开。员工的回话又长又多，时间都花在这上面。 */
+function skippable(file: Buffer, from: number, to: number): boolean {
+  const kind = HEAD.exec(file.toString('utf8', from, Math.min(to, from + HEAD_BYTES)))?.[2]
+  if (!kind || kind === '你' || kind.includes('\\')) return false // 写成转义的交给 parseLine 认
+  const again = file.indexOf(SEQ, from + 2)
+  return again < 0 || again >= to
+}
+
 /** 一份对话里你说的话，例行任务到点自动发的另计。内部轮不记成「你」，不用另外排除。
  *  可能丢了你说的话就标坏：宁可写没读到，不给一个偏小的数。 */
-function countTalk(text: string): Talk {
+function countTalk(file: Buffer): Talk {
   const out: Talk = { 天: {}, 定时: {} }
-  for (const line of text.split('\n')) {
+  for (let from = 0, to = 0; from < file.length; from = to + 1) {
+    to = file.indexOf(LF, from)
+    if (to < 0) to = file.length
+    if (skippable(file, from, to)) continue
+    const line = file.toString('utf8', from, to)
     if (!line.trim()) continue
     const e = parseLine(line)
     if (!e && notYours(line)) continue
@@ -188,7 +205,7 @@ export class StaffCounter {
   private talks(dir: string): Talk[] {
     return list(path.join(dir, '对话')).filter((x) => SEG.test(x.name)).map((x): Talk => {
       try {
-        return this.once(safePath(dir, path.join('对话', x.name)), (file) => countTalk(fs.readFileSync(file, 'utf8')))
+        return this.once(safePath(dir, path.join('对话', x.name)), (file) => countTalk(fs.readFileSync(file)))
       } catch {
         return { 天: {}, 定时: {}, 坏: true }
       }

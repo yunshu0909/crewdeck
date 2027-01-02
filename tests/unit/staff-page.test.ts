@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { employeeIdentity, folderMark } from '../../src/main/brains/current'
 import { Departments } from '../../src/main/employees/departments'
 import { rootKey, type Place } from '../../src/main/paths'
@@ -373,6 +373,52 @@ describe('数每位员工', () => {
     fs.rmSync(path.join(dir, '对话'), { recursive: true })
     fs.writeFileSync(path.join(dir, '对话'), '不是文件夹')
     expect(count(place)).toMatchObject({ 读不出: '记录', 名单: [{ id: '独苗' }] })
+  })
+
+  it('员工的回话只看开头，不整行拆开；认不准的行照旧细看，数出来一样', () => {
+    const place = tempPlace()
+    const dir = person(place, '甲')
+    const long = { ...reply('2026-12-20'), 内容: '这段回话很长'.repeat(500) }
+    const nested = { ...reply('2026-12-21'), 内容: { 序号: 9, 字: '里面也有序号' } }
+    const mine = said('2026-12-29', { 内容: '我说的话'.repeat(200) })
+    const swapped = { 类: '你', ...(({ 类: _, ...rest }) => rest)(said('2026-12-28')) }
+    const lines = [long, nested, mine, swapped].map((x) => JSON.stringify(x))
+    fs.mkdirSync(path.join(dir, '对话'), { recursive: true })
+    // 空行、回车换行、最后一行没有换行都要认
+    fs.writeFileSync(path.join(dir, '对话', '0001.jsonl'), lines.join('\r\n\r\n'))
+    const parse = vi.spyOn(JSON, 'parse')
+    const e = one(count(place), '甲')
+    const parsed = parse.mock.calls.map(([x]) => String(x).trim())
+    parse.mockRestore()
+    expect(e.没读到).toBeUndefined()
+    expect(e.天).toEqual({ '2026-12-28': 1, '2026-12-29': 1 })
+    expect(parsed).not.toContain(lines[0])
+    expect(parsed).toContain(lines[2])
+  })
+
+  it('「你」写成转义的也认得：本人、分身、例行任务数出来都和直接写一样', () => {
+    const place = tempPlace()
+    for (const id of ['直写', '转义']) {
+      const dir = person(place, id)
+      for (const who of [dir, clone(dir, 1)]) {
+        talk(who, [said('2026-12-29'), said('2026-12-29', { 例行任务: { 事: '看' } }), reply('2026-12-29')])
+        const file = path.join(who, '对话', '0001.jsonl')
+        if (id === '转义') fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('"类":"你"', '"类":"\\u4f60"'))
+      }
+    }
+    const all = count(place)
+    const [a, b] = [one(all, '直写'), one(all, '转义')]
+    expect(a).toMatchObject({ 天: { '2026-12-29': 2 }, 定时: { '2026-12': 2 }, 分身: { '2026-12': 1 } })
+    for (const k of ['天', '定时', '分身'] as const) expect(b[k]).toEqual(a[k])
+  })
+
+  it('回话后面粘上了你说的半句：还是写没读到，不跳过去', () => {
+    const place = tempPlace()
+    const dir = person(place, '甲', [said('2026-12-29')])
+    const glued = JSON.stringify(reply('2026-12-29')) + JSON.stringify(said('2026-12-29'))
+    fs.appendFileSync(path.join(dir, '对话', '0001.jsonl'), glued)
+    person(place, '乙', [said('2026-12-29')])
+    expect(one(count(place), '甲').没读到).toBe(true)
   })
 
   it('重数时没变过的文件不重读，又说了一句就跟上；一个文件都不写', () => {

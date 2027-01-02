@@ -50,6 +50,8 @@ import { readNotify, writeNotify } from './settings'
 import { explicitHelp, Notifier } from './notify'
 import { SystemNotify } from './system-notify'
 import { hiredList } from './employees/hired'
+import { rosterIpc } from './roster/ipc'
+import { KeptEmployees } from './roster/kept'
 import { Routines } from './routines/scheduler'
 import { routineFinished } from './routines/progress'
 import { installWatch, watchIpc } from './watch/wire'
@@ -397,23 +399,13 @@ function start(keys: ApiKeys): void {
     })
   }
 
-  // 删除员工：真运行放进系统废纸篓；测试模式放进 CREWDECK_TRASH_DIR 指的临时文件夹（绝不碰真的废纸篓）
-  const trash = async (dir: string): Promise<void> => {
-    if (TEST) {
-      const t = process.env.CREWDECK_TRASH_DIR?.trim()
-      if (!t) throw new Error('测试模式没指定废纸篓文件夹')
-      fs.mkdirSync(t, { recursive: true })
-      fs.renameSync(dir, path.join(t, path.basename(dir)))
-      return
-    }
-    await shell.trashItem(dir)
-  }
   // 例行任务和用量统计共用主进程时钟：测试模式可以拨（CREWDECK_NOW 或 __crewdeckSetNow）。
   let nowOverride: number | undefined = TEST && process.env.CREWDECK_NOW ? new Date(process.env.CREWDECK_NOW).getTime() : undefined
   const clock = () => new Date(nowOverride ?? Date.now())
   ;(globalThis as unknown as { __crewdeckSetNow: (iso: string | null) => void }).__crewdeckSetNow = (iso) => {
     nowOverride = iso ? new Date(iso).getTime() : undefined
   }
+  const kept = new KeptEmployees(place, clock) // 删掉的员工留底，不进废纸篓（#168）
   const usage = createUsageStatistics({ place, now: clock, spawnScan: spawnUsageScan })
   // Claude Code 四个简称各对应哪个实际版本：读记录在后台，员工开工报的随时更新（问到列表后以列表报的为准）
   const modelVersions = new ModelVersions(place.state, (版本) => send({ 员工: '', t: 'model-versions', 版本: { ...版本, ...claudeModels.get().版本 } }))
@@ -467,6 +459,7 @@ function start(keys: ApiKeys): void {
     commandEnv: ({ employee }) => brainEnv(employeeEnvironment(place, keys, employee,
       relay.effective(service.assertUsable(place, employee)).脑).env),
     commandNote: ({ employee }, row) => relay.commandNote(employee, commandNote(row, nameOf(employee))),
+    began: (t, boss) => roster.began(t, boss), ended: (t, normal) => roster.ended(t, normal),
     wake: ({ employee }) => {
       try {
         relay.notifyTask(employee, '你的后台活有新消息')
@@ -541,7 +534,7 @@ function start(keys: ApiKeys): void {
     } catch (err) {
       console.error(`[crewdeck] 通知没弹成：${(err as Error).message}`)
     }
-  }, { keys, trash, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices, claudeListed: () => claudeModels.listed(),
+  }, { keys, trash: kept.keep, refresh: brainRefresh, tasks, usage, claudeModels: claudeChoices, claudeListed: () => claudeModels.listed(),
     makeDaily: (id, b) => makeBrain(id, b, undefined, undefined, undefined, true) })
   progressHooks.f = (employee, uuid, rows) => tasks.noteProgress(employee, uuid, rows)
   scrubHooks.f = relay.scrubFor.bind(relay)
@@ -765,6 +758,7 @@ function start(keys: ApiKeys): void {
   }
 
   watchIpc(handle, watcher)
+  const roster = rosterIpc(handle, { place, kept, relay, tasks, watcher, notifier, send, now: clock })
   handle('crewdeck:boot', () => ({ 根: place.root, ...(bootError ? { 错误: bootError } : {}) }))
   // 同一个编号的总管文件夹换了人（同名删了又建、从访达拷回一份新的）：旧例行任务/没看的点/会话不接给新的。
   // 窗口每次重读名册都会经过这里；启动后第一次重读时，文件夹比「总管.json」还新也算换了人。
@@ -1189,10 +1183,8 @@ function start(keys: ApiKeys): void {
   handle('crewdeck:delete-routine', (id, 任务) => routines.remove(String(id), 任务))
   handle('crewdeck:set-routine', (id, 任务, 开着) => service.setRoutine(place, routines, String(id), 任务, 开着))
   handle('crewdeck:remove', async (id, confirmed) => {
-    service.assertRemovable(place, String(id))
     if (confirmed !== undefined && (!Array.isArray(confirmed) || confirmed.some((clone) => typeof clone !== 'string'))) throw new Error('关闭的分身名单不对')
-    await relay.remove(String(id), confirmed)
-    watcher.forget(String(id)); notifier.forget(String(id)) // 盯盘的记录、没看的点不留
+    await roster.remove(String(id), confirmed)
     return withTaskCounts(service.list(place))
   })
   handle('crewdeck:restore-chief', () => {
@@ -1214,7 +1206,7 @@ function start(keys: ApiKeys): void {
   // 总管对话里的草稿：全都给（「看一眼」要看最新检查结果），带一句现在能不能出卡——检查通过、桌面没后台在写才行。
   handle('crewdeck:drafts', () => {
     const busy = chiefDeskBusy()
-    return service.scanDrafts(place, path.join(TEMPLATES, '空白员工')).草稿.map((d) => ({ ...d, 出卡: !busy && d.问题.length === 0 }))
+    return roster.withDept(service.scanDrafts(place, path.join(TEMPLATES, '空白员工')).草稿).map((d) => ({ ...d, 出卡: !busy && d.问题.length === 0 }))
   })
   handle('crewdeck:hire', (id, 凭据) => {
     // 总管这一轮还在干、或桌面上还有后台活在写（主进程这边的状态，不靠窗口先收到）：草稿可能还在改，不能先入职
@@ -1224,6 +1216,7 @@ function start(keys: ApiKeys): void {
     const list = service.hire(place, String(id), 凭据, path.join(TEMPLATES, '空白员工'))
     watcher.forget(String(id)); routines.forget(String(id)) // 入职成了：旧员工的例行任务状态不接给新员工（入职被拦下的不清）
     notifier.forget(String(id)) // 入职成了：同名的旧员工（移走了）留下的点不接给新员工
+    roster.hired(String(id)) // 说好的部门
     return withTaskCounts(list)
   })
   handle('crewdeck:retry-long-page', id => relay.retryPage(String(id)))
@@ -1411,7 +1404,7 @@ function start(keys: ApiKeys): void {
     }
   }
 
-  const sidebar = new SidebarState(place, pageOpened)
+  const sidebar = new SidebarState(place, pageOpened, roster.sidebar)
   handle('crewdeck:sidebar', (id) => sidebar.read(String(id), relay))
   if (TEST) app.setActivationPolicy('accessory')
   app.whenReady().then(async () => {

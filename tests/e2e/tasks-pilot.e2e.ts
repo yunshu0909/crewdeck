@@ -33,7 +33,7 @@ async function start(f = fixture(), enabled = true, holdQuit = false, extra: Rec
     root: f.root, state: f.state, fakeDir: path.join(f.state, '假CLI'), env: {
       CREWDECK_TASKS: enabled ? '1' : '0',
       CREWDECK_NOTIFY_LOG: notices, FAKE_TASK_PILOT: '1',
-      CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', CREWDECK_TRASH_DIR: path.join(f.state, '废纸篓'), ...extra
+      CREWDECK_QUIT_ANSWER: holdQuit ? '先不退' : '退出', ...extra
     }
   })
   await opened.page.locator('.row[data-emp="甲"]').click()

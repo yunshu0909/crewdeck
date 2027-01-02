@@ -248,3 +248,108 @@ test('S4 数得慢时先出名单、写正在数，数完换成真的；切走�
   await settings.close()
   await expect.poll(() => reads(L!)).toBe(0)
 })
+
+/** 数数那一步卡住，放行才往下走；返回怎么放行。 */
+const hold = (l: Launched) => l.app.evaluate(({ ipcMain }) => {
+  const g = globalThis as unknown as { __let?: () => void }
+  const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => Promise<unknown>> })._invokeHandlers
+  const real = handlers.get('crewdeck:usage-staff')!
+  const gate = new Promise<void>((r) => { g.__let = r })
+  ipcMain.removeHandler('crewdeck:usage-staff')
+  ipcMain.handle('crewdeck:usage-staff', async (...a) => { await gate; return real(...a) })
+})
+const release = (l: Launched) => l.app.evaluate(() => (globalThis as unknown as { __let: () => void }).__let())
+/** 点「员工」，量到下面出现第一位要多少毫秒（在页面里量，不算测试程序来回的时间）。 */
+const firstRow = (s: Page) => s.evaluate(() => new Promise<number>((done) => {
+  const t = performance.now()
+  const look = () => { if (document.querySelector('.staff-box .er')) { watch.disconnect(); done(performance.now() - t) } }
+  const watch = new MutationObserver(look)
+  watch.observe(document.body, { childList: true, subtree: true })
+  ;[...document.querySelectorAll<HTMLButtonElement>('.sw-nav button')].find((b) => b.textContent === '员工')!.click()
+}))
+
+test('S6 点进来不空白：头一次先出名单；切走、关窗口再回来先出上次的数字，数完换成新的；隔天的不拿来用', async () => {
+  const [root, state] = [tmp('root'), tmp('state')]
+  const dir = person(root, '甲', said('2026-12-30'))
+  person(root, '乙', said('2026-12-20'))
+  hire(root, state, { 甲: '2026-11-01', 乙: '2026-11-01' })
+  L = await launch({ root, state, env: { CREWDECK_NOW: NOW } })
+  let settings = await openSettings(L)
+  const sum = settings.locator('.staff-sum')
+
+  await hold(L)
+  expect(await firstRow(settings)).toBeLessThan(900) // 以前固定等满 1 秒
+  await expect(sum).toContainText('正在数这个月的记录…')
+  await expect(settings.locator('.er')).toHaveText(['甲', '乙'])
+  await release(L)
+  await expect(sum).toContainText('2 位员工，这 7 天你找过 1 位')
+
+  // 切走再回来：数数还卡着，也先看到上次的
+  await settings.getByRole('button', { name: '额度', exact: true }).click()
+  fs.appendFileSync(path.join(dir, '..', '乙', '对话', '0001.jsonl'), said('2026-12-30').map((x) => JSON.stringify(x)).join('\n') + '\n')
+  await hold(L)
+  expect(await firstRow(settings)).toBeLessThan(900)
+  await expect(sum).toContainText('2 位员工，这 7 天你找过 1 位')
+  await release(L)
+  await expect(sum).toContainText('2 位员工，这 7 天你找过 2 位')
+
+  // 关掉设置再打开，也一样
+  await settings.close()
+  settings = await openSettings(L)
+  await hold(L)
+  await firstRow(settings)
+  await expect(settings.locator('.staff-sum')).toContainText('2 位员工，这 7 天你找过 2 位')
+  await release(L)
+
+  // 过了零点：昨天数的不拿来用，照头一次先出名单
+  await settings.getByRole('button', { name: '额度', exact: true }).click()
+  await L.app.evaluate(() => (globalThis as unknown as { __crewdeckSetNow(iso: string): void }).__crewdeckSetNow('2026-12-31T00:05:00+08:00'))
+  await hold(L)
+  await firstRow(settings)
+  await expect(settings.locator('.staff-sum')).toContainText('正在数这个月的记录…')
+  await release(L)
+  await expect(settings.locator('.staff-sum')).toContainText('2 位员工，这 7 天你找过 2 位')
+})
+
+test('S7 员工文件夹打不开：点进来直接写原因，不空白、不闪旧数字和 0 位员工；读回来再挪走还认得；真没有员工也马上说清', async () => {
+  const [root, state] = [tmp('root'), tmp('state')]
+  person(root, '甲', said('2026-12-30'))
+  L = await launch({ root, state, env: { CREWDECK_NOW: NOW } })
+  const settings = await openSettings(L)
+  const [home, away] = [path.join(root, '员工'), path.join(root, '挪走的')]
+  const body = settings.locator('.staff-body'), sum = settings.locator('.staff-sum')
+  const enter = async () => {
+    await settings.getByRole('button', { name: '额度', exact: true }).click()
+    await hold(L!)
+    await settings.getByRole('button', { name: '员工', exact: true }).click()
+  }
+  /** 数数还卡着，就已经写着原因、有重试；放行后还是它。 */
+  const broken = async () => {
+    await enter()
+    await expect(body).toContainText('文件夹打不开')
+    await expect(body.getByRole('button')).toHaveText('正在读…')
+    await expect(body).not.toContainText('位员工')
+    await release(L!)
+    await expect(body.getByRole('button')).toHaveText('再读一次')
+    await expect(body).toContainText('文件夹打不开')
+  }
+  // 没有上次的数字
+  fs.renameSync(home, away)
+  await broken()
+  fs.renameSync(away, home)
+  await body.getByRole('button').click()
+  await expect(sum).toContainText('1 位员工，这 7 天你找过 1 位')
+  // 有上次的数字
+  fs.renameSync(home, away)
+  await broken()
+  // 文件夹在、真没有员工：不空白，数完还是这句
+  fs.mkdirSync(home)
+  await enter()
+  await expect(sum).toContainText('0 位员工')
+  await expect(sum).not.toContainText('正在数')
+  await release(L)
+  await expect(sum).toContainText('0 位员工')
+  // 上次数到 0 位，再挪走
+  fs.rmdirSync(home)
+  await broken()
+})

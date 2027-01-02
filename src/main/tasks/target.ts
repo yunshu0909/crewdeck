@@ -14,6 +14,14 @@ export interface TaskTarget {
   ownerId?: string
   /** 员工的工作目录：没写目录的活在这里做，排队时和写了目录的活按真实路径比。 */
   work?: string
+  /** 这一轮发给他的那句话（打过码）：总管管员工核对老板说没说过（#168）。 */
+  said?: string
+}
+
+/** 一轮开始、收轮：总管管员工（#168）要知道这一轮是不是老板当面说的。 */
+export interface TurnHooks {
+  began?: (target: TaskTarget, boss: boolean) => void
+  ended?: (target: TaskTarget, normal: boolean) => void
 }
 
 /** 只有收稿时遇到外部改动才沿用开轮设置。未过目的配置、方法和修改授权都不带给帮手。 */

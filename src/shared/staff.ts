@@ -1,4 +1,4 @@
-import { 占比文案 } from './usage'
+import { 占比文案, type 名册项 } from './usage'
 import type { Look } from './types'
 
 // 设置里「员工」页（#165）：主进程按月数好每位员工的几样数，窗口照这里分段、排序、拼文案。
@@ -46,6 +46,12 @@ export interface 员工情况 {
   /** 部门的记录坏了或打不开：谁在哪个部门说不准。 */
   部门没读到?: true
   名单: 员工账[]
+}
+
+/** 点进来先看的：不用数就说得清的（打不开、没有员工）和今天数过的上次结果放「情况」；没有就先看名单。 */
+export interface 员工先看 {
+  情况?: 员工情况
+  名单: 名册项[]
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')

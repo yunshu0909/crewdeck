@@ -50,7 +50,7 @@ Claude Code, Codex, DeepSeek Harness and Antigravity all plug into the same wind
 - **Switch brains anytime.** Out of quota, or a stronger model just shipped? Pick another one under the composer. Crewdeck prepares a handoff from the employee's records and the new brain picks up from there.
 - **Use several at once.** An employee running on Claude Code can pass simple jobs to DeepSeek and the ones that need more thinking to Codex — and name the exact model.
 - **The right brain for each job.** You choose a brain, model and reasoning level for each employee. Workout logs and daily reports run on an everyday model; thinking and coding get the flagship. Your expensive quota goes only where it's worth it.
-- **See what gets used.** The usage page shows how many tokens each employee used, day by day; the quota page shows how much of your Claude Code, Codex and Antigravity subscriptions is left and when they reset. For DeepSeek Harness, check your provider's dashboard.
+- **See what gets used.** The usage page shows how many tokens each employee used, day by day or month by month; the quota page shows how much of your Claude Code, Codex and Antigravity subscriptions is left and when they reset. For DeepSeek Harness, check your provider's dashboard.
 - **Login and billing stay the same.** Crewdeck only launches the vendors' official CLIs on your Mac and doesn't proxy traffic. If you were on a subscription, you still are.
 
 <p align="center"><img src="docs/images/models.jpg" alt="Workout logs and daily reports: everyday model. Thinking and coding: flagship model." width="100%"></p>
@@ -135,7 +135,7 @@ Say hello to it — in the web page for DeepSeek Harness, in Terminal for the ot
 3. Click **Open** once more; you may need your login password. After that it opens normally.
 4. If macOS asks whether Crewdeck can access your Documents folder, click **Allow**. That's where employee folders are created.
 
-**Step 4: say something.** The chief of staff (总管) is at the top of the sidebar and uses Claude Code by default. If you installed a different brain, switch with the brain button under the composer first. Then describe the employee you need and which brain it should use, e.g. "Hire someone to round up industry news every morning, running on Claude Code." When the draft is ready, click 看一眼 (Review) to check it, then 入职 (Hire).
+**Step 4: say something.** The chief of staff (总管) is at the top of the sidebar and uses Claude Code by default. If you installed a different brain, switch with the brain button under the composer first. Then describe the employee you need and which brain it should use, e.g. "Hire someone to round up industry news every morning, running on Claude Code." When the draft is ready, click 看一眼 (Review) to check it, then 入职 (Hire). Later on, just tell it when you want to sort employees into departments, remove someone, or bring them back.
 
 **Updates** take care of themselves: while Crewdeck is running it downloads new versions, and swaps them in when you quit. (0.9.22 and earlier need one manual install.)
 

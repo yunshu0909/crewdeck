@@ -326,9 +326,9 @@ export class Relay {
   status(id: string): RelayStatus {
     if (this.rt.get(id)?.keyCard || this.broker.pending(id).length) return '等你确认'
     const r = this.rt.get(id)
-    if (r?.internal && !r.internal.public) return '在看后台的活'
-    return r?.turnOpen || r?.sending || r?.outcomeDeferred ? '在干活' : '空闲'
+    return r?.internal && !r.internal.public ? '在看后台的活' : r?.turnOpen || r?.sending || r?.outcomeDeferred ? '在干活' : '空闲'
   }
+  going(id: string): boolean { return this.status(id) !== '空闲' && !this.rt.get(id)?.stopping } // 这一轮还开着、没被叫停
 
   /** 这会儿没空下来的员工（在干活、在等你确认）：退出前问一句用。 */
   busy(): string[] {
@@ -1348,7 +1348,7 @@ export class Relay {
           let work: string | undefined
           try { work = this.workDir(rec) } catch { work = undefined }
           r.taskTurn = this.tasks.begin({
-            employee: id, dir: rec.dir, brain: kind, reviewed: rec, ...(work ? { work } : {}),
+            employee: id, dir: rec.dir, brain: kind, reviewed: rec, said: body, ...(work ? { work } : {}),
             methods: userOnlyFiles(rec.clone?.ownerDir ?? rec.dir).filter((file) => file.startsWith('方法/')),
             ...(rec.clone ? { methodDir: rec.clone.ownerDir, ownerId: rec.clone.ownerId } : {})
           }, origin)

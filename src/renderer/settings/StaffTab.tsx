@@ -7,6 +7,7 @@ import '../styles/staff.css'
 
 // 「员工」页（#165，定稿 specs/员工使用情况/定稿/）：这个月你找过谁、多久没找谁。只看，不改任何东西。
 // 打开、切回设置窗口各数一次，开着每 60 秒数一次；重数时旧数字留着。关掉、切走就停。
+// 点进来先看上次的数字，没有就先看名单，不空着等。
 
 const api = window.crewdeck
 const 北京今天 = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
@@ -16,14 +17,13 @@ export function StaffTab() {
   const [data, setData] = useState<员工情况>()
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [slow, setSlow] = useState<名册项[]>()
+  const [names, setNames] = useState<名册项[]>()
   // 不写就是跟着这个月走，跨月自动换到新的一个月
   const [picked, setPicked] = useState<string>()
   const [by, setBy] = useState<看法>('按找')
   const [open, setOpen] = useState<string>()
   const [gone, setGone] = useState<string>()
   const seq = useRef(0)
-  const wait = useRef<number>(undefined)
 
   const pull = useCallback(async () => {
     const id = ++seq.current
@@ -31,10 +31,8 @@ export function StaffTab() {
     try {
       const next = await api.usageStaff()
       if (id !== seq.current) return
-      window.clearTimeout(wait.current)
       setData(next)
       setFailed(false)
-      setSlow(undefined)
     } catch {
       // 数到一半断了：有旧数字就留着，下一分钟再数
       if (id === seq.current) setFailed(true)
@@ -45,17 +43,18 @@ export function StaffTab() {
 
   useEffect(() => {
     let alive = true
+    void api.usageStaffFirst().then(({ 情况, 名单 }) => {
+      if (!alive) return
+      if (情况) setData((d) => d ?? 情况) // 已经数好了就用新的
+      else setNames(名单)
+    }, () => undefined)
     void pull()
-    wait.current = window.setTimeout(() => {
-      void api.usageRoster().then((r) => { if (alive) setSlow(r.名单) }, () => undefined)
-    }, 1000)
     const every = setInterval(() => void pull(), 60_000)
     const again = () => void pull()
     window.addEventListener('focus', again)
     return () => {
       alive = false
       seq.current++
-      window.clearTimeout(wait.current)
       clearInterval(every)
       window.removeEventListener('focus', again)
       void api.usageStaffLeave().catch(() => undefined)
@@ -143,15 +142,15 @@ export function StaffTab() {
               ))}
             </div>
           </>
-        ) : slow ? (
+        ) : names ? (
           <>
             <div className="staff-sum">
-              <b>共 {slow.length} 位员工</b>
+              <b>共 {names.length} 位员工</b>
               <span>正在数这个月的记录…</span>
             </div>
             <div className="staff-lead"><span className="k" />{seg}</div>
             <div className="staff-box">
-              {slow.map((e) => (
+              {names.map((e) => (
                 <div className="er" key={e.身份}>
                   <Avatar e={e} size="sm" />
                   <span className="nm"><b>{e.名字 ?? ''}</b></span>

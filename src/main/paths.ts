@@ -34,7 +34,7 @@ export function stateRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedi
 }
 
 export function rootDirs(root: string) {
-  return { employees: path.join(root, '员工') }
+  return { employees: path.join(root, '员工'), /** 删掉的员工留底（#168）：和在册的一样，谁的工作目录都不能放进来。 */ kept: path.join(root, '删掉的员工') }
 }
 
 /**

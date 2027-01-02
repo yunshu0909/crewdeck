@@ -43,7 +43,7 @@ export type Submission = { file: string; draft: Draft } | { file: string; title?
 const LIMIT = 32 * 1024
 
 /** 先校验文件，再限量读一份。链接、目录、管道和过大的稿件都不能接单。 */
-function readDraft(dir: string, rel: string, checkVersion = true): Record<string, unknown> {
+export function readDraft(dir: string, rel: string, checkVersion = true): Record<string, unknown> {
   const p = safePath(dir, rel)
   const fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
   try {

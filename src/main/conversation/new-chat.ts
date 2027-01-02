@@ -39,7 +39,7 @@ export function chatSession(state: string, dir: string, 号 = chatNow(dir).号):
   return last?.段 === 号 ? last : undefined
 }
 
-const fileOf = (state: string, identity: string) =>
+export const newChatFile = (state: string, identity: string) =>
   path.join(state, '待新开', `${crypto.createHash('sha256').update(identity).digest('hex').slice(0, 32)}.json`)
 
 /** 撤回信息按这个存取。一时认不出是哪位员工就报错：换个名字存进去，回头就找不着了。 */
@@ -60,7 +60,7 @@ function mustRead(file: string): string | undefined {
 }
 
 function save(state: string, identity: string, pending: Pending): void {
-  const file = fileOf(state, identity)
+  const file = newChatFile(state, identity)
   const temp = `${file}.${process.pid}.tmp`
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(temp, JSON.stringify(pending))
@@ -69,7 +69,7 @@ function save(state: string, identity: string, pending: Pending): void {
 
 /** 存着的撤回信息。没有就是没点过；一时读不出就报错。 */
 export function savedChat(state: string, dir: string): Pending | undefined {
-  const file = fileOf(state, identityOf(dir))
+  const file = newChatFile(state, identityOf(dir))
   const text = mustRead(file)
   if (text === undefined) return undefined
   try {
@@ -82,7 +82,7 @@ export function savedChat(state: string, dir: string): Pending | undefined {
 
 /** 按文件夹身份清：删员工、关分身时文件夹已经挪走了也清得掉。 */
 export function forgetNewChat(state: string, identity: string): void {
-  fs.rmSync(fileOf(state, identity), { force: true })
+  fs.rmSync(newChatFile(state, identity), { force: true })
 }
 
 /** 现在这段里有没有真聊过；没发出去的话不算。 */

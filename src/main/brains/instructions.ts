@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { dispatchInstructions, peerRule, PLAIN_COMMANDS } from '../tasks/instructions'
 import { HELPER_FILE } from '../helpers/roster'
+import { rosterRules } from '../roster/post'
 import { FIXED_BRIEF_FILE } from '../employees/fixed-brief'
 
 // 给大脑的员工说明。经各家命令行自己的说明参数送进去，不往项目里写任何文件。
@@ -21,7 +22,7 @@ export interface InstructionSection {
 }
 
 /** 接旧会话时核对这些节。旧版「你记得的事」只供第一次开场用。 */
-const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '在盯', '帮手名单', '规矩', '派活', '长期页', '最近的日报'] as const
+const REMIND_SECTIONS = ['身份', '在哪干活', '做事方法', '例行任务', '在盯', '管员工', '帮手名单', '规矩', '派活', '长期页', '最近的日报'] as const
 
 interface InstructionOptions {
   协作?: PeerAccess
@@ -113,6 +114,12 @@ export function instructionSections(o: InstructionOptions): InstructionSection[]
     ].join('\n')
   })
   if (o.在盯 && !o.分身目录) sections.push({ 名: '在盯', 文: watchRules(path.join(o.文件夹, WATCH_FILE)) })
+  if (o.总管) sections.push({
+    名: '管员工',
+    文: o.分身目录
+      ? '## 管员工（分部门、删员工、找回来）\n- 这些由总管本人办，分身办不了。老板在这里说了，就请他到总管本人的对话里说一声。'
+      : rosterRules(o.文件夹)
+  })
   sections.push({
     名: '帮手名单',
     文: [

@@ -40,7 +40,7 @@ test('崩溃重开后马上退出：上一轮留下的后台帮手进程也要�
     root, state, fakeDir: path.join(state, '假CLI'),
     env: {
       CREWDECK_TASKS: '1', FAKE_TASK_PILOT: '1', CREWDECK_QUIT_ANSWER: '退出',
-      CREWDECK_NOTIFY_LOG: path.join(state, '通知.jsonl'), CREWDECK_TRASH_DIR: path.join(state, '废纸篓')
+      CREWDECK_NOTIFY_LOG: path.join(state, '通知.jsonl')
     }
   })
   opened = first

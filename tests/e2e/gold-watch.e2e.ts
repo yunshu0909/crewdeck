@@ -190,7 +190,7 @@ test('页面一直开着：断网满 30 分钟变橙，连上后说断网时到�
   const s = seed()
   const file = path.join(s.dirs['黄金']!, '在盯.md')
   market(s, CALM)
-  const l = await open(s, '20T07:31:00', { CREWDECK_TRASH_DIR: tmp('trash') })
+  const l = await open(s, '20T07:31:00')
   const line = l.page.locator('.watchline')
   const block = l.page.getByRole('region', { name: '在盯' })
   await pick(l, '黄金')

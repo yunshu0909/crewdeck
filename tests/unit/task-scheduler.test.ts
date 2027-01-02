@@ -479,3 +479,12 @@ it('断网不派，按序开工，断线在同一张卡续两次，旧进程释�
     expect(ledger(a).map((t: { 状态: string }) => t.状态)).toEqual(['卡住', '不做了', '不做了'])
   } finally { blocked.mockRestore() }
 })
+
+it('台账读不了、这一轮没开成：开头和收尾还是成对告诉总管管员工，不留一只一直盯着的（#168）', async () => {
+  const { module, a, runner, wake, mark } = await setup()
+  const seen: string[] = []
+  const scheduler = new module!.TaskScheduler(runner, { wake, mark, began: (_t, boss) => { seen.push(`开 ${boss}`) }, ended: (_t, normal) => { seen.push(`收 ${normal}`) } })
+  fs.mkdirSync(path.join(a.dir, '活', '台账.json'), { recursive: true })
+  expect(scheduler.begin(a, 'user')).toBeUndefined()
+  expect(seen).toEqual(['开 true', '收 false'])
+})

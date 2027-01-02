@@ -93,17 +93,16 @@ test('A2/A3/A5/R7/R8 分身关停、重开、归档和用量走真实 IPC', asyn
 
 test('A4 删除本人核对分身名单，挪动失败后可重试并保全归档', async () => {
   const place = { root: tmp('clones'), state: tmp('state') }
-  const trash = tmp('trash')
+  const kept = path.join(place.root, '删掉的员工')
   const owner = seedEmployee(place.root, '研发', config({ 名字: '研发员工' }), '我是演练员工。')
   acceptGuard(place, '研发')
-  const L = run = await launch({ ...place, env: { CREWDECK_TRASH_DIR: trash } })
+  const L = run = await launch(place)
   const { id } = await L.page.evaluate(() => window.crewdeck.openClone('研发'))
   const archived = findClone(place, id)
   await job(L, id, '甲')
   await L.page.evaluate((clone) => window.crewdeck.submit(clone, '删本人时还没发的话'), id)
   await expect(L.page.evaluate(() => window.crewdeck.removeEmployee('研发'))).rejects.toThrow('请重新确认删除')
-  fs.mkdirSync(path.join(trash, '研发'))
-  fs.writeFileSync(path.join(trash, '研发', '占位'), '演练冲突')
+  fs.writeFileSync(kept, '') // 该是文件夹的地方被一个文件占了：挪不过去
   const remove = () => L.page.evaluate((clone) => window.crewdeck.removeEmployee('研发', [clone]), id)
   await expect(remove()).rejects.toThrow()
   expect(fs.existsSync(owner)).toBe(true)
@@ -111,10 +110,9 @@ test('A4 删除本人核对分身名单，挪动失败后可重试并保全归�
   expect(await L.page.evaluate((clone) => window.crewdeck.runtime(clone).then((r) => r.队列?.[0]?.文字), id))
     .toBe('删本人时还没发的话')
 
-  fs.rmSync(path.join(trash, '研发', '占位'))
-  fs.rmdirSync(path.join(trash, '研发'))
+  fs.rmSync(kept)
   expect(await remove()).toEqual([])
-  const moved = path.join(trash, '研发', '分身', path.basename(archived.dir), '对话', '关掉时没发出.json')
+  const moved = path.join(kept, '研发', '分身', path.basename(archived.dir), '对话', '关掉时没发出.json')
   expect(fs.readFileSync(moved, 'utf8')).toContain('删本人时还没发的话')
 })
 

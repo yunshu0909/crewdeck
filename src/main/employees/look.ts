@@ -167,6 +167,29 @@ function fixedLook(id: string): Look {
   return { 色: (h % COLORS) + 1, 形: (Math.floor(h / COLORS) % SHAPES) + 1 }
 }
 
+/** 删员工时留一份位置和脸，找回来时放回原处（#168）。 */
+export function heldLook(place: Place, id: string): { 位置: number; 外形?: Look } {
+  const key = rootKey(place)
+  const order = readAll(place, ORDER_FILE)[key]
+  const look = recorded(readAll(place, LOOK_FILE), key).get(id)
+  return { 位置: Array.isArray(order) ? order.indexOf(id) : -1, ...(valid(look) ? { 外形: { 色: look.色, 形: look.形 } } : {}) }
+}
+
+export function resumeLook(place: Place, id: string, held: { 位置: number; 外形?: Look }): void {
+  const key = rootKey(place)
+  if (held.位置 >= 0) {
+    const all = readAllStrict(place, ORDER_FILE)
+    const list = Array.isArray(all[key]) ? (all[key] as unknown[]).filter((x): x is string => typeof x === 'string' && x !== id) : []
+    list.splice(Math.min(held.位置, list.length), 0, id)
+    writeAll(place, ORDER_FILE, { ...all, [key]: list })
+  }
+  if (!valid(held.外形)) return
+  const looks = readAllStrict(place, LOOK_FILE)
+  const mine = recorded(looks, key)
+  mine.set(id, held.外形)
+  writeAll(place, LOOK_FILE, { ...looks, [key]: Object.fromEntries(mine) })
+}
+
 /**
  * 这个文件夹名来了一个新员工（入职、重建演练员工）：旧员工留下的位置和脸不接给它，它排最后、重新分外形。
  * 列出时从不清（员工目录一次读不出，不能把大家的顺序和脸都清掉）。

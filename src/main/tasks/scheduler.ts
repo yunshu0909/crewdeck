@@ -21,7 +21,7 @@ import {
 import { carries, cleanFor, guardFor, type ScrubHooks, type ScrubMode } from './leaks'
 import { clearPosts, clearVerdict, dropLeaks, maskVerdict, POSTS, readPosts, readVerdict, type CommandDraft } from './protocol'
 import type { TaskRunner } from './runner'
-import { dispatchAccess, type TaskTarget } from './target'
+import { dispatchAccess, type TaskTarget, type TurnHooks } from './target'
 export type { TaskTarget } from './target'
 
 type Origin = 'user' | 'internal' | 'routine' | 'other'
@@ -101,7 +101,7 @@ function matchingStuckAttempt(task: TaskRecord, reminder: StuckReminder): TaskRe
   return attempt?.尝试于 === reminder.attemptAt ? attempt : undefined
 }
 
-interface Hooks extends ScrubHooks {
+interface Hooks extends ScrubHooks, TurnHooks {
   peerAccess?: (employee: string) => PeerAccess | { 变化: string[] } | undefined
   commandEnv?: (target: TaskTarget) => NodeJS.ProcessEnv
   commandNote?: (target: TaskTarget, row: CommandRecord) => void
@@ -188,6 +188,7 @@ export class TaskScheduler {
   /** 只在实际主轮开工前清旧稿，所有收尾都用本轮对象核对归属。 */
   begin(target: TaskTarget, origin: Origin): TaskTurn | undefined {
     if (this.closing || !tasksEnabled(target.brain)) return
+    this.hooks.began?.(target, origin === 'user')
     try {
       const ref = this.ensure(target)
       const turn: TaskTurn = { ref, origin, writable: false }
@@ -202,7 +203,7 @@ export class TaskScheduler {
       }
       return turn
     } catch {
-      this.hooks.mark(target, '后台活的台账暂时读不了')
+      this.hooks.mark(target, '后台活的台账暂时读不了'); this.hooks.ended?.(target, false) // 这一轮没有收尾可等
       return undefined
     }
   }
@@ -357,7 +358,7 @@ export class TaskScheduler {
 
   /** 回报本轮是否接收了新派出，供主对话抑制普通的完成通知。 */
   finish(turn: TaskTurn, outcome: TurnResult): boolean {
-    const { ref } = turn
+    const { ref } = turn; this.hooks.ended?.(ref.target, outcome.normal)
     if (ref.turn !== turn || !this.usable(ref) || this.closing) return false
     ref.turn = undefined
     let accepted = false

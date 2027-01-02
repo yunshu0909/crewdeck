@@ -31,8 +31,8 @@ const ROOT = path.resolve(import.meta.dirname, '../..')
 
 export const FROZEN_LARGE_FILES: Record<string, number> = {
   'src/main/relay.ts': 3130,
-  'src/main/index.ts': 1551,
-  'src/renderer/App.tsx': 1192,
+  'src/main/index.ts': 1544,
+  'src/renderer/App.tsx': 1184,
   'src/main/brains/dsh.ts': 1011
 }
 
@@ -395,6 +395,38 @@ describe('要老板处理的事项种类集中登记与真实生产/消退/组�
           return {
             active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
             resolved: { emps: [neutralEmp], details: { 甲: resolvedInfo }, drafts: [] }
+          }
+        }
+      },
+      删除: {
+        expectedSource: 'main/sidebar.ts',
+        expectedClass: 'todo-kind ask',
+        build: () => {
+          const place = tempPlace()
+          writeEmployee(place.root, '甲', goodConfig())
+          let waiting = true
+          const state = new SidebarState(place, () => false, () => waiting ? [{ label: '删除', text: '乙员工', at: 1 }] : [])
+          const activeInfo = state.read('甲', baseRelay)
+          waiting = false
+          return {
+            active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
+            resolved: { emps: [neutralEmp], details: { 甲: state.read('甲', baseRelay) }, drafts: [] }
+          }
+        }
+      },
+      找回: {
+        expectedSource: 'main/sidebar.ts',
+        expectedClass: 'todo-kind ask',
+        build: () => {
+          const place = tempPlace()
+          writeEmployee(place.root, '甲', goodConfig())
+          let waiting = true
+          const state = new SidebarState(place, () => false, () => waiting ? [{ label: '找回', text: '乙员工', at: 1 }] : [])
+          const activeInfo = state.read('甲', baseRelay)
+          waiting = false
+          return {
+            active: { emps: [neutralEmp], details: { 甲: activeInfo }, drafts: [] },
+            resolved: { emps: [neutralEmp], details: { 甲: state.read('甲', baseRelay) }, drafts: [] }
           }
         }
       },

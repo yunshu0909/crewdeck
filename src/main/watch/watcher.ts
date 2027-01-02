@@ -171,6 +171,29 @@ export class Watcher {
     }
   }
 
+  /** 删员工时留下每条的样子（#168）；读不出返回空，找回来时先都关着。 */
+  held(id: string): Saved['线'] | undefined {
+    try { return structuredClone(this.load()[id]?.线 ?? {}) } catch { return undefined }
+  }
+  /** 找回来：关着的照旧关着，到过的接着歇，别的从现在盯，今天叫过的档不再叫。存不进去要报错。 */
+  resume(id: string, dir: string, held: Saved['线'] | undefined): void {
+    const mine = this.load()
+    const old = mine[id]
+    const file = readWatch(dir)
+    const 身份 = folderMark(dir)
+    const 线 = held && Object.fromEntries(Object.entries(held).map(([key, s]) => [key, s.停 || s.到过 ? s
+      : { 名: s.名, 起: this.now, ...(s.向 ? { 向: s.向 } : {}), ...(s.叫到 ? { 叫到: s.叫到 } : {}), ...(s.算过 ? { 算过: s.算过 } : {}) }]))
+    if (!线 && file === undefined) throw new Error(UNREADABLE)
+    if (!线 && file) mine[id] = this.unsure(dir, file)
+    else if (线 && Object.keys(线).length) mine[id] = { ...(身份 ? { 身份 } : {}), 线, 待说: [] }
+    else delete mine[id]
+    try { this.write() } catch (err) {
+      if (old) mine[id] = old
+      else delete mine[id]
+      throw err
+    }
+  }
+
   /** 员工删了、换人了：记录清掉，页面上的也收起来。 */
   forget(id: string): void {
     try {
