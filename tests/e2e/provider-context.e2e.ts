@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { BRAIN_UP, confirmBrainSwitch, REPO, launch, tmp } from './helpers'
+import { BEFORE_FALLBACK, BRAIN_UP, confirmBrainSwitch, REPO, launch, tmp } from './helpers'
 
 // P3：同一次运行里连发两条，必须复用同一段第三方会话；不能每条消息都新起一个进程。
 const FAKE_PROVIDER = path.join(REPO, 'tests', 'fakes', 'fake-claude-provider.mjs')
@@ -131,7 +131,7 @@ test('第三方首句复用未开会话的检查结果，必须重连时也能�
     await expect(page.getByLabel('待发消息')).toHaveCount(0)
     await page.getByRole('button', { name: '停下' }).click()
     fs.unlinkSync(gate)
-    await expect(input).toHaveValue(draft)
+    await expect(input).toHaveValue(draft, BEFORE_FALLBACK)
     await expect(bubble).toHaveCount(0)
     await idle()
     await input.press('Enter')
@@ -300,7 +300,7 @@ test('第三方模型核对中可停，重试时回报别的模型仍不发话',
     await send('等核对再发送')
     await expect.poll(events).toEqual(['get_settings'])
     await page.getByRole('button', { name: '停下' }).click()
-    await expect(input).toHaveValue('等核对再发送')
+    await expect(input).toHaveValue('等核对再发送', BEFORE_FALLBACK)
     await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
     await expect(page.locator('.input-note.bad')).toContainText('字和附件还在框里')
     await expect(page.locator('.typing')).toHaveCount(0)

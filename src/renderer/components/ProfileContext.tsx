@@ -4,7 +4,7 @@ import '../styles/profile-tabs.css'
 
 /** 开场说明各节归到面板上的几块（名字照 instructionSections）。 */
 const GROUPS: Array<{ key: string; 名: string; 节: string[] }> = [
-  { key: 'helpers', 名: '帮手规则', 节: ['帮手名单'] },
+  { key: 'helpers', 名: '帮手说明', 节: ['帮手名单'] },
   { key: 'page', 名: '长期页', 节: ['长期页'] },
   { key: 'old', 名: '旧记忆', 节: ['你记得的事'] },
   { key: 'unfiled', 名: '待归位', 节: ['待归位'] },

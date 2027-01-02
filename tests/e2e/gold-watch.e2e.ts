@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, profileTab, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, profileTab, seedEmployee, tmp, type Launched } from './helpers'
 
 // 出事就叫你（定稿 specs/出事就叫你/定稿/）：时钟用 CREWDECK_NOW 拨，行情读临时文件，大脑是假的，全程不联网。
 
@@ -117,7 +117,7 @@ test('它正忙：先弹一句、写一行，停下后再说原因，一共只�
   expect(wakes(s)).toHaveLength(0)
   expect(notes(s)).toMatchObject([{ 种类: '盯到了', 正文: '它正在忙，忙完马上告诉你原因。' }])
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await go(l, '20T07:48:00')
   await expect.poll(() => wakes(s).length, { timeout: 15000 }).toBe(1)
   await expect(page.locator('.say').last()).toContainText('金价跌到 3,594')

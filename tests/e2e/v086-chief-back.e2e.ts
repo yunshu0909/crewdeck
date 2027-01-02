@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { REPO, config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, REPO, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 import { rootKey } from '../../src/main/paths'
 
 // 0.8.7 第 3 件（#9）：没有总管时侧栏底下「+ 总管」把它叫回来。
@@ -69,7 +69,7 @@ test('E4 旧总管还在干活时被挪走：叫回来的新总管是空闲的�
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await page.getByRole('button', { name: '+ 总管' }).click()
   await expect(page.locator('.chief')).toContainText('总管')
-  await expect(page.getByRole('button', { name: '停下' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '停下' })).toHaveCount(0, BEFORE_FALLBACK)
   await page.getByLabel('输入框').fill('收到吗')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say').last()).toContainText('收到：收到吗')

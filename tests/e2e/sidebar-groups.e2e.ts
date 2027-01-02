@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { openClone } from '../../src/main/service'
-import { answerAsk, config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, answerAsk, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 let run: Launched | undefined
 test.afterEach(async () => {
@@ -102,7 +102,7 @@ test('侧栏三组、分身折叠、问题定位与答完即收', async () => {
   await expect(side.locator('.todo-kind')).toHaveText(['验收'])
   await page.locator('.row[data-emp="研发员工"] .name').click()
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(side.locator('h2')).toHaveText(['等你的1', '待命3'])
+  await expect(side.locator('h2')).toHaveText(['等你的1', '待命3'], BEFORE_FALLBACK)
 })
 
 test('打开一张只收这一张，重开仍记得，分身发话收起本人余下的验收', async () => {
@@ -253,7 +253,7 @@ test('两组各拖一次，停手后合在一起仍按原位置排序，重启�
   for (const who of [a, c]) {
     await page.locator(`.row[data-emp="${who}"]`).click()
     await page.getByRole('button', { name: '停下' }).click()
-    await expect(page.locator(`.row[data-emp="${who}"] .busy-meta`)).toHaveCount(0)
+    await expect(page.locator(`.row[data-emp="${who}"] .busy-meta`)).toHaveCount(0, BEFORE_FALLBACK)
   }
   await expect.poll(ids).toEqual([c, d, a, b])
   await run.app.close()

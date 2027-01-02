@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, logLines, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, logLines, seedEmployee, tmp, type Launched } from './helpers'
 
 // 同一个员工原地新开对话（被换掉当场知道那半在 model-swap.e2e.ts；定稿 specs/模型提示与新开对话/定稿/）
 
@@ -104,7 +104,7 @@ test('动-02 1a 在干活时不能新开；窗口最小时不和名字打架', a
   await expect(top(page)).toBeDisabled()
   await expect(top(page)).toHaveAttribute('title', '这一轮结束后才能新开')
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(top(page)).toBeEnabled()
+  await expect(top(page)).toBeEnabled(BEFORE_FALLBACK)
   const b = (await top(page).boundingBox())!
   const bar = (await page.locator('.top').boundingBox())!
   expect(b.height).toBe(28)

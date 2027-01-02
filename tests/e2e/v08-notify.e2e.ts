@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { answerAsk, askCard, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, answerAsk, askCard, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 4 件：通知、没看的点、程序坞（计划 v08-notify 的 N1～N6）
 // 测试模式不弹真的系统通知：主进程把要弹的、程序坞数字、退出前问的那一句写进 CREWDECK_NOTIFY_LOG
@@ -201,7 +201,7 @@ test('N10 同一次停住反复重试不叠加，真正发出去才清掉', asyn
   await expect(s.page.getByRole('button', { name: '停下', exact: true })).toBeVisible()
   await expect.poll(() => badge(s)).toBe(0)
   await s.page.getByRole('button', { name: '停下', exact: true }).click()
-  await expect(s.page.getByRole('button', { name: '发送', exact: true })).toBeVisible()
+  await expect(s.page.getByRole('button', { name: '发送', exact: true })).toBeVisible(BEFORE_FALLBACK)
   expect(badge(s)).toBe(0)
 })
 

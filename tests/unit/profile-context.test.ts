@@ -3,6 +3,7 @@ import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { Brain, BrainEvent } from '../../src/main/brains/types'
 import { acceptGuard } from '../../src/main/employees/guard'
+import { addMemory } from '../../src/main/memory/store'
 import { profileContext } from '../../src/main/profile-context'
 import { Relay } from '../../src/main/relay'
 import { goodConfig, tempPlace, writeEmployee } from './helpers'
@@ -54,6 +55,77 @@ it('DP-CTX-01 建了帮手名单：每轮另附的字数就是附在这句话后
   o.ends[0]!()
   expect(ctx.另附).toBeGreaterThan(0)
   expect(o.sent[0]!.slice(-ctx.另附)).toMatch(/^\n\n【Crewdeck 本轮帮手名单，仅供分工，以此为准】\n- 自己 · 设计$/)
+})
+
+it('长期页的字数分得出说明和已记：空的已记 0；记了东西只有已记涨，标题和空行不算', async () => {
+  const o = office()
+  const page = path.join(o.dir, '记忆', '长期要记的.md')
+  const blank = '### 老板的规矩和偏好\n\n### 项目里定下的\n\n### 还生效的委托\n\n### 东西在哪\n'
+  const size = (c: ReturnType<typeof profileContext>) => c.开场!.块.find(b => b.名 === '长期页')!.字
+  fs.writeFileSync(page, blank)
+  const before = profileContext(o.place, relay!, '甲')
+  expect(before.长期页已记).toBe(0)
+  const line = '- **大白话**：先说结论（老板 2026-11-17）'
+  fs.writeFileSync(page, blank.replace('偏好\n', '偏好\n' + line + '\n'))
+  const after = profileContext(o.place, relay!, '甲')
+  // 那一行和它的换行
+  expect(after.长期页已记).toBe(line.length + 1)
+  // 说明那一半不跟着涨
+  expect(size(after) - after.长期页已记!).toBe(size(before))
+})
+
+it.each([
+  ['普通换行', '\n', '\n', 30], ['CRLF 换行', '\r\n', '\r\n', 31], ['末行没有换行', '\n', '', 29]
+])('长期页 %s：已记照实际带的换行算，说明不变', (_name, eol, tail, kept) => {
+  const o = office()
+  const page = path.join(o.dir, '记忆', '长期要记的.md')
+  const blank = ['### 老板的规矩和偏好', '', '### 项目里定下的', '', '### 还生效的委托', '', '### 东西在哪', ''].join(eol)
+  const guide = () => {
+    const c = profileContext(o.place, relay!, '甲')
+    return { 已记: c.长期页已记!, 说明: c.开场!.块.find(b => b.名 === '长期页')!.字 - c.长期页已记! }
+  }
+  fs.writeFileSync(page, blank)
+  const before = guide()
+  const line = '- **大白话**：先说结论（老板 2026-11-17）'
+  expect(line).toHaveLength(29)
+  fs.writeFileSync(page, blank + line + tail)
+  expect(before.已记).toBe(0)
+  expect(guide()).toEqual({ 已记: kept, 说明: before.说明 })
+})
+
+it('名单字数：没建过、清空、只剩标题、删掉都是 0，再添回来是正数；读不出不给数；每轮另附照旧', async () => {
+  const o = office()
+  const file = path.join(o.dir, '帮手名单.md')
+  const now = () => profileContext(o.place, relay!, '甲')
+  expect(now()).toMatchObject({ 名单: 0, 另附: 0 })
+  fs.writeFileSync(file, '- 自己 · 设计\n')
+  const full = now()
+  expect(full.名单).toBe(full.另附)
+  expect(full.名单).toBeGreaterThan(0)
+  // 真发一轮，记下建过名单
+  await relay!.send('甲', '你好')
+  o.ends[0]!()
+  for (const change of [() => fs.writeFileSync(file, ''), () => fs.writeFileSync(file, '# 帮手名单\n'), () => fs.rmSync(file)]) {
+    change()
+    expect(now().名单).toBe(0)
+    // 发给员工的「还没有」照旧附着，页顶照实数
+    expect(now().另附).toBeGreaterThan(0)
+  }
+  fs.writeFileSync(file, '- 自己 · 设计\n')
+  expect(now().名单).toBe(full.名单)
+  fs.rmSync(file)
+  fs.symlinkSync('/dev/null', file)
+  expect(now().名单).toBeUndefined()
+  expect(now().另附).toBeGreaterThan(0)
+})
+
+it('还没用上长期页、只有旧记忆的员工：不给已记', () => {
+  const o = office()
+  fs.rmSync(path.join(o.dir, '记忆', '长期要记的.md'), { force: true })
+  addMemory(o.dir, '老板说周报周五发')
+  const ctx = profileContext(o.place, relay!, '甲')
+  expect(ctx.旧记忆条数).toBe(1)
+  expect(ctx.长期页已记).toBeUndefined()
 })
 
 it('DP-CTX-01 设置有问题读不出开场说明：给「读不到」，不写成 0', () => {

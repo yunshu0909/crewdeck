@@ -25,8 +25,8 @@ describe('测试入口', () => {
 
 // 入口和登记表是直接给 Node 跑的 ES 模块，和真正的命令共用一套选组。
 const load = createRequire(import.meta.url)
-const { groups, groupsForTest, core } = load('../test-groups.mjs')
-const { createPlan, execute } = load('../../scripts/test-tiers.mjs')
+const { groups, groupsForTest, core, alone } = load('../test-groups.mjs')
+const { createPlan, execute, lanesFrom } = load('../../scripts/test-tiers.mjs')
 const { flakyCommand, holdReasons, judge, passedAlone, readLedger, readReport, rerunCommand, withReport } = load('../../scripts/test-flaky.mjs')
 const windows = fs.readdirSync('tests/e2e', { recursive: true, encoding: 'utf8' })
   .filter(f => f.endsWith('.e2e.ts')).map(f => 'tests/e2e/' + f).sort()
@@ -92,14 +92,36 @@ describe('窗口测试登记', () => {
 })
 
 describe('按改动选组', () => {
-  it('合并前一律完整测一次：再小的界面改动也跑全部应用窗口，只构建一次、只调一次窗口测试', () => {
+  it('合并前一律完整测一次：再小的界面改动也跑全部应用窗口，只构建一次，窗口先一起跑、再单独跑', () => {
     const plan = merge('src/renderer/components/Sidebar.tsx')
-    expect(plan.info.应跑组).toEqual(['typecheck', 'test:unit', 'build', 'test:e2e:app'])
+    expect(plan.info.应跑组).toEqual(['typecheck', 'test:unit', 'build', 'test:e2e:app', 'test:e2e:alone'])
     expect(plan.info.升级全套).toBe(true)
     expect(plan.info.升级原因).toEqual(['合并前完整测一次'])
-    expect(stepNames(plan)).toEqual(['npm run typecheck', 'npm run test:unit', 'npx electron-vite build', 'npx playwright test'])
+    expect(stepNames(plan)).toEqual(['npm run typecheck', 'npm run test:unit', 'npx electron-vite build', 'npx playwright test', 'npx playwright test'])
     expect(plan.info.窗口文件列表).toEqual(windows.filter(f => f !== pack))
     expect(plan.steps.at(-1).args).not.toContain('--grep')
+  })
+
+  it('量卡顿的、会重建 out 的，等别的窗口都跑完再一个一个跑；两批合起来一个不少、不重复', () => {
+    expect(alone.map((stem: string) => 'tests/e2e/' + stem + '.e2e.ts').every((f: string) => windows.includes(f))).toBe(true)
+    for (const mode of ['merge', 'release']) {
+      const plan = createPlan(mode, [{ file: 'src/renderer/components/Sidebar.tsx' }])
+      plan.steps = plan.steps.slice(-2)
+      const filesOf = (args: string[]) => windows.filter(f => args.some(a => a.startsWith('/') && new RegExp(a).test('/' + f)))
+      const [together, single] = plan.steps.map((s: any) => filesOf(s.args)) as [string[], string[]]
+      expect(single).toEqual(mode === 'release' ? [pack, 'tests/e2e/usage-tail.e2e.ts'] : ['tests/e2e/usage-tail.e2e.ts'])
+      expect([...together, ...single].sort()).toEqual(plan.info.窗口文件列表)
+      const workers: string[] = []
+      const code = execute(plan, { commit: 'a'.repeat(40), base: 'b'.repeat(40), lanes: 4, ledger: '/不会写到', runId: '这一次' }, (_cmd: string, args: string[], env: Record<string, string>) => {
+        workers.push(args.find(a => a.startsWith('--workers='))!)
+        fs.writeFileSync(env.PLAYWRIGHT_JSON_OUTPUT_FILE!, JSON.stringify({ config: { rootDir: path.resolve('tests/e2e') }, errors: [],
+          suites: filesOf(args).map(f => ({ title: f, specs: [{ file: f.slice('tests/e2e/'.length), line: 1, title: '一条',
+            tests: [{ status: 'expected', expectedStatus: 'passed', annotations: [], results: [{ duration: 1, errors: [] }] }] }] })) }))
+        return 0
+      })
+      expect(code, mode).toBe(0)
+      expect(workers, mode).toEqual(['--workers=4', '--workers=1'])
+    }
   })
 
   it('只改了文档或单测本身：不开窗口', () => {
@@ -215,16 +237,16 @@ describe('给合并检查的结果文件', () => {
     const base = 'b'.repeat(40)
     const required = plan.info.应跑组
     const read = () => JSON.parse(fs.readFileSync(record, 'utf8'))
-    for (const failAt of [-1, 1, 3]) {
+    for (const failAt of [-1, 1, 3, 4]) {
       let calls = 0
       const code = execute(plan, { commit, base, record }, () => calls++ === failAt ? 7 : 0)
       expect(code).toBe(failAt < 0 ? 0 : 7)
-      expect(calls).toBe(failAt < 0 ? 4 : failAt + 1)
+      expect(calls).toBe(failAt < 0 ? 5 : failAt + 1)
       expect(read()).toEqual({
         提交: commit, 基准: base, 升级全套: true, 升级原因: plan.info.升级原因,
         应跑组: required, 通过组: failAt < 0 ? required : required.slice(0, failAt),
-        失败组: failAt < 0 ? [] : failAt === 1 ? ['test:unit'] : required.slice(3),
-        漏跑组: failAt === 1 ? required.slice(2) : [], 窗口文件列表: plan.info.窗口文件列表,
+        失败组: failAt < 0 ? [] : plan.steps[failAt].labels,
+        漏跑组: failAt < 0 ? [] : plan.steps.slice(failAt + 1).flatMap((s: any) => s.labels), 窗口文件列表: plan.info.窗口文件列表,
         退出码: code, 耗时秒: expect.any(Number), 窗口路数: 1, 时过时不过: [], 最慢: []
       })
     }
@@ -268,9 +290,9 @@ describe('没过的那几项', () => {
   function trial(first: string | undefined, code: number, again: Array<boolean | 'none'> = [], options: { ledger?: string; change?: string; during?: () => void } = {}) {
     const dir = tmp(), record = path.join(dir, '测试结果.json'), ledger = options.ledger ?? path.join(dir, '名单.json')
     const plan = createPlan('merge', [{ file: options.change ?? 'src/renderer/components/Sidebar.tsx' }])
-    plan.steps = plan.steps.slice(-1)
+    plan.steps = plan.steps.filter((s: any) => s.labels.includes('test:e2e:app'))
     plan.info.应跑组 = plan.steps[0].labels
-    plan.expect.窗口 = ['tests/e2e/viewer.e2e.ts']
+    plan.steps[0].files = ['tests/e2e/viewer.e2e.ts']
     const calls: string[][] = []
     let next = 0
     const exit = execute(plan, { commit: 'a'.repeat(40), base: 'b'.repeat(40), record, lanes: 2, ledger, runId: '这一次' }, (_cmd: string, args: string[], env: Record<string, string>) => {
@@ -294,6 +316,11 @@ describe('没过的那几项', () => {
     expect(exit).toBe(0)
     expect(calls[0]!.join(' ')).toContain('--workers=2 --reporter=list,json')
     expect(result).toMatchObject({ 运行号: '这一次', 退出码: 0, 窗口路数: 2, 实际执行用例数: 1, 时过时不过: [], 最慢: [{ 标题: '好的那项', 秒: 1.2 }] })
+  })
+
+  it('路数收 1 到 4，没给就 1 路，别的当场报错', () => {
+    expect([undefined, '1', '2', '4'].map(lanesFrom)).toEqual([1, 1, 2, 4])
+    for (const bad of ['', '0', '5', '2.5', '四']) expect(() => lanesFrom(bad)).toThrow('TEST_LANES')
   })
 
   it('单独重跑 3 遍都过、又不碰那四样：放行，记进名单；不整套重跑；30 天内再来一次就拦', () => {

@@ -16,6 +16,9 @@ type Tab = typeof TABS[number][0]
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
+/** 标题后的字数：教它怎么做的说明和真正的内容分开写，空的时候才看得出是 0。 */
+const split = (guide: number, name: string, own?: number) => `说明 ${fmt(guide)} · ${name} ${own === undefined ? '读不到' : fmt(own)}`
+
 const Chev = () => (
   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="m6 3 5 5-5 5" />
@@ -129,8 +132,8 @@ export function Profile(props: {
       </div>
       <div className="ppane" id="pane-context" role="tabpanel" aria-label="上下文" hidden={tab !== 'context'}>
         <ContextSummary ctx={ctx} />
-      <ProfileHelpers employee={props.face.id} counts={ctx?.开场 ? '规则 ' + fmt(sizes.helpers ?? 0) + ' · 另附 ' + fmt(ctx.另附) : undefined} onAsk={() => props.onAskChange('帮手名单：', props.face.分身?.本人)} />
-      <PageSection visible={tab === 'context'} counts={ctx?.开场 ? fmt((sizes.page || sizes.old) ?? 0) + ' 字' : ctx ? '读不到' : undefined} legacy={!!sizes.old} id={props.face.分身?.本人 ?? props.face.id} target={props.pageTarget?.daily ? undefined : props.pageTarget} view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
+      <ProfileHelpers employee={props.face.id} counts={ctx?.开场 ? split(sizes.helpers ?? 0, '名单', ctx.名单) : undefined} onAsk={() => props.onAskChange('帮手名单：', props.face.分身?.本人)} />
+      <PageSection visible={tab === 'context'} counts={ctx?.开场 ? (sizes.page ? split(sizes.page - (ctx.长期页已记 ?? 0), '已记', ctx.长期页已记 ?? 0) : fmt(sizes.old ?? 0) + ' 字') : ctx ? '读不到' : undefined} legacy={!!sizes.old} id={props.face.分身?.本人 ?? props.face.id} target={props.pageTarget?.daily ? undefined : props.pageTarget} view={detail.长期页} ask={() => props.onAskChange('我想改一下你的长期页：')} />
       <section aria-label="它是谁">
         <h4><span>它是谁 <span className="cnt">{sizes.who ? fmt(sizes.who) + ' 字' : ''}</span></span>
           <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起 ▴' : '展开全文 ▾'}</button>

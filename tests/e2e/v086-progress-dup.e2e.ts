@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.7 第 5 件（#3）：员工话里的「进度：」和下面灰色那行重复，只留一处。
 
@@ -60,7 +60,7 @@ test('P3 干活中间只留一处：员工那段话只有正文，进度在「�
   await expect(page.locator('.log .say').last()).toHaveText('先看完了。')
   expect(times(await logText(page), '读了首页的代码')).toBe(1)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.locator('.typing')).toHaveCount(0)
+  await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
   await expect(page.locator('.steps')).toHaveCount(0)
   expect(await logText(page)).not.toContain('读了首页的代码')
 })
@@ -101,7 +101,7 @@ test('P5 进度句还没归档就停下：气泡里留着这句和「没说完�
   await expect(page.locator('.typing')).not.toContainText('读了首页的代码')
   expect(times(await logText(page), '读了首页的代码')).toBe(1)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.locator('.log .say').last()).toContainText('读了首页的代码（没说完）')
+  await expect(page.locator('.log .say').last()).toContainText('读了首页的代码（没说完）', BEFORE_FALLBACK)
   expect(times(await logText(page), '读了首页的代码')).toBe(1)
 })
 

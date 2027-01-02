@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, openSettings, seedEmployee, tmp, type Launched } from './helpers'
 
 // 问题池 #87：设置窗口左栏去掉「键盘」页；快捷键本身照常能用。
 // 这个文件只证明两件事：左栏没有键盘页、常用快捷键都还能用。
@@ -72,7 +72,7 @@ test('K1 设置左栏没有键盘页；⌘1～⌘9、⌘K、⌘N、⌘I、⌘,�
   await page.getByLabel('输入框').press('Enter')
   await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
   await page.keyboard.press('Meta+.')
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
 
   // 回车发送
   await page.getByLabel('输入框').fill('你好')

@@ -51,16 +51,20 @@ export function rosterForTurn(state: string, dir: string, scrub: (text: string) 
   return rosterText(roster, hadFile, issues)
 }
 
-/** 资料面板只读：算出这一轮会另附的那段，但不记指纹快照（不把「刚改」提前吃掉）。 */
+/**
+ * 资料面板只读：算出这一轮会另附的那段，但不记指纹快照（不把「刚改」提前吃掉）。
+ * 名单是标题上写的字数：一行帮手都没有就是 0（另附的那句「还没有」不算名单），读不出不给数。
+ */
 export function peekRosterForTurn(state: string, dir: string, scrub: (text: string) => string) {
   const roster = readRoster(dir, scrub)
-  const { issues } = parseRoster(roster.text)
+  const { rows, issues } = parseRoster(roster.text)
   let hadFile = false
   if (!roster.error) {
     hadFile = roster.modified !== undefined
     try { hadFile ||= !!JSON.parse(fs.readFileSync(path.join(state, '帮手名单', hash(employeeIdentity(dir)) + '.json'), 'utf8'))?.hadFile } catch { /* 没记过 */ }
   }
-  return rosterText(roster, hadFile, issues)
+  const 另附 = rosterText(roster, hadFile, issues).length
+  return { 另附, 名单: roster.error ? undefined : rows.length ? 另附 : 0 }
 }
 
 function rosterText(roster: Roster, hadFile: boolean, issues: string[]) {

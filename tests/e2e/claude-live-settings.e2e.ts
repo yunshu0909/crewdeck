@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
+import { BEFORE_FALLBACK, demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -64,7 +64,7 @@ test('Claude Code 等设置应答时停下，不发送这一句', async () => {
   await say(page, '准备停掉', false)
   await expect.poll(settingCount).toBeGreaterThan(previousSettings)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByText(/你让它停下了（还没发给大脑）/)).toBeVisible()
+  await expect(page.getByText(/你让它停下了（还没发给大脑）/)).toBeVisible(BEFORE_FALLBACK)
   await expect(page.getByLabel('输入框')).toHaveValue('准备停掉')
   expect(fake.read().filter((row) => row.类 === '一轮').map((row) => row.内容)).toEqual(['原设置'])
   await pick(page, '模型', 'sonnet')

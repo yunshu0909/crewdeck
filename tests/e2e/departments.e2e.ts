@@ -4,7 +4,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { openClone } from '../../src/main/clones/store'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { readEmployee } from '../../src/main/employees/store'
-import { config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // #147 侧栏加部门和搜索。改-/规-/留- 是需求对齐页里的行号；17 个编的员工。
 
@@ -486,7 +486,7 @@ test('改-06 右边那一页盖着对话：没发的字还在，底下点不到�
   await expect(page.locator('.dept-cover')).toHaveCount(0)
   await expect(page.getByRole('complementary', { name: '员工资料' })).toBeVisible()
   await page.keyboard.press('Meta+.')
-  await expect(page.locator('.row[data-emp="读书参谋"] .busy-meta')).toHaveCount(0)
+  await expect(page.locator('.row[data-emp="读书参谋"] .busy-meta')).toHaveCount(0, BEFORE_FALLBACK)
 })
 
 test('改-07 最小窗口 904：有部门那条时右边不比以前窄；断点跟着挪', async () => {
@@ -769,7 +769,7 @@ test('拖人进部门：推过头、从「放到」上起手都放得进；没�
   await shot(page, '38-推过头')
   await page.mouse.up()
   await expect.poll(() => deptFile(o)['钱']).toContain('思考搭档')
-  await expect(toast(page)).toHaveCount(1)
+  await expect(toast(page)).toHaveCount(1, BEFORE_FALLBACK)
   await expect(toast(page)).toContainText('思考搭档 放到「钱」了')
 
   // 从「放到」上起手拖；拖完不弹菜单，单击照旧弹，键盘也照旧
@@ -795,7 +795,7 @@ test('拖人进部门：推过头、从「放到」上起手都放得进；没�
   // 自己取消的不说：按 Esc、往右拖出去、放回他本来的部门
   await page.reload()
   await tab(page, '钱').click()
-  const quiet = async () => { await page.waitForTimeout(150); await expect(missed).toHaveCount(0); expect(await names(page)).toHaveLength(4) }
+  const quiet = async () => { await page.waitForTimeout(150); await expect(missed).toHaveCount(0, BEFORE_FALLBACK); expect(await names(page)).toHaveLength(4) }
   await drag(page, row('思考搭档'), await center(tab(page, '生活')), false)
   await page.keyboard.press('Escape')
   await page.mouse.up()
@@ -862,7 +862,7 @@ test('部门多得要滚：松手前绿着哪个就进哪个，没有看得见�
     const { green, cut, half } = await atUp(page)
     expect({ cut, half, many: green.length > 1 }, `${x} ${end} ${wait}`).toEqual({ cut: false, half: [], many: false })
     const seen = green[0]
-    await expect(toast(page)).toHaveCount(1)
+    await expect(toast(page)).toHaveCount(1, BEFORE_FALLBACK)
     const now = Object.entries(deptFile(o)).find(([, l]) => l.includes(who))![0]
     expect(now, `${x} ${end} ${wait}`).toBe(seen ?? home)
     if (seen) {
@@ -935,7 +935,7 @@ test('拖到一半部门变了：当场放下，绿的撤掉，说清原因；�
   await expect.poll(() => deptFile(o)['电脑']).toContain('电脑巡检员')
   await drag(page, row, await center(tab(page, '钱')))
   await expect.poll(() => deptFile(o)['钱']).toContain('电脑巡检员')
-  await expect(toast(page)).toHaveCount(1)
+  await expect(toast(page)).toHaveCount(1, BEFORE_FALLBACK)
   // 对着的那个部门被删了：不落到顶上来的那格
   await drag(page, row, await center(tab(page, '设计')), false)
   await page.evaluate(async () => {
@@ -968,7 +968,7 @@ test('拖到一半部门变了：往唯一的部门拖、它没了也说一声�
   await expect(tab(page, '唯一')).toHaveClass(/tgt/)
   await undo()
   await expect(page.locator('.rail, .dept-ghost')).toHaveCount(0)
-  await expect(toast(page)).toHaveText(['部门刚才变过，没放进去'])
+  await expect(toast(page)).toHaveText(['部门刚才变过，没放进去'], BEFORE_FALLBACK)
   await page.mouse.up()
   await expect(page.locator('.list .row')).toHaveCount(17)
 
@@ -985,7 +985,7 @@ test('拖到一半部门变了：往唯一的部门拖、它没了也说一声�
   await expect(page.locator('.dept-ghost, .drop-line')).toHaveCount(0)
   await page.mouse.up()
   await page.waitForTimeout(100)
-  await expect(toast(page)).toHaveCount(0)
+  await expect(toast(page)).toHaveCount(0, BEFORE_FALLBACK)
   expect(await names(page)).toEqual(before)
   expect(deptFile(o)['电脑']).toContain('电脑巡检员')
 })
@@ -1005,7 +1005,7 @@ test('没放进去说不说，看鼠标进没进部门那条：从头像边上�
     await page.mouse.move((from + x) / 2, (b.y + 20 + y) / 2, { steps: 3 })
     await page.mouse.move(x, y, { steps: 3 })
     await expect(page.locator('.dept-ghost')).toBeVisible()
-    await expect(missed).toHaveCount(0) // 又拖起来了，上次那句不留着
+    await expect(missed).toHaveCount(0, BEFORE_FALLBACK) // 又拖起来了，上次那句不留着
     if (how === '切走') await page.evaluate(() => { window.dispatchEvent(new Event('blur')) })
     await page.mouse.up()
   }
@@ -1018,7 +1018,7 @@ test('没放进去说不说，看鼠标进没进部门那条：从头像边上�
     await expect(missed, `${from} 绿着切走`).toHaveCount(1)
     await go(from, Math.max(from - 35, b.x + 12), b.y + 8, '切走') // 名单里上下拖，偏了一点
     await page.waitForTimeout(80)
-    await expect(missed, `${from} 上下拖`).toHaveCount(0)
+    await expect(missed, `${from} 上下拖`).toHaveCount(0, BEFORE_FALLBACK)
   }
   expect(deptFile(o)['生活']).toContain('读书参谋')
 })

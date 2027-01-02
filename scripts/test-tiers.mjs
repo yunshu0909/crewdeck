@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { core, groups, groupsForTest, impact } from '../tests/test-groups.mjs'
+import { alone, core, groups, groupsForTest, impact } from '../tests/test-groups.mjs'
 import { flakyCommand, judge, ledgerPath, passedAlone, readReport, RERUNS, rerunCommand, TOO_MANY, withReport } from './test-flaky.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -19,7 +19,7 @@ const listTests = (dir, suffix) => fs.readdirSync(path.join(root, dir), { recurs
 const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // 文件参数按绝对路径正则匹配。grep 按「项目 文件 用例标题」匹配，避免不同文件的同名编号串组。
-// 受影响文件不限制标题，核心只在剩余文件中筛标题，整批只有一次 Playwright 调用。
+// 受影响文件不限制标题，核心只在剩余文件中筛标题；完整测试另把 alone 那几份分出来最后单独跑。
 function playwrightArgs(files, partial) {
   const args = ['playwright', 'test', ...files.map(f => '/' + escape(f) + '$'), '--forbid-only']
   if (Object.keys(partial).length) {
@@ -91,17 +91,23 @@ export function createPlan(mode, changes = [], windows = listTests('tests/e2e', 
 
   if (selected.length) {
     const labels = app ? ['test:e2e:app'] : [...(smoke ? ['core'] : []), ...names]
-    if (needPack) labels.push('test:pack')
+    const single = full ? selected.filter(f => alone.some(stem => f === 'tests/e2e/' + stem + '.e2e.ts')) : []
+    if (needPack && !single.includes(pack)) labels.push('test:pack')
     if (changed.length) labels.push(related ? 'related:e2e' : 'changed:e2e')
     step(['build'], 'npx', 'electron-vite', 'build')
-    step(labels, 'npx', ...playwrightArgs(selected, partial))
+    const windowStep = (names, list) => {
+      step(names, 'npx', ...playwrightArgs(list, partial))
+      Object.assign(steps.at(-1), { files: list, single: list === single })
+    }
+    windowStep(labels, selected.filter(f => !single.includes(f)))
+    if (single.length) windowStep(['test:e2e:alone', ...(single.includes(pack) ? ['test:pack'] : [])], single)
   }
   const info = {
     升级全套: full, 升级原因: release ? ['版本定版'] : full && !reasons.length ? ['合并前完整测一次'] : reasons,
     应跑组: steps.flatMap(s => s.labels), 窗口文件列表: selected
   }
   if (related) info.单测文件列表 = allUnits ? units.sort() : unitFiles
-  const expect = { 单测: allUnits ? units : unitFiles, 窗口: selected }
+  const expect = { 单测: allUnits ? units : unitFiles }
   return { steps, info, partial, evidence, scope: { names: [...affected], changed: [...direct], unknown: release ? ['这一版攒的全部改动'] : unknown }, expect }
 }
 
@@ -109,6 +115,14 @@ function run(cmd, args, env = {}) {
   const result = spawnSync(cmd, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } })
   if (result.error) console.error(result.error.message)
   return result.signal ? 128 + os.constants.signals[result.signal] : result.status ?? 1
+}
+
+/** 窗口测试最多分几路。排队跑.py 也读这一行，定这份代码宽裕时给几路（没有这一行的旧代码给 2）；电脑忙时都给 1。 */
+export const MAX_LANES = 4
+export function lanesFrom(given = '1') {
+  const lanes = /^\d$/.test(given) ? Number(given) : 0
+  if (lanes < 1 || lanes > MAX_LANES) throw new Error('TEST_LANES 只能是 1 到 ' + MAX_LANES)
+  return lanes
 }
 
 const kindOf = ({ args }) => args[0] === 'playwright' ? '窗口' : args.includes('test:unit') ? '单测' : undefined
@@ -174,7 +188,7 @@ export function execute(plan, { commit, base, record, lanes = 1, ledger, runId }
       const kind = ledger ? kindOf(step) : undefined
       let code
       if (kind) {
-        const got = runStep(step, kind, { file: path.join(temp, i + '.json'), lanes, expect: plan.expect[kind], root }, runner)
+        const got = runStep(step, kind, { file: path.join(temp, i + '.json'), lanes: step.single ? 1 : lanes, expect: step.files ?? plan.expect[kind], root }, runner)
         code = got.code
         const ran = got.items.filter(x => x.结果 !== '跳过')
         result.实际执行用例数 = (result.实际执行用例数 ?? 0) + ran.length
@@ -265,8 +279,7 @@ function main([mode, ...args]) {
   }
   console.log('应跑组', plan.info.应跑组.join(', '), '· 窗口文件', plan.info.窗口文件列表.length)
   if (plan.info.升级全套) console.log('完整回归', plan.info.升级原因.join('、'))
-  const lanes = Number(process.env.TEST_LANES ?? 1)
-  if (![1, 2].includes(lanes)) throw new Error('TEST_LANES 只能是 1 或 2')
+  const lanes = lanesFrom(process.env.TEST_LANES)
   if (gate && plan.info.窗口文件列表.length) console.log('窗口测试分', lanes, '路')
   return execute(plan, { commit, base: baseline, record, lanes, ...(gate ? { ledger: ledgerPath(root), runId } : {}) })
 }

@@ -10,6 +10,8 @@ export default defineConfig({
   testMatch: '**/*.e2e.ts',
   workers: 1,
   timeout: 60000,
+  // 分 4 路、电脑又忙时，默认 5 秒会误报。要证明「马上」的断言自己写时限，见 helpers 的 BEFORE_FALLBACK
+  expect: { timeout: 15_000 },
   reporter: [['list']],
   globalSetup: './tests/run-tmp-teardown.ts'
 })

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { answerAsk, askCard, demoBadge, confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, answerAsk, askCard, demoBadge, confirmBrainSwitch, FAKE_CODEX, launch, logLines, tmp, type Launched } from './helpers'
 
 // 0.1 第二件：接上大脑以后的一票否决，都在窗口里点、看、强行关掉再开。大脑是照 Codex 格式说话的假程序。
 
@@ -498,7 +498,7 @@ test('V6l 回答正在发：选项和字都锁住；这时点停下，不发，�
   await expect(card.getByRole('radio', { name: '红色' })).toBeChecked()
   await expect(box).toHaveAttribute('readonly', '')
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.locator('.ask-err')).toContainText('你停下了，这个回答没发出去')
+  await expect(page.locator('.ask-err')).toContainText('你停下了，这个回答没发出去', BEFORE_FALLBACK)
   await expect(card.getByRole('radio', { name: '红色' })).toBeChecked()
   await expect(box).toHaveValue('暗一点')
   await expect(page.locator('.ask-go')).toBeEnabled()
@@ -541,7 +541,7 @@ test('C2 写长期页、进度：资料可见，对话无额外回执；C5 停�
   const r = await page.evaluate(() => window.crewdeck.send('演练员工', '插一句').then(() => 'ok', (e: Error) => e.message))
   expect(r).toMatch(/还在干活/)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByText('你让它停下了')).toBeVisible()
+  await expect(page.getByText('你让它停下了')).toBeVisible(BEFORE_FALLBACK)
   await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
 })
 

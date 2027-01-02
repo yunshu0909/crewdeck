@@ -54,7 +54,7 @@ function rows(dir: string): Array<{ 编号: number; 标题: string; 状态: stri
 const states = (dir: string) => rows(dir).map(({ 状态 }) => 状态)
 const readNotices = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
 // 等后台活做完：几件一起起假大脑进程做完，主员工还要跑一轮汇报。
-// 一串进程，电脑忙时默认 5 秒不够；只给这几处加长，断言不变。
+// 一串进程，电脑忙时默认等待不够；只给这几处加长，断言不变。
 const BACKGROUND_DONE = { timeout: 30_000 }
 
 /** 记下侧栏某位员工那一行和对话底部「正在干」那句出现过的每一句。后台活交回后那一轮只亮几百毫秒，隔一秒看一眼会漏掉，所以盯着页面变化记。 */

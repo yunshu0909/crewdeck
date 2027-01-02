@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { BRAIN_UP, demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
+import { BEFORE_FALLBACK, BRAIN_UP, demoBadge, confirmBrainSwitch, launch, type Launched } from './helpers'
 
 let app: Launched | undefined
 test.afterEach(async () => { await app?.app.close(); app = undefined })
@@ -76,7 +76,7 @@ test('DeepSeek 设值等待中停下，失败保留原话，改选后还能继�
   await box.press('Enter')
   await expect.poll(() => fake.read().some((l) => l.类 === '设选项')).toBe(true)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await expect(box).toHaveValue('准备停掉')
   expect(fake.read().filter((l) => l.类 === '一轮')).toHaveLength(1)
 

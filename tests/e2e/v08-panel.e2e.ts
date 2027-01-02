@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched, profileTab } from './helpers'
+import { BEFORE_FALLBACK, confirmBrainSwitch, config, launch, openSettings, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 // 0.8 第 2 件：输入框里调大脑、资料、设置、找员工（计划 v08-panel 的 P1～P6）
 
@@ -128,9 +128,9 @@ test('P6 键盘：⌘2 切到第 2 位；⌘N 跳到总管预填；⌘. 让它�
   await expect(page.locator('.pill')).toContainText('甲员工')
   await page.getByLabel('输入框').fill('慢慢说')
   await page.getByLabel('输入框').press('Enter')
-  await expect(page.getByRole('button', { name: '停下' })).toBeVisible()
+  await expect(page.locator('.say.live')).toContainText('第1句') // 真开工了再停，不然停的是还没发出去的
   await page.keyboard.press('Meta+.')
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await page.keyboard.press('Meta+N')
   await expect(page.locator('.pill')).toContainText('总管')
   await expect(page.getByLabel('输入框')).toHaveValue('我想要一个新员工：')
@@ -153,14 +153,14 @@ test('P7 首审后补的：设置窗口开着时主窗口草稿还在、没发�
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.card-ask')).toBeVisible()
   await page.keyboard.press('Meta+.')
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
 
   await page.getByLabel('输入框').fill('第一轮慢慢说')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say.live')).toContainText('第1句')
   await page.keyboard.press('Meta+.')
   await page.keyboard.press('Meta+.')
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await page.getByLabel('输入框').fill('第二轮慢慢说')
   await page.getByLabel('输入框').press('Enter')
   await expect(page.locator('.say.live')).toContainText('第3句', { timeout: 15000 })
@@ -181,10 +181,25 @@ test('H6 H7 H8 名单只读、热更新、最新改动半小时、分身共用�
   await page.locator('.pill').click()
   const section = page.getByRole('region', { name: '帮手', exact: true })
   await expect(section).toContainText('还没有帮手，派活都用自己的大脑')
+  const size = section.locator('h4 .cnt')
+  await expect(size).toHaveText(/ · 名单 0$/)
   const file = path.join(root, '员工', '甲', '帮手名单.md')
   const row = '- Astra · codex · gpt-6.3-astra · high · 写代码 · 默认'
   fs.writeFileSync(file, row)
   await expect(section).toContainText('Astra 6.3')
+  await expect(size).toHaveText(/ · 名单 [1-9]\d*$/)
+  // 清空：框里说没有，数字也得是 0
+  fs.writeFileSync(file, '')
+  await expect(section).toContainText('还没有帮手')
+  await expect(size).toHaveText(/ · 名单 0$/)
+  // 读不出：不写成数
+  fs.rmSync(file)
+  fs.symlinkSync('/dev/null', file)
+  await expect(section).toContainText('读不懂')
+  await expect(size).toHaveText(/ · 名单 读不到$/)
+  fs.rmSync(file)
+  fs.writeFileSync(file, row)
+  await expect(size).toHaveText(/ · 名单 [1-9]\d*$/)
   await expect(section).toContainText('· 高')
   await expect(section).toContainText('默认')
   await expect(section).toContainText('刚改')
@@ -210,6 +225,7 @@ test('H6 H7 H8 名单只读、热更新、最新改动半小时、分身共用�
   await expect(section).toContainText('甲员工 ')
   fs.unlinkSync(file)
   await expect(section).toContainText('还没有帮手')
+  await expect(size).toHaveText(/ · 名单 0$/)
 })
 
 test('H8 从分身请求修改帮手名单，切回本人预填，两边的草稿互不影响', async () => {

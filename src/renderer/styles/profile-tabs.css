@@ -7,6 +7,9 @@
 .ppane[hidden] { display: none; }
 .ppane > .lead { margin: 0 3px; font-size: 11.5px; color: var(--text3); }
 .panel h4 .cnt { margin-left: 6px; font-weight: 400; color: var(--text3); font-variant-numeric: tabular-nums; }
+/* 两个数写在一行：记到上万字也不折行 */
+.panel .helpers h4 .cnt, .panel .long-page h4 .cnt { font-size: 11px; white-space: nowrap; }
+.panel .helpers h4 button, .panel .long-page h4 button { flex: none; }
 .panel .line .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 .ctx-sum { padding: 10px 12px; border-radius: 12px; background: var(--bubble); display: flex; flex-direction: column; gap: 6px; }

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { BRAIN_UP, config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, BRAIN_UP, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.2 第 1 件：发图片和文件。加号选、拖进来、粘贴；发之前输入框上面看得到、能去掉；发出去后气泡里有小图和文件名；
 // 假大脑收到图和位置；只发附件；原文件被挪走有提示；干活时附件留在框里；切走再回来还在。
@@ -151,7 +151,7 @@ test('A5 忙时回车把字和附件入队，⌘. 只停当前轮并留下待发
   await expect(page.getByLabel('要发的附件')).toHaveCount(0)
   await box.fill('输入框里的新草稿')
   await box.press('Meta+.')
-  await expect(queue).toContainText('还没发')
+  await expect(queue).toContainText('还没发', BEFORE_FALLBACK)
   await expect(queue).toContainText('下一句')
   await expect(box).toHaveValue('输入框里的新草稿')
   expect(L!.fake.read().filter((l) => l.类 === '一轮')).toHaveLength(1)

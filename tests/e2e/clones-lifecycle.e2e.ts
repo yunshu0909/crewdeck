@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test'
 import { findClone } from '../../src/main/clones/store'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { readLedger } from '../../src/main/usage/ledger'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 let run: Launched | undefined
 test.afterEach(async () => {
@@ -81,7 +81,7 @@ test('A2/A3/A5/R7/R8 分身关停、重开、归档和用量走真实 IPC', asyn
   expect((await runtime()).队列 ?? []).toEqual([])
   await restarted.page.evaluate(([id, data]) => window.crewdeck.submit(id!, '乙关掉时没发出', [{ 名字: '截图.png', 数据: data! }]), [b, PNG])
   await restarted.page.evaluate((id) => window.crewdeck.stop(id), b)
-  await expect.poll(async () => (await runtime()).状态).toBe('空闲')
+  await expect.poll(async () => (await runtime()).状态, BEFORE_FALLBACK).toBe('空闲')
   expect((await runtime()).队列).toMatchObject([{ 文字: '乙关掉时没发出', 原因: '被你停下' }])
   expect(await restarted.page.evaluate((id) => window.crewdeck.closeClone(id), b)).toEqual({ 状态: '已关' })
   const archive = JSON.parse(fs.readFileSync(path.join(archived.dir, '对话', '关掉时没发出.json'), 'utf8'))

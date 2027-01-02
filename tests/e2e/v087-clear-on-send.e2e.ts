@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, confirmBrainSwitch, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, confirmBrainSwitch, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 点发送就清空输入框和等着发的附件；未保存或主动停下才放回，已记录的失败从对话重试
 
@@ -98,7 +98,7 @@ test('P3 还没接上就停下：字和附件回到框里', async () => {
   await expect(box(page)).toHaveValue('', { timeout: 400 })
   await expect.poll(() => fake.read().filter((row) => row.类 === '选项控制').length).toBeGreaterThan(0)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.locator('.input-note.bad')).toContainText('字和附件还在框里')
+  await expect(page.locator('.input-note.bad')).toContainText('字和附件还在框里', BEFORE_FALLBACK)
   await expect(box(page)).toHaveValue(text)
   await expect(chips(page).locator('.att-chip')).toHaveCount(1)
 })
@@ -163,7 +163,7 @@ test('首句和叫醒提示一起出现，接通后回到在想，第二句不�
   await expect(page.locator('.me')).toHaveCount(1)
   await expect.poll(() => fake.read().some(row => row.类 === '一轮')).toBe(true) // 真接上了再停；没接上就停的，下一句要重新接，由下面「没起好时点停下」那条守
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.locator('.typing')).toHaveCount(0)
+  await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
   fs.unlinkSync(gate)
   expect(await firstStatus(page, '第二句慢慢说')).toBe('在想')
   await expect(page.locator('.me')).toHaveCount(2)
@@ -233,7 +233,7 @@ test('还没接上时已经在写下一句，按快捷键停下：上一句连�
   await expect(page.locator('.say').last()).toContainText('第1句')
   // 重试已经送到、说到一半再停：那句发过了，不能再给「重试」
   await page.keyboard.press('Meta+.')
-  await expect(page.locator('.typing')).toHaveCount(0)
+  await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
   await expect(page.locator('.marker').last()).toContainText('你让它停下了')
   await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
   await expect(box(page)).toHaveValue('第二句')
@@ -333,7 +333,7 @@ test('重试发出就清除程序坞停住红点，中途停下也不残留', as
     await expect.poll(() => fake.read().filter(row => row.类 === '一轮').length).toBe(round)
     await expect.poll(badge).toBe(0)
     await page.getByRole('button', { name: '停下' }).click()
-    await expect(page.locator('.typing')).toHaveCount(0)
+    await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
     expect(badge()).toBe(0)
   }
 })

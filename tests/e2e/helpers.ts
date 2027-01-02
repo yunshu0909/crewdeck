@@ -12,8 +12,11 @@ export const FAKE_DSH = path.join(REPO, 'tests', 'fakes', 'fake-dsh.mjs')
 export const FAKE_CLAUDE = path.join(REPO, 'tests', 'fakes', 'fake-claude.mjs')
 export const FAKE_AGY = path.join(REPO, 'tests', 'fakes', 'fake-agy.mjs')
 
-/** 等假大脑起好、回第一句：电脑忙时光起进程、开会话就可能超过默认 5 秒。只给「该出现」的等待用，「不该出现」的别用。 */
+/** 等假大脑起好、回第一句：电脑忙时光起进程、开会话就可能超过默认等待。只给「该出现」的等待用，「不该出现」的别用。 */
 export const BRAIN_UP = { timeout: 30_000 }
+
+/** 软件自己 8 秒收提示、10 秒强制停下或收起查询：等过了头，正常的那条路坏了也会被兜底盖住。这些断言单独钉在 5 秒，不跟默认等待放宽。 */
+export const BEFORE_FALLBACK = { timeout: 5_000 }
 
 export const tmp = (tag: string) => fs.mkdtempSync(path.join(os.tmpdir(), `crewdeck-e2e-${tag}-`))
 

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
+import { BEFORE_FALLBACK, config, launch, seedEmployee, tmp, type Launched, profileTab } from './helpers'
 
 let run: Launched
 test.afterEach(async () => { await run?.app.close().catch(() => undefined) })
@@ -213,7 +213,7 @@ test('R11 分身单独记账，确认现在关连命令一起停', async () => {
   await button('关掉 研发员工 · 2').click()
   await expect(page.getByRole('dialog')).toContainText('还在干活')
   await button('现在停下并关掉').click()
-  await expect(page.locator('.clone-slot')).toHaveCount(0)
+  await expect(page.locator('.clone-slot')).toHaveCount(0, BEFORE_FALLBACK)
   await expect(tag()).toHaveCount(0)
   expect(alive(pid)).toBe(false)
   expect(internal()).toEqual([])

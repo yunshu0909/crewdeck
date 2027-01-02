@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { confirmBrainSwitch, launch, openSettings, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, confirmBrainSwitch, launch, openSettings, tmp, type Launched } from './helpers'
 
 // 问题池 #62 额度页：设置窗口左栏「用量」下面一项「额度」，一家一张卡（定稿：额度设计/定稿/）。
 // 数据都来自替身：假 Claude 干活时吐 rate_limit_event、假 Codex 回 account/rateLimits/read、假 agy 跑 usage。
@@ -174,7 +174,7 @@ test('Q5 审核意见 2：页面开着跨过 Claude 的恢复时刻，回到窗�
   await expect(five.locator('.quota-reset')).toHaveText(/^已用完 · /)
   await s.waitForTimeout(Math.max(0, reset - Date.now()) + 300)
   await s.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await expect(five.locator('.quota-reset')).toHaveText('已过刷新时间，等下次干活时报')
+  await expect(five.locator('.quota-reset')).toHaveText('已过刷新时间，等下次干活时报', BEFORE_FALLBACK)
   await expect(five.locator('.quota-win-val')).toHaveText('剩 —')
 })
 
@@ -322,11 +322,11 @@ test('Q13 认出换号：等新号时不显示旧号，超时也不退回旧号'
   fs.writeFileSync(rateFile, 'hang')
   await s.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(card(s, 'Codex')).toContainText('查询中…')
-  await expect(card(s, 'Codex')).not.toContainText('77%剩余')
-  await expect.poll(() => fs.existsSync(cache)).toBe(false)
+  await expect(card(s, 'Codex')).not.toContainText('77%剩余', BEFORE_FALLBACK)
+  await expect.poll(() => fs.existsSync(cache), BEFORE_FALLBACK).toBe(false)
   // 10 秒页面先收起：不退回旧号的数，写后台还在查
   await expect(card(s, 'Codex')).toContainText('暂时查不到（10 秒没查到），后台还在查，查到就显示', { timeout: 11000 })
-  await expect(card(s, 'Codex')).not.toContainText('77%剩余')
+  await expect(card(s, 'Codex')).not.toContainText('77%剩余', BEFORE_FALLBACK)
   await expect(card(s, 'Codex')).toContainText('暂时查不到（Codex 没回话），下次打开再查', { timeout: 20000 })
   await expect(card(s, 'Codex')).not.toContainText('77%剩余')
 })

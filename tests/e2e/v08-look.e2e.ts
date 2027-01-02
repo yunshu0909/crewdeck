@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8 第 1 件：外观和框架（计划 v08-look 的 V1～V4）
 
@@ -73,7 +73,7 @@ test('V2 忙时有时长，出错看头像，回问句和确认卡放进要你�
   await expect(row.locator('.doing')).toContainText('在做')
   await expect(row.locator('.av')).toHaveClass(/working/)
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await expect(row.locator('.busy-meta')).toHaveCount(0)
 
   // 一步跑得久：侧栏右边只写时长

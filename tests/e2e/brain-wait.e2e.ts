@@ -4,7 +4,7 @@ import path from 'node:path'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
 import { appendEntry } from '../../src/main/conversation/log'
-import { BRAIN_UP, config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, BRAIN_UP, config, FAKE_CLAUDE, launch, seedEmployee, tmp, type Launched } from './helpers'
 
 // #118 等大脑：新建会话的等待行（S1～S3）、换大脑的路线和状态字（S5～S10），逐态截图并量核心尺寸。
 // 设 BW_EVIDENCE=<目录> 时截图和尺寸写到那里（定稿对照用），不设就写进这次测试自己的输出目录。
@@ -156,7 +156,7 @@ for (const look of [
     await expect(page.locator('.row[data-emp="研发员工"] .doing-what')).toHaveText('在想')
     await expect(page.locator('.row[data-emp="研发员工"] .doing b')).toHaveCount(0)
     await stop(page)
-    await expect(page.locator('.typing')).toHaveCount(0)
+    await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
   })
 }
 
@@ -191,7 +191,7 @@ test('S2 Claude 点开员工时已预热：第一句只剩「在想」，聚焦�
     await expect(page.locator('.typing')).toHaveText('在想')
     expect.soft(await sidebar.textContent(), action).toBe('在想')
     await stop(page)
-    await expect(page.locator('.typing')).toHaveCount(0)
+    await expect(page.locator('.typing')).toHaveCount(0, BEFORE_FALLBACK)
     await expect(sidebar).toHaveCount(0)
   }
 })

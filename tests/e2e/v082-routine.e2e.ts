@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { acceptGuard } from '../../src/main/employees/guard'
-import { config, launch, profileTab, seedEmployee, tmp, type Launched } from './helpers'
+import { BEFORE_FALLBACK, config, launch, profileTab, seedEmployee, tmp, type Launched } from './helpers'
 
 // 0.8.2 第 3 件：例行任务。时钟用 CREWDECK_NOW / __crewdeckSetNow 拨，不真等；员工目录、状态目录、大脑都是临时的假的。
 
@@ -135,7 +135,7 @@ test('T4 停用了的不跑；它在干活时到点：排队，停下后才发',
   await setNowAndTick(l, '2026-11-30T11:05:20')
   expect(routineRuns(s.dirs['甲']!)).toHaveLength(0) // 排着队
   await page.getByRole('button', { name: '停下' }).click()
-  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible(BEFORE_FALLBACK)
   await setNowAndTick(l, '2026-11-30T11:06:00')
   await expect.poll(() => routineRuns(s.dirs['甲']!).length, { timeout: 15000 }).toBe(1)
   expect(routineRuns(s.dirs['甲']!)[0]!.例行任务!.补跑).toBe(false) // 排队不是补跑

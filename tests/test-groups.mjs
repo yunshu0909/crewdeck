@@ -73,6 +73,9 @@ export function groupsForTest(file) {
   return Object.keys(groups).filter(key => groups[key].e2e.includes(stem) || incoming.get(stem) === key)
 }
 
+// 完整测试里等别的窗口都跑完、再一个一个跑的：usage-tail 量主进程卡顿的毫秒数，别的窗口抢处理器会算成它卡；pack 会重建别的窗口正在读的 out/。
+export const alone = ['pack', 'usage-tail']
+
 // 用文件 + 标题前缀（编号后的空格也参与匹配）标识用例。标题改动由单测检查。
 export const core = {
   window: ['E1 ', 'E2 ', 'E3 ', 'E4 ', 'E5 '],
